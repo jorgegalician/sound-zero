@@ -427,7 +427,10 @@ dependencies = [
 name = "sz-cli"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sz-coreaudio",
+ "sz-engine",
+ "sz-host",
  "sz-model",
  "sz-protocol",
 ]
@@ -439,6 +442,7 @@ dependencies = [
  "cc",
  "sz-dsp",
  "sz-engine",
+ "sz-host",
  "sz-model",
  "sz-protocol",
 ]
@@ -465,6 +469,16 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sz-model",
+ "sz-protocol",
+]
+
+[[package]]
+name = "sz-host"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "serde",
+ "sz-engine",
  "sz-protocol",
 ]
 

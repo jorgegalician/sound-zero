@@ -7,13 +7,18 @@ use crate::{
     AudioSession, CoreAudioError, SessionTelemetry, WORLD_EVT_DEVICE_DIED,
     WORLD_EVT_DEVICES_CHANGED, WORLD_EVT_RATE_CHANGED, list_devices,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
 use sz_dsp::{SafetyOffsetTuner, StereoMeterState};
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
-use sz_engine::{CompiledGraph, CompiledOutput};
+use sz_engine::{AudioProcessor, CompiledGraph, CompiledOutput};
+use sz_host::safe_mode::SafeLoadGuard;
+use sz_host::{HostFormat, HostedPlugin, PluginDescriptor};
 use sz_model::reconciler::{ObservedWorld, ReconcileAction, reconcile};
 use sz_model::reducer::{Event, reduce};
-use sz_model::{AppState, DeviceUid, InputId, InputKind};
+use sz_model::{
+    AppState, DeviceUid, InputId, InputKind, PluginFormat, PluginSlot, PluginSlotStatus,
+};
 use sz_protocol::{ChannelPair, SafetyOffsetFrames, SampleRate};
 
 #[derive(Debug, Clone)]
@@ -79,6 +84,7 @@ impl LiveController {
                     hw_indices.push(*idx);
                 }
             }
+            let chain = instantiate_chain(&out.chain, &state.blocked_plugin_ids, rate);
             let atomic_meter = Arc::new(AtomicOutputMeter::new(out.channels));
             meters.push(Arc::clone(&atomic_meter));
             outputs.push(CompiledOutput {
@@ -86,7 +92,7 @@ impl LiveController {
                 bypassed: out.bypassed,
                 reads_system,
                 hardware_input_indices: hw_indices,
-                chain: Vec::new(),
+                chain,
                 meter: StereoMeterState::new(rate),
                 atomic_meter: Some(atomic_meter),
             });
@@ -266,4 +272,67 @@ impl LiveController {
             connected_devices,
         }
     }
+}
+
+fn app_support_dir() -> PathBuf {
+    std::env::var("HOME").map_or_else(
+        |_| std::env::temp_dir().join("SoundZero"),
+        |h| PathBuf::from(h).join("Library/Application Support/SoundZero"),
+    )
+}
+
+fn descriptor_from_slot(slot: &PluginSlot) -> Option<PluginDescriptor> {
+    match slot.format {
+        PluginFormat::AudioUnit => {
+            let parts: Vec<&str> = slot.plugin_id.split(':').collect();
+            if parts.len() != 4 || parts.first() != Some(&"au") {
+                return None;
+            }
+            let au_type = u32::from_str_radix(parts.get(1)?, 16).ok()?;
+            let au_subtype = u32::from_str_radix(parts.get(2)?, 16).ok()?;
+            let au_manufacturer = u32::from_str_radix(parts.get(3)?, 16).ok()?;
+            Some(PluginDescriptor {
+                id: slot.plugin_id.clone(),
+                name: slot.display_name.clone(),
+                vendor: String::new(),
+                format: HostFormat::AudioUnit,
+                au_type,
+                au_subtype,
+                au_manufacturer,
+                bundle_path: String::new(),
+            })
+        }
+        PluginFormat::Vst3 => Some(PluginDescriptor {
+            id: slot.plugin_id.clone(),
+            name: slot.display_name.clone(),
+            vendor: String::new(),
+            format: HostFormat::Vst3,
+            au_type: 0,
+            au_subtype: 0,
+            au_manufacturer: 0,
+            bundle_path: slot.bundle_path.clone()?,
+        }),
+    }
+}
+
+fn instantiate_chain(
+    slots: &[PluginSlot],
+    blocked: &[String],
+    rate: SampleRate,
+) -> Vec<Box<dyn AudioProcessor>> {
+    let data_dir = app_support_dir();
+    let mut chain: Vec<Box<dyn AudioProcessor>> = Vec::new();
+    for slot in slots {
+        if slot.status != PluginSlotStatus::Healthy || blocked.contains(&slot.plugin_id) {
+            continue;
+        }
+        let Some(desc) = descriptor_from_slot(slot) else {
+            continue;
+        };
+        let _guard = SafeLoadGuard::enter(&data_dir, &slot.plugin_id);
+        if let Ok(plugin) = HostedPlugin::open(&desc, rate, 4096) {
+            chain.push(Box::new(plugin));
+        }
+    }
+    chain
 }

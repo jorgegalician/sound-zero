@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 sz-dsp = { path = "../sz-dsp" }
 sz-engine = { path = "../sz-engine" }
+sz-host = { path = "../sz-host" }
 sz-model = { path = "../sz-model" }
 sz-protocol = { path = "../sz-protocol" }
 

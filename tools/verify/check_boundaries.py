@@ -25,8 +25,9 @@ ALLOWED_DEPS: dict[str, set[str]] = {
     "sz-engine": {"sz-protocol", "sz-dsp"},
     "sz-sim": {"sz-protocol", "sz-dsp", "sz-model", "sz-engine"},
     "sz-ffi": {"sz-protocol", "sz-model", "sz-engine"},
-    "sz-coreaudio": {"sz-protocol", "sz-dsp", "sz-engine", "sz-model"},
-    "sz-cli": {"sz-protocol", "sz-model", "sz-engine", "sz-coreaudio"},
+    "sz-host": {"sz-protocol", "sz-engine"},
+    "sz-coreaudio": {"sz-protocol", "sz-dsp", "sz-engine", "sz-model", "sz-host"},
+    "sz-cli": {"sz-protocol", "sz-model", "sz-engine", "sz-host", "sz-coreaudio"},
 }
 
 NO_STD_CRATES = {"sz-protocol", "sz-dsp"}

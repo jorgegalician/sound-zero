@@ -8,6 +8,7 @@ members = [
     "crates/sz-sim",
     "crates/sz-ffi",
     "crates/sz-coreaudio",
+    "crates/sz-host",
     "crates/sz-cli",
 ]
 

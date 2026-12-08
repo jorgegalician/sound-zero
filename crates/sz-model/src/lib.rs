@@ -101,6 +101,10 @@ pub struct PluginSlot {
     pub display_name: String,
     pub format: PluginFormat,
     pub status: PluginSlotStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_b64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
