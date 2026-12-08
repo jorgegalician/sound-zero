@@ -1,11 +1,14 @@
 //! Real-time audio graph executor with immutable graph configuration and zero-allocation
 //! audio callback path (Invariant I2).
-//! Thread: Graph construction on Main thread; `process_block` strictly on Audio thread.
+//! Thread: Graph construction on Main thread; `process_block_rt` strictly on Audio thread.
 
 #![forbid(unsafe_code)]
 
 pub mod diag;
+pub mod meters;
 
+use crate::meters::AtomicOutputMeter;
+use std::sync::Arc;
 use sz_dsp::StereoMeterState;
 use sz_protocol::{ChannelPair, SampleRate};
 
@@ -45,6 +48,7 @@ pub struct CompiledOutput {
     pub hardware_input_indices: Vec<usize>,
     pub chain: Vec<Box<dyn AudioProcessor>>,
     pub meter: StereoMeterState,
+    pub atomic_meter: Option<Arc<AtomicOutputMeter>>,
 }
 
 impl core::fmt::Debug for CompiledOutput {
@@ -56,6 +60,7 @@ impl core::fmt::Debug for CompiledOutput {
             .field("hardware_input_indices", &self.hardware_input_indices)
             .field("chain_len", &self.chain.len())
             .field("meter", &self.meter)
+            .field("has_atomic_meter", &self.atomic_meter.is_some())
             .finish()
     }
 }
@@ -143,7 +148,11 @@ impl CompiledGraph {
                 }
             }
 
+            out.meter.reset_peaks();
             out.meter.process_block(sl, sr);
+            if let Some(ref pub_meter) = out.atomic_meter {
+                pub_meter.publish_rt(&out.meter);
+            }
 
             let left_ch = usize::from(out.channels.left());
             let right_ch = usize::from(out.channels.right());

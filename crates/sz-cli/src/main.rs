@@ -1,5 +1,6 @@
-//! Stage 1 command-line runner & probe for Sound Zero.
-//! Thread: Main thread (delegates RT audio to `sz-coreaudio`).
+//! Stage 2 command-line runner & probe for Sound Zero.
+//! Drives `LiveController` (`sz-model` reconciler + `sz-engine` RT graph + hardware inputs).
+//! Thread: Main thread.
 
 #![forbid(unsafe_code)]
 
@@ -7,13 +8,14 @@ use std::env;
 use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
-use sz_coreaudio::{
-    AudioSession, install_stop_signals, list_devices, probe_driver_attach, stop_requested,
-};
+use sz_coreaudio::controller::LiveController;
+use sz_coreaudio::{install_stop_signals, list_devices, probe_driver_attach, stop_requested};
+use sz_model::reducer::{Event, reduce};
+use sz_model::{AppState, DeviceUid, InputId, OutputId};
 use sz_protocol::{BufferFrames, ChannelPair};
 
 fn print_usage() {
-    println!("sound-zero-cli — Stage 1 CoreAudio runner & verification tool");
+    println!("sound-zero-cli — Stage 2 CoreAudio runner, hardware-input router & resilience tool");
     println!();
     println!("Commands:");
     println!("  devices                                List real macOS audio devices");
@@ -28,6 +30,10 @@ fn print_usage() {
     println!(
         "  --secondary-left <ch>      Optional zero-based left channel for secondary (e.g. 4 => 5/6)"
     );
+    println!(
+        "  --hw-input-left <ch>       Optional hardware input pair on interface (e.g. 0 => In 1/2)"
+    );
+    println!("  --bypass                   Start with global bypass enabled");
     println!(
         "  --claim-system-output      Explicitly switch macOS system output to Sound Zero (I5)"
     );
@@ -87,17 +93,22 @@ fn cmd_probe_attach() -> ExitCode {
     }
 }
 
-fn resolve_device_uid(query: &str) -> Option<(String, String)> {
+fn resolve_device_uid(query: &str) -> Option<(String, String, Option<String>)> {
     let devices = list_devices();
+    let fallback = devices
+        .iter()
+        .find(|d| d.output_channels >= 2 && d.is_built_in)
+        .map(|d| d.uid.clone());
+
     for d in &devices {
-        if d.output_channels > 0 && (d.uid == query || d.name == query) {
-            return Some((d.uid.clone(), d.name.clone()));
+        if d.output_channels >= 2 && (d.uid == query || d.name == query) {
+            return Some((d.uid.clone(), d.name.clone(), fallback));
         }
     }
     let needle = query.to_lowercase();
     for d in &devices {
-        if d.output_channels > 0 && d.name.to_lowercase().contains(&needle) {
-            return Some((d.uid.clone(), d.name.clone()));
+        if d.output_channels >= 2 && d.name.to_lowercase().contains(&needle) {
+            return Some((d.uid.clone(), d.name.clone(), fallback));
         }
     }
     None
@@ -108,6 +119,8 @@ struct RunConfig {
     buffer: BufferFrames,
     primary: ChannelPair,
     secondary: Option<ChannelPair>,
+    hw_input: Option<ChannelPair>,
+    bypass: bool,
     claim_output: bool,
     seconds: Option<u64>,
 }
@@ -117,6 +130,8 @@ fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
     let mut buffer = BufferFrames::F64;
     let mut primary = ChannelPair::PAIR_1_2;
     let mut secondary: Option<ChannelPair> = None;
+    let mut hw_input: Option<ChannelPair> = None;
+    let mut bypass = false;
     let mut claim_output = false;
     let mut seconds: Option<u64> = None;
 
@@ -144,11 +159,23 @@ fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
             }
             "--secondary-left" => {
                 let raw = args.get(i + 1).and_then(|s| s.parse::<u16>().ok());
-                let pair = raw
-                    .and_then(|v| ChannelPair::new(v).ok())
-                    .ok_or_else(|| "Invalid --secondary-left channel index".to_owned())?;
-                secondary = Some(pair);
+                secondary = Some(
+                    raw.and_then(|v| ChannelPair::new(v).ok())
+                        .ok_or_else(|| "Invalid --secondary-left channel index".to_owned())?,
+                );
                 i += 2;
+            }
+            "--hw-input-left" => {
+                let raw = args.get(i + 1).and_then(|s| s.parse::<u16>().ok());
+                hw_input = Some(
+                    raw.and_then(|v| ChannelPair::new(v).ok())
+                        .ok_or_else(|| "Invalid --hw-input-left channel index".to_owned())?,
+                );
+                i += 2;
+            }
+            "--bypass" => {
+                bypass = true;
+                i += 1;
             }
             "--claim-system-output" => {
                 claim_output = true;
@@ -175,9 +202,72 @@ fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
         buffer,
         primary,
         secondary,
+        hw_input,
+        bypass,
         claim_output,
         seconds,
     })
+}
+
+fn build_desired_state(
+    cfg: &RunConfig,
+    uid: &str,
+    fallback_uid: Option<&str>,
+) -> Result<AppState, String> {
+    let mut state = AppState::initial();
+    if let Some(primary_out) = state.outputs.first_mut() {
+        primary_out.channels = cfg.primary;
+    }
+    let first_uid = DeviceUid::new(fallback_uid.unwrap_or(uid)).map_err(|e| format!("{e:?}"))?;
+    (state, _) = reduce(
+        &state,
+        Event::GrantSystemAudioConsent {
+            device_uid: first_uid,
+        },
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let target_uid = DeviceUid::new(uid).map_err(|e| format!("{e:?}"))?;
+    (state, _) = reduce(
+        &state,
+        Event::SelectDevice {
+            device_uid: target_uid,
+        },
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    (state, _) =
+        reduce(&state, Event::SetBufferFrames(cfg.buffer)).map_err(|e| format!("{e:?}"))?;
+    (state, _) =
+        reduce(&state, Event::SetGlobalBypass(cfg.bypass)).map_err(|e| format!("{e:?}"))?;
+
+    if let Some(hw_pair) = cfg.hw_input {
+        let hw_id = InputId::new("hw-in-1").map_err(|e| format!("{e:?}"))?;
+        (state, _) = reduce(
+            &state,
+            Event::AddHardwareInput {
+                id: hw_id.clone(),
+                name: "Hardware Input".to_owned(),
+                channels: hw_pair,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        if let Some(primary_out) = state.outputs.first_mut() {
+            primary_out.sources.push(hw_id);
+        }
+    }
+    if let Some(sec_pair) = cfg.secondary {
+        let sec_id = OutputId::new("secondary").map_err(|e| format!("{e:?}"))?;
+        (state, _) = reduce(
+            &state,
+            Event::AddSecondaryOutput {
+                id: sec_id,
+                name: "Secondary".to_owned(),
+                channels: sec_pair,
+                sources: vec![InputId::system()],
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(state)
 }
 
 fn cmd_run(args: &[String]) -> ExitCode {
@@ -188,22 +278,27 @@ fn cmd_run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let Some((uid, name)) = resolve_device_uid(&cfg.device_query) else {
+    let Some((uid, name, fallback_uid)) = resolve_device_uid(&cfg.device_query) else {
         eprintln!("Output device not found: {}", cfg.device_query);
         return ExitCode::from(1);
     };
-
-    let mut session = match AudioSession::start(&uid, cfg.buffer, cfg.primary, cfg.secondary) {
+    let state = match build_desired_state(&cfg, &uid, fallback_uid.as_deref()) {
         Ok(s) => s,
-        Err(err) => {
-            eprintln!("Failed to start session on '{name}':");
-            print_attach_error(&err);
-            return ExitCode::from(1);
+        Err(msg) => {
+            eprintln!("Invalid routing configuration: {msg}");
+            return ExitCode::from(2);
         }
     };
 
+    let mut ctrl = LiveController::new(state, cfg.claim_output);
+    if let Err(err) = ctrl.reconcile_now() {
+        eprintln!("Failed to start session on '{name}':");
+        print_attach_error(&err);
+        return ExitCode::from(1);
+    }
+
     println!(
-        "Streaming Sound Zero -> '{}' (primary {}/{}{})",
+        "Streaming Sound Zero -> '{}' (primary {}/{}{}{})",
         name,
         cfg.primary.left() + 1,
         cfg.primary.right() + 1,
@@ -211,49 +306,61 @@ fn cmd_run(args: &[String]) -> ExitCode {
             ", secondary {}/{}",
             s.left() + 1,
             s.right() + 1
-        ))
+        )),
+        cfg.hw_input.map_or_else(String::new, |h| format!(
+            ", hw-in {}/{}",
+            h.left() + 1,
+            h.right() + 1
+        )),
     );
 
-    if cfg.claim_output {
-        if session.claim_system_output() {
-            println!("System default output claimed by Sound Zero (will restore on clean exit).");
-        } else {
-            eprintln!("Warning: could not claim system default output.");
-        }
-    } else {
-        println!("System output NOT claimed (pass --claim-system-output to route all Mac audio).");
-    }
-
     install_stop_signals();
-    let mut elapsed: u64 = 0;
+    let mut ticks: u64 = 0;
     while !stop_requested() {
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(Duration::from_millis(250));
         if stop_requested() {
             break;
         }
-        elapsed += 1;
-        let t = session.telemetry();
-        let min_margin = if t.min_margin_frames == i64::MAX {
-            0
-        } else {
-            t.min_margin_frames
-        };
-        println!(
-            "[{elapsed:4}s] rate={:.0}Hz buf={} safety={} cb={} late={} silent={} margin={} hold={} io={} peak=({:.3},{:.3})",
-            t.sample_rate,
-            t.buffer_frames,
-            t.applied_safety_frames,
-            t.callbacks,
-            t.late_callbacks,
-            t.silent_frames,
-            min_margin,
-            t.driver_holding,
-            t.driver_io_running,
-            t.peak_left,
-            t.peak_right
-        );
-        if cfg.seconds.is_some_and(|limit| elapsed >= limit) {
-            break;
+        ticks += 1;
+        let snap = ctrl.tick();
+        for ev in &snap.recovery_events {
+            println!("  [event] {ev}");
+        }
+        if ticks.is_multiple_of(4) {
+            let secs = ticks / 4;
+            let t = snap.telemetry;
+            let margin = if t.min_margin_frames == i64::MAX {
+                0
+            } else {
+                t.min_margin_frames
+            };
+            let meter_str: String = snap
+                .meters
+                .iter()
+                .map(|m| {
+                    format!(
+                        "ch{}/{}={:.1}dB({:.1}LUFS)",
+                        m.channels.left() + 1,
+                        m.channels.right() + 1,
+                        m.peak_dbfs,
+                        m.lufs_short
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            println!(
+                "[{secs:4}s] rate={:.0}Hz buf={} safety={} cb={} late={} margin={} hold={} {meter_str}",
+                t.sample_rate,
+                t.buffer_frames,
+                t.applied_safety_frames,
+                t.callbacks,
+                t.late_callbacks,
+                margin,
+                t.driver_holding
+            );
+            if cfg.seconds.is_some_and(|limit| secs >= limit) {
+                break;
+            }
         }
     }
     println!("Stopping cleanly and restoring output...");

@@ -1,6 +1,7 @@
 /*
- * Sound Zero — CoreAudio device enumeration, channel mapping, and default-output switching.
- * Thread: Main thread only.
+ * Sound Zero — CoreAudio device enumeration, channel mapping, default-output switching,
+ * and lock-free CoreAudio hardware property listeners.
+ * Thread: Main thread for control; CoreAudio notification thread only sets atomic flags.
  */
 
 #include "sz_ca_bridge.h"
@@ -25,7 +26,7 @@ static void get_device_str(AudioObjectID dev, AudioObjectPropertySelector sel, c
 }
 
 uint32_t sz_ca_count_stream_channels(AudioObjectID dev, AudioObjectPropertyScope scope,
-                                     sz_out_chan_map_t *map_out, uint32_t map_cap) {
+                                     sz_chan_map_t *map_out, uint32_t map_cap) {
     AudioObjectPropertyAddress a = {
         kAudioDevicePropertyStreamConfiguration, scope, kAudioObjectPropertyElementMain};
     UInt32 sz = 0;
@@ -39,7 +40,7 @@ uint32_t sz_ca_count_stream_channels(AudioObjectID dev, AudioObjectPropertyScope
         for (UInt32 b = 0; b < list->mNumberBuffers; ++b) {
             const uint32_t nch = list->mBuffers[b].mNumberChannels;
             for (uint32_t c = 0; c < nch; ++c) {
-                if (map_out && total < map_cap) map_out[total] = (sz_out_chan_map_t){b, c, nch};
+                if (map_out && total < map_cap) map_out[total] = (sz_chan_map_t){b, c, nch};
                 total += 1;
             }
         }
@@ -110,6 +111,73 @@ uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count) {
     }
     free(ids);
     return written;
+}
+
+static OSStatus ca_world_listener(AudioObjectID obj, UInt32 n_addrs,
+                                  const AudioObjectPropertyAddress *addrs, void *ctx) {
+    (void)obj;
+    sz_ca_session_t *s = (sz_ca_session_t *)ctx;
+    uint32_t bits = 0;
+    for (UInt32 i = 0; i < n_addrs; ++i) {
+        switch (addrs[i].mSelector) {
+        case kAudioHardwarePropertyDevices:
+            bits |= SZ_WORLD_EVT_DEVICES_CHANGED;
+            break;
+        case kAudioDevicePropertyDeviceIsAlive:
+            bits |= SZ_WORLD_EVT_DEVICE_DIED;
+            break;
+        case kAudioDevicePropertyNominalSampleRate:
+            bits |= SZ_WORLD_EVT_RATE_CHANGED;
+            break;
+        case kAudioHardwarePropertyDefaultOutputDevice:
+            bits |= SZ_WORLD_EVT_DEFAULT_CHANGED;
+            break;
+        default:
+            break;
+        }
+    }
+    if (bits != 0) {
+        atomic_fetch_or_explicit(&s->world_event_flags, bits, memory_order_release);
+    }
+    return noErr;
+}
+
+void sz_ca_install_listeners(sz_ca_session_t *s) {
+    if (!s || s->listeners_installed) return;
+    const AudioObjectPropertySelector sys_sels[2] = {
+        kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice};
+    for (int i = 0; i < 2; ++i) {
+        AudioObjectPropertyAddress a = {sys_sels[i], kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+        (void)AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, ca_world_listener, s);
+    }
+    const AudioObjectPropertySelector dev_sels[2] = {
+        kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate};
+    for (int i = 0; i < 2; ++i) {
+        AudioObjectPropertyAddress a = {dev_sels[i], kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+        (void)AudioObjectAddPropertyListener(s->device_id, &a, ca_world_listener, s);
+    }
+    s->listeners_installed = true;
+}
+
+void sz_ca_remove_listeners(sz_ca_session_t *s) {
+    if (!s || !s->listeners_installed) return;
+    const AudioObjectPropertySelector sys_sels[2] = {
+        kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice};
+    for (int i = 0; i < 2; ++i) {
+        AudioObjectPropertyAddress a = {sys_sels[i], kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+        (void)AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &a, ca_world_listener, s);
+    }
+    const AudioObjectPropertySelector dev_sels[2] = {
+        kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate};
+    for (int i = 0; i < 2; ++i) {
+        AudioObjectPropertyAddress a = {dev_sels[i], kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+        (void)AudioObjectRemovePropertyListener(s->device_id, &a, ca_world_listener, s);
+    }
+    s->listeners_installed = false;
 }
 
 bool sz_ca_session_claim_system_output(sz_ca_session_t *s) {

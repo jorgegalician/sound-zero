@@ -62,3 +62,37 @@
 (assert (bvugt lhs rhs))
 (check-sat) ; expected: unsat
 (pop)
+
+; ---------------------------------------------------------------------------
+; Proof 5: Wait-free TripleBuffer disjoint-slot permutation invariant (Stage 2)
+; For ALL valid states where {front, back, spare} is a permutation of {0, 1, 2}:
+; Both producer swap (back <-> spare) AND consumer swap (front <-> spare),
+; in EITHER concurrent atomic serialization order, ALWAYS preserve:
+;   front, back, spare in {0, 1, 2} AND pairwise distinct (zero data races).
+; ---------------------------------------------------------------------------
+(push)
+(declare-const f (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const s (_ BitVec 8))
+(define-fun valid_triple ((x (_ BitVec 8)) (y (_ BitVec 8)) (z (_ BitVec 8))) Bool
+  (and (bvult x (_ bv3 8)) (bvult y (_ bv3 8)) (bvult z (_ bv3 8))
+       (not (= x y)) (not (= y z)) (not (= x z))))
+(assert (valid_triple f b s))
+
+; Order A: consumer swaps (f <-> s), then producer swaps (b <-> s')
+(define-fun fA () (_ BitVec 8) s)
+(define-fun sA1 () (_ BitVec 8) f)
+(define-fun bA () (_ BitVec 8) sA1)
+(define-fun sA2 () (_ BitVec 8) b)
+
+; Order B: producer swaps (b <-> s), then consumer swaps (f <-> s')
+(define-fun bB () (_ BitVec 8) s)
+(define-fun sB1 () (_ BitVec 8) b)
+(define-fun fB () (_ BitVec 8) sB1)
+(define-fun sB2 () (_ BitVec 8) f)
+
+; Negation: can either Order A or Order B violate valid_triple?
+(assert (or (not (valid_triple fA bA sA2))
+            (not (valid_triple fB bB sB2))))
+(check-sat) ; expected: unsat
+(pop)

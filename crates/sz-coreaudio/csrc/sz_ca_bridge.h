@@ -3,6 +3,7 @@
  * Threading:
  *   - Control functions (`sz_ca_*`, `sz_link_*`): Main thread.
  *   - IOProc callback: Real-time Audio thread (zero allocs, zero locks).
+ *   - CoreAudio property listeners: set atomic event flags only (zero locks).
  */
 
 #ifndef SOUND_ZERO_CA_BRIDGE_H
@@ -17,7 +18,29 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { SZ_MAX_OUT_CHANNELS = 64, SZ_MAX_BLOCK_FRAMES = 4096 };
+enum {
+    SZ_MAX_OUT_CHANNELS = 16,
+    SZ_MAX_IN_CHANNELS = 32,
+    SZ_MAX_HW_INPUTS = 4,
+    SZ_MAX_BLOCK_FRAMES = 4096,
+};
+
+enum {
+    SZ_WORLD_EVT_DEVICES_CHANGED = 1u << 0,
+    SZ_WORLD_EVT_DEVICE_DIED = 1u << 1,
+    SZ_WORLD_EVT_RATE_CHANGED = 1u << 2,
+    SZ_WORLD_EVT_DEFAULT_CHANGED = 1u << 3,
+};
+
+typedef void (*sz_rt_process_fn_t)(void *user_ctx,
+                                   const float *sys_left,
+                                   const float *sys_right,
+                                   const float *const *hw_in_lefts,
+                                   const float *const *hw_in_rights,
+                                   uint32_t hw_in_count,
+                                   float *const *out_channels,
+                                   uint32_t out_channel_count,
+                                   uint32_t frames);
 
 typedef struct sz_ca_device_info {
     uint32_t device_id;
@@ -38,17 +61,18 @@ typedef struct sz_ca_telemetry {
     double sample_rate;
     uint32_t buffer_frames;
     uint32_t applied_safety_frames;
-    float peak_left;
-    float peak_right;
+    uint32_t requested_safety_frames;
     uint32_t driver_holding;
     uint32_t driver_io_running;
+    uint32_t input_channel_count;
+    uint32_t output_channel_count;
 } sz_ca_telemetry_t;
 
-typedef struct sz_out_chan_map {
+typedef struct sz_chan_map {
     uint32_t buffer_idx;
     uint32_t channel_in_buf;
     uint32_t stride;
-} sz_out_chan_map_t;
+} sz_chan_map_t;
 
 typedef struct sz_ca_session {
     /* Shared memory link (`sz_mach_link.c`) */
@@ -58,26 +82,29 @@ typedef struct sz_ca_session {
     pthread_t pulse_thread;
     _Atomic(bool) pulsing;
 
-    /* CoreAudio hardware output (`sz_ca_engine.c`) */
+    /* CoreAudio hardware I/O (`sz_ca_engine.c`) */
     AudioObjectID device_id;
     AudioDeviceIOProcID io_proc_id;
     AudioObjectID previous_default_output;
     bool claimed_default_output;
+    bool listeners_installed;
     double sample_rate;
     uint32_t buffer_frames;
     double ticks_per_sec;
     double nominal_tpf;
     uint64_t publish_interval_ticks;
 
-    /* Output channel routing */
-    sz_out_chan_map_t out_map[SZ_MAX_OUT_CHANNELS];
+    /* Channel maps & Rust RT callback */
+    sz_chan_map_t out_map[SZ_MAX_OUT_CHANNELS];
     uint32_t out_map_count;
-    uint16_t primary_left;
-    bool has_secondary;
-    uint16_t secondary_left;
-    _Atomic(uint32_t) global_bypass;
+    sz_chan_map_t in_map[SZ_MAX_IN_CHANNELS];
+    uint32_t in_map_count;
+    uint16_t hw_in_lefts[SZ_MAX_HW_INPUTS];
+    uint32_t hw_in_count;
+    sz_rt_process_fn_t rt_callback;
+    void *rt_ctx;
 
-    /* RT-only state (touched exclusively on CoreAudio IOProc thread) */
+    /* Pre-allocated RT scratch buffers (zero allocations on audio thread, I2) */
     bool have_first_clock;
     double first_sample;
     uint64_t first_host;
@@ -85,42 +112,48 @@ typedef struct sz_ca_session {
     bool was_running;
     int64_t prev_write_end;
     int64_t settle_frames;
-    float scratch_l[SZ_MAX_BLOCK_FRAMES];
-    float scratch_r[SZ_MAX_BLOCK_FRAMES];
+    float sys_l[SZ_MAX_BLOCK_FRAMES];
+    float sys_r[SZ_MAX_BLOCK_FRAMES];
+    float hw_l[SZ_MAX_HW_INPUTS][SZ_MAX_BLOCK_FRAMES];
+    float hw_r[SZ_MAX_HW_INPUTS][SZ_MAX_BLOCK_FRAMES];
+    float out_planar[SZ_MAX_OUT_CHANNELS][SZ_MAX_BLOCK_FRAMES];
 
-    /* Atomic telemetry */
+    /* Atomic telemetry & lock-free hardware event flags */
     _Atomic(uint64_t) callbacks;
     _Atomic(uint64_t) late_callbacks;
     _Atomic(uint64_t) silent_frames;
     _Atomic(int64_t) min_margin_frames;
-    _Atomic(uint32_t) peak_left_bits;
-    _Atomic(uint32_t) peak_right_bits;
+    _Atomic(uint32_t) world_event_flags;
 } sz_ca_session_t;
 
 /* Internal Mach link helpers (`sz_mach_link.c`). */
 int32_t sz_link_attach_block(sz_ca_session_t *s, uint32_t *out_owner_uid);
 void sz_link_detach_block(sz_ca_session_t *s);
 
-/* Internal CoreAudio device helpers (`sz_ca_devices.c`). */
+/* Internal CoreAudio device & listener helpers (`sz_ca_devices.c`). */
 bool sz_ca_get_prop(AudioObjectID obj, AudioObjectPropertySelector sel,
                     AudioObjectPropertyScope scope, void *out, UInt32 size);
 uint32_t sz_ca_count_stream_channels(AudioObjectID dev, AudioObjectPropertyScope scope,
-                                     sz_out_chan_map_t *map_out, uint32_t map_cap);
+                                     sz_chan_map_t *map_out, uint32_t map_cap);
 AudioObjectID sz_ca_find_device_by_uid(const char *uid);
+void sz_ca_install_listeners(sz_ca_session_t *s);
+void sz_ca_remove_listeners(sz_ca_session_t *s);
 
 /* Public C ABI consumed by `crates/sz-coreaudio/src/lib.rs`. */
 uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count);
 int32_t sz_ca_probe_attach(uint32_t *out_owner_uid);
 int32_t sz_ca_session_start(const char *device_uid,
                             uint32_t requested_buffer_frames,
-                            uint16_t primary_left_ch,
-                            uint32_t has_secondary,
-                            uint16_t secondary_left_ch,
+                            const uint16_t *hw_in_left_channels,
+                            uint32_t hw_in_count,
+                            sz_rt_process_fn_t rt_callback,
+                            void *rt_ctx,
                             sz_ca_session_t **out_session);
 void sz_ca_session_stop(sz_ca_session_t *session);
 bool sz_ca_session_claim_system_output(sz_ca_session_t *session);
 void sz_ca_session_restore_system_output(sz_ca_session_t *session);
-void sz_ca_session_set_bypass(sz_ca_session_t *session, uint32_t global_bypass);
+void sz_ca_session_set_requested_safety(sz_ca_session_t *session, uint32_t safety_frames);
+uint32_t sz_ca_session_take_world_events(sz_ca_session_t *session);
 void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *session, sz_ca_telemetry_t *out);
 void sz_ca_install_stop_signals(void);
 bool sz_ca_stop_requested(void);

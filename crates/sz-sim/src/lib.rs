@@ -283,4 +283,19 @@ mod tests {
         let b = run_seeded_simulation(0xC0FF_EE42, 300);
         assert_eq!(a, b);
     }
+
+    #[test]
+    fn safety_tuner_recovers_from_burst_underruns_and_tightens_back() {
+        let min_frames = 80;
+        let mut tuner =
+            sz_dsp::SafetyOffsetTuner::new(sz_protocol::SafetyOffsetFrames::clamp(96), min_frames);
+        let raised = tuner.on_underrun();
+        assert_eq!(raised.frames(), 112);
+
+        for _ in 0..8_500 {
+            let _ = tuner.on_clean_callback();
+        }
+        assert!(tuner.current().frames() < raised.frames());
+        assert!(tuner.current().frames() >= min_frames);
+    }
 }

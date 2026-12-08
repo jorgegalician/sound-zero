@@ -10,6 +10,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+sz-dsp = { path = "../sz-dsp" }
+sz-engine = { path = "../sz-engine" }
+sz-model = { path = "../sz-model" }
 sz-protocol = { path = "../sz-protocol" }
 
 [build-dependencies]

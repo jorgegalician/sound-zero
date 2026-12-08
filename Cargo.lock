@@ -428,6 +428,7 @@ name = "sz-cli"
 version = "0.1.0"
 dependencies = [
  "sz-coreaudio",
+ "sz-model",
  "sz-protocol",
 ]
 
@@ -436,6 +437,9 @@ name = "sz-coreaudio"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "sz-dsp",
+ "sz-engine",
+ "sz-model",
  "sz-protocol",
 ]
 
@@ -487,6 +491,7 @@ dependencies = [
 name = "sz-sim"
 version = "0.1.0"
 dependencies = [
+ "sz-dsp",
  "sz-model",
  "sz-protocol",
 ]

@@ -1,10 +1,37 @@
 //! Safe Rust wrapper around the macOS `CoreAudio` & Mach IPC bridge (`csrc/sz_ca_engine.c`,
-//! `csrc/sz_mach_link.c`).
-//! Thread: Control/Main thread only (the C bridge runs the real-time `CoreAudio` `IOProc`).
+//! `csrc/sz_ca_devices.c`, `csrc/sz_mach_link.c`), connecting the real-time `IOProc` directly
+//! to `sz_engine::CompiledGraph` via wait-free `TripleBuffer` handoff.
+//! Thread: Control/Main thread for API calls; `rt_process_trampoline` runs on Audio thread.
 
-use core::ffi::{CStr, c_char};
+pub mod controller;
+pub mod handoff;
+
+use crate::handoff::TripleBuffer;
+use core::ffi::{CStr, c_char, c_void};
+use core::slice;
 use std::ffi::CString;
+use sz_engine::CompiledGraph;
 use sz_protocol::{AttachStatus, BufferFrames, ChannelPair};
+
+pub const WORLD_EVT_DEVICES_CHANGED: u32 = 1 << 0;
+pub const WORLD_EVT_DEVICE_DIED: u32 = 1 << 1;
+pub const WORLD_EVT_RATE_CHANGED: u32 = 1 << 2;
+pub const WORLD_EVT_DEFAULT_CHANGED: u32 = 1 << 3;
+
+const MAX_HW_INPUTS: usize = 4;
+const MAX_OUT_CHANNELS: usize = 16;
+
+type RtProcessFn = unsafe extern "C" fn(
+    user_ctx: *mut c_void,
+    sys_left: *const f32,
+    sys_right: *const f32,
+    hw_in_lefts: *const *const f32,
+    hw_in_rights: *const *const f32,
+    hw_in_count: u32,
+    out_channels: *const *mut f32,
+    out_channel_count: u32,
+    frames: u32,
+);
 
 #[repr(C)]
 struct RawDeviceInfo {
@@ -28,10 +55,11 @@ pub struct SessionTelemetry {
     pub sample_rate: f64,
     pub buffer_frames: u32,
     pub applied_safety_frames: u32,
-    pub peak_left: f32,
-    pub peak_right: f32,
+    pub requested_safety_frames: u32,
     pub driver_holding: u32,
     pub driver_io_running: u32,
+    pub input_channel_count: u32,
+    pub output_channel_count: u32,
 }
 
 #[repr(C)]
@@ -45,15 +73,17 @@ unsafe extern "C" {
     fn sz_ca_session_start(
         device_uid: *const c_char,
         requested_buffer_frames: u32,
-        primary_left_ch: u16,
-        has_secondary: u32,
-        secondary_left_ch: u16,
+        hw_in_left_channels: *const u16,
+        hw_in_count: u32,
+        rt_callback: RtProcessFn,
+        rt_ctx: *mut c_void,
         out_session: *mut *mut RawSession,
     ) -> i32;
     fn sz_ca_session_stop(session: *mut RawSession);
     fn sz_ca_session_claim_system_output(session: *mut RawSession) -> bool;
     fn sz_ca_session_restore_system_output(session: *mut RawSession);
-    fn sz_ca_session_set_bypass(session: *mut RawSession, global_bypass: u32);
+    fn sz_ca_session_set_requested_safety(session: *mut RawSession, safety_frames: u32);
+    fn sz_ca_session_take_world_events(session: *mut RawSession) -> u32;
     fn sz_ca_session_snapshot_telemetry(session: *const RawSession, out: *mut SessionTelemetry);
     fn sz_ca_install_stop_signals();
     fn sz_ca_stop_requested() -> bool;
@@ -93,7 +123,6 @@ pub enum CoreAudioError {
 }
 
 fn c_buf_to_string(buf: &[c_char]) -> String {
-    // SAFETY: C bridge always NUL-terminates `uid` and `name`.
     let cstr = unsafe { CStr::from_ptr(buf.as_ptr()) };
     cstr.to_string_lossy().into_owned()
 }
@@ -154,52 +183,131 @@ fn map_start_code(code: i32, owner_uid: u32) -> Result<(), CoreAudioError> {
     }
 }
 
-/// Live end-to-end audio session (`SoundZero.driver` -> physical interface).
-/// Cleanly restores system output and detaches from the driver on `Drop`.
+/// Zero-allocation RT trampoline called on the `CoreAudio` `IOProc` thread.
+unsafe extern "C" fn rt_process_trampoline(
+    user_ctx: *mut c_void,
+    sys_left: *const f32,
+    sys_right: *const f32,
+    hw_in_lefts: *const *const f32,
+    hw_in_rights: *const *const f32,
+    hw_in_count: u32,
+    out_channels: *const *mut f32,
+    out_channel_count: u32,
+    frames: u32,
+) {
+    if user_ctx.is_null() || sys_left.is_null() || sys_right.is_null() || frames == 0 {
+        return;
+    }
+    let n = frames as usize;
+    let sys_l = unsafe { slice::from_raw_parts(sys_left, n) };
+    let sys_r = unsafe { slice::from_raw_parts(sys_right, n) };
+
+    let hw_n = (hw_in_count as usize).min(MAX_HW_INPUTS);
+    let mut hw_pairs: [(&[f32], &[f32]); MAX_HW_INPUTS] = [(&[], &[]); MAX_HW_INPUTS];
+    if hw_n > 0 && !hw_in_lefts.is_null() && !hw_in_rights.is_null() {
+        let lp = unsafe { slice::from_raw_parts(hw_in_lefts, hw_n) };
+        let rp = unsafe { slice::from_raw_parts(hw_in_rights, hw_n) };
+        for i in 0..hw_n {
+            if let (Some(&l_ptr), Some(&r_ptr), Some(dst)) =
+                (lp.get(i), rp.get(i), hw_pairs.get_mut(i))
+                && !l_ptr.is_null()
+                && !r_ptr.is_null()
+            {
+                *dst = unsafe {
+                    (
+                        slice::from_raw_parts(l_ptr, n),
+                        slice::from_raw_parts(r_ptr, n),
+                    )
+                };
+            }
+        }
+    }
+
+    let out_n = (out_channel_count as usize).min(MAX_OUT_CHANNELS);
+    let mut out_slices: [&mut [f32]; MAX_OUT_CHANNELS] = core::array::from_fn(|_| &mut [][..]);
+    if out_n > 0 && !out_channels.is_null() {
+        let ptrs = unsafe { slice::from_raw_parts(out_channels, out_n) };
+        for i in 0..out_n {
+            if let (Some(&p), Some(dst)) = (ptrs.get(i), out_slices.get_mut(i))
+                && !p.is_null()
+            {
+                *dst = unsafe { slice::from_raw_parts_mut(p, n) };
+            }
+        }
+    }
+
+    let graph_buf = unsafe { &*(user_ctx.cast::<TripleBuffer<CompiledGraph>>()) };
+    if let (Some(hw_slice), Some(out_slice)) = (hw_pairs.get(..hw_n), out_slices.get_mut(..out_n)) {
+        unsafe {
+            let _ = graph_buf.with_current_rt(|graph| {
+                graph.process_block_rt(sys_l, sys_r, hw_slice, out_slice);
+            });
+        }
+    }
+}
+
+/// Live end-to-end audio session (`SoundZero.driver` + hardware inputs -> `CompiledGraph` -> outputs).
+/// Cleanly stops `CoreAudio` IO, restores system output, and detaches from the driver on `Drop`.
 #[derive(Debug)]
 pub struct AudioSession {
     raw: *mut RawSession,
+    /// Stable heap allocation read by the RT `IOProc`; dropped AFTER `sz_ca_session_stop`.
+    graph_buf: Box<TripleBuffer<CompiledGraph>>,
 }
 
 impl AudioSession {
     pub fn start(
         device_uid: &str,
         buffer_frames: BufferFrames,
-        primary: ChannelPair,
-        secondary: Option<ChannelPair>,
+        hw_inputs: &[ChannelPair],
+        initial_graph: CompiledGraph,
     ) -> Result<Self, CoreAudioError> {
         let c_uid = CString::new(device_uid).map_err(|_| CoreAudioError::InvalidDeviceUid)?;
+        let mut graph_buf = Box::new(TripleBuffer::new(initial_graph));
+        let mut hw_lefts = [0_u16; MAX_HW_INPUTS];
+        let hw_n = hw_inputs.len().min(MAX_HW_INPUTS);
+        for (dst, pair) in hw_lefts.iter_mut().zip(hw_inputs.iter()).take(hw_n) {
+            *dst = pair.left();
+        }
+
         let mut raw: *mut RawSession = core::ptr::null_mut();
-        let (has_sec, sec_left) = match secondary {
-            Some(pair) => (1u32, pair.left()),
-            None => (0u32, 0u16),
-        };
+        #[allow(clippy::cast_possible_truncation)]
         let code = unsafe {
             sz_ca_session_start(
                 c_uid.as_ptr(),
                 buffer_frames.frames(),
-                primary.left(),
-                has_sec,
-                sec_left,
+                hw_lefts.as_ptr(),
+                hw_n as u32,
+                rt_process_trampoline,
+                (&raw mut *graph_buf).cast::<c_void>(),
                 &raw mut raw,
             )
         };
         map_start_code(code, 0)?;
-        Ok(Self { raw })
+        Ok(Self { raw, graph_buf })
     }
 
-    /// Switches macOS default output to `Sound Zero` (call ONLY after explicit user consent, I5).
+    /// Wait-free publish of a new immutable `CompiledGraph` to the RT audio thread.
+    pub fn publish_graph(&mut self, graph: CompiledGraph) {
+        unsafe {
+            self.graph_buf.publish(graph);
+        }
+    }
+
     pub fn claim_system_output(&mut self) -> bool {
         unsafe { sz_ca_session_claim_system_output(self.raw) }
     }
 
-    /// Restores macOS default output immediately.
     pub fn restore_system_output(&mut self) {
         unsafe { sz_ca_session_restore_system_output(self.raw) }
     }
 
-    pub fn set_global_bypass(&mut self, bypassed: bool) {
-        unsafe { sz_ca_session_set_bypass(self.raw, u32::from(bypassed)) }
+    pub fn set_requested_safety(&mut self, safety_frames: u32) {
+        unsafe { sz_ca_session_set_requested_safety(self.raw, safety_frames) }
+    }
+
+    pub fn take_world_events(&mut self) -> u32 {
+        unsafe { sz_ca_session_take_world_events(self.raw) }
     }
 
     pub fn telemetry(&self) -> SessionTelemetry {
@@ -215,5 +323,6 @@ impl Drop for AudioSession {
             unsafe { sz_ca_session_stop(self.raw) }
             self.raw = core::ptr::null_mut();
         }
+        // `self.graph_buf` is dropped here, strictly AFTER `AudioDeviceStop` completed.
     }
 }

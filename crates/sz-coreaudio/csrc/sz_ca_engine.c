@@ -1,6 +1,6 @@
 /*
- * Sound Zero — CoreAudio RT IOProc, session start/stop, and atomic telemetry.
- * Zero allocations and zero locks inside `ca_io_proc` (Invariant I2).
+ * Sound Zero — CoreAudio RT IOProc with single-clock hardware input capture and
+ * zero-allocation dispatch into Rust's `sz_engine::CompiledGraph` (Invariant I2 & I4).
  */
 
 #include "sz_ca_bridge.h"
@@ -14,33 +14,6 @@ static uint64_t f64_to_bits(double v) {
     uint64_t b = 0;
     memcpy(&b, &v, sizeof(b));
     return b;
-}
-
-static uint32_t f32_to_bits(float v) {
-    uint32_t b = 0;
-    memcpy(&b, &v, sizeof(b));
-    return b;
-}
-
-static float bits_to_f32(uint32_t b) {
-    float v = 0.0f;
-    memcpy(&v, &b, sizeof(v));
-    return v;
-}
-
-static void write_pair_to_abl(AudioBufferList *out, const sz_ca_session_t *s, uint16_t left_ch,
-                              const float *src_l, const float *src_r, uint32_t frames) {
-    if ((uint32_t)left_ch + 1u >= s->out_map_count) return;
-    const sz_out_chan_map_t ml = s->out_map[left_ch];
-    const sz_out_chan_map_t mr = s->out_map[left_ch + 1u];
-    if (ml.buffer_idx < out->mNumberBuffers && out->mBuffers[ml.buffer_idx].mData) {
-        float *dst = (float *)out->mBuffers[ml.buffer_idx].mData;
-        for (uint32_t f = 0; f < frames; ++f) dst[f * ml.stride + ml.channel_in_buf] = src_l[f];
-    }
-    if (mr.buffer_idx < out->mNumberBuffers && out->mBuffers[mr.buffer_idx].mData) {
-        float *dst = (float *)out->mBuffers[mr.buffer_idx].mData;
-        for (uint32_t f = 0; f < frames; ++f) dst[f * mr.stride + mr.channel_in_buf] = src_r[f];
-    }
 }
 
 static void publish_clock_if_due(sz_ca_session_t *s, const AudioTimeStamp *out_time) {
@@ -73,24 +46,8 @@ static void publish_clock_if_due(sz_ca_session_t *s, const AudioTimeStamp *out_t
     s->last_publish_host = out_time->mHostTime;
 }
 
-static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
-                           const AudioTimeStamp *in_time, AudioBufferList *out,
-                           const AudioTimeStamp *out_time, void *ctx) {
-    (void)dev; (void)now; (void)in; (void)in_time;
-    sz_ca_session_t *s = (sz_ca_session_t *)ctx;
-    for (UInt32 i = 0; i < out->mNumberBuffers; ++i) {
-        if (out->mBuffers[i].mData) memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
-    }
+static void read_system_ring(sz_ca_session_t *s, int64_t start, uint32_t frames) {
     sz_shared_block_t *b = s->block;
-    if (!b || s->out_map_count < 2 || !out_time) return noErr;
-
-    publish_clock_if_due(s, out_time);
-
-    const sz_out_chan_map_t m0 = s->out_map[0];
-    uint32_t frames = out->mBuffers[m0.buffer_idx].mDataByteSize / ((uint32_t)sizeof(float) * m0.stride);
-    if (frames > SZ_MAX_BLOCK_FRAMES) frames = SZ_MAX_BLOCK_FRAMES;
-
-    const int64_t start = (int64_t)out_time->mSampleTime;
     const int64_t write_end =
         atomic_load_explicit((const _Atomic int64_t *)&b->driver.write_end, memory_order_acquire);
     const bool running =
@@ -124,8 +81,8 @@ static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
     const uint32_t head = (uint32_t)(lo - start);
     const uint32_t valid = (uint32_t)(hi - lo);
     if (head > 0) {
-        memset(s->scratch_l, 0, (size_t)head * sizeof(float));
-        memset(s->scratch_r, 0, (size_t)head * sizeof(float));
+        memset(s->sys_l, 0, (size_t)head * sizeof(float));
+        memset(s->sys_r, 0, (size_t)head * sizeof(float));
     }
     const uint32_t mask = SZ_RING_FRAMES - 1u;
     for (uint32_t done = 0; done < valid;) {
@@ -134,50 +91,110 @@ static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
         if (run > SZ_RING_FRAMES - idx) run = SZ_RING_FRAMES - idx;
         const float *src = &b->ring[(size_t)idx * SZ_CHANNELS];
         for (uint32_t f = 0; f < run; ++f) {
-            s->scratch_l[head + done + f] = src[2u * f];
-            s->scratch_r[head + done + f] = src[2u * f + 1u];
+            s->sys_l[head + done + f] = src[2u * f];
+            s->sys_r[head + done + f] = src[2u * f + 1u];
         }
         done += run;
     }
     const uint32_t tail = frames - head - valid;
     if (tail > 0) {
-        memset(&s->scratch_l[head + valid], 0, (size_t)tail * sizeof(float));
-        memset(&s->scratch_r[head + valid], 0, (size_t)tail * sizeof(float));
+        memset(&s->sys_l[head + valid], 0, (size_t)tail * sizeof(float));
+        memset(&s->sys_r[head + valid], 0, (size_t)tail * sizeof(float));
     }
     if (running && !settling && valid < frames) {
         atomic_fetch_add_explicit(&s->silent_frames, (uint64_t)(frames - valid), memory_order_relaxed);
     }
+}
 
-    float pl = 0.0f, pr = 0.0f;
-    for (uint32_t f = 0; f < frames; ++f) {
-        const float al = fabsf(s->scratch_l[f]);
-        const float ar = fabsf(s->scratch_r[f]);
-        if (al > pl) pl = al;
-        if (ar > pr) pr = ar;
+static void capture_hardware_inputs(sz_ca_session_t *s, const AudioBufferList *in, uint32_t frames) {
+    for (uint32_t i = 0; i < s->hw_in_count; ++i) {
+        memset(s->hw_l[i], 0, (size_t)frames * sizeof(float));
+        memset(s->hw_r[i], 0, (size_t)frames * sizeof(float));
+        if (!in) continue;
+        const uint32_t ch_l = s->hw_in_lefts[i];
+        if (ch_l < s->in_map_count) {
+            const sz_chan_map_t m = s->in_map[ch_l];
+            if (m.buffer_idx < in->mNumberBuffers && in->mBuffers[m.buffer_idx].mData) {
+                const float *src = (const float *)in->mBuffers[m.buffer_idx].mData;
+                for (uint32_t f = 0; f < frames; ++f) s->hw_l[i][f] = src[f * m.stride + m.channel_in_buf];
+            }
+        }
+        const uint32_t ch_r = ch_l + 1u;
+        if (ch_r < s->in_map_count) {
+            const sz_chan_map_t m = s->in_map[ch_r];
+            if (m.buffer_idx < in->mNumberBuffers && in->mBuffers[m.buffer_idx].mData) {
+                const float *src = (const float *)in->mBuffers[m.buffer_idx].mData;
+                for (uint32_t f = 0; f < frames; ++f) s->hw_r[i][f] = src[f * m.stride + m.channel_in_buf];
+            }
+        }
     }
-    atomic_store_explicit(&s->peak_left_bits, f32_to_bits(pl), memory_order_relaxed);
-    atomic_store_explicit(&s->peak_right_bits, f32_to_bits(pr), memory_order_relaxed);
+}
 
-    write_pair_to_abl(out, s, s->primary_left, s->scratch_l, s->scratch_r, frames);
-    if (s->has_secondary) {
-        write_pair_to_abl(out, s, s->secondary_left, s->scratch_l, s->scratch_r, frames);
+static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
+                           const AudioTimeStamp *in_time, AudioBufferList *out,
+                           const AudioTimeStamp *out_time, void *ctx) {
+    (void)dev; (void)now; (void)in_time;
+    sz_ca_session_t *s = (sz_ca_session_t *)ctx;
+    for (UInt32 i = 0; i < out->mNumberBuffers; ++i) {
+        if (out->mBuffers[i].mData) memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
+    }
+    if (!s->block || s->out_map_count < 2 || !out_time) return noErr;
+
+    publish_clock_if_due(s, out_time);
+
+    const sz_chan_map_t m0 = s->out_map[0];
+    uint32_t frames = out->mBuffers[m0.buffer_idx].mDataByteSize / ((uint32_t)sizeof(float) * m0.stride);
+    if (frames > SZ_MAX_BLOCK_FRAMES) frames = SZ_MAX_BLOCK_FRAMES;
+
+    read_system_ring(s, (int64_t)out_time->mSampleTime, frames);
+    capture_hardware_inputs(s, in, frames);
+
+    for (uint32_t c = 0; c < s->out_map_count; ++c) {
+        memset(s->out_planar[c], 0, (size_t)frames * sizeof(float));
+    }
+
+    if (s->rt_callback) {
+        const float *hw_l_ptrs[SZ_MAX_HW_INPUTS];
+        const float *hw_r_ptrs[SZ_MAX_HW_INPUTS];
+        for (uint32_t i = 0; i < s->hw_in_count; ++i) {
+            hw_l_ptrs[i] = s->hw_l[i];
+            hw_r_ptrs[i] = s->hw_r[i];
+        }
+        float *out_ptrs[SZ_MAX_OUT_CHANNELS];
+        for (uint32_t c = 0; c < s->out_map_count; ++c) {
+            out_ptrs[c] = s->out_planar[c];
+        }
+        s->rt_callback(s->rt_ctx, s->sys_l, s->sys_r, hw_l_ptrs, hw_r_ptrs, s->hw_in_count,
+                       out_ptrs, s->out_map_count, frames);
+    }
+
+    for (uint32_t c = 0; c < s->out_map_count; ++c) {
+        const sz_chan_map_t m = s->out_map[c];
+        if (m.buffer_idx < out->mNumberBuffers && out->mBuffers[m.buffer_idx].mData) {
+            float *dst = (float *)out->mBuffers[m.buffer_idx].mData;
+            for (uint32_t f = 0; f < frames; ++f) {
+                dst[f * m.stride + m.channel_in_buf] = s->out_planar[c][f];
+            }
+        }
     }
     atomic_fetch_add_explicit(&s->callbacks, 1ull, memory_order_relaxed);
     return noErr;
 }
 
 int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_frames,
-                            uint16_t primary_left_ch, uint32_t has_secondary,
-                            uint16_t secondary_left_ch, sz_ca_session_t **out_session) {
+                            const uint16_t *hw_in_left_channels, uint32_t hw_in_count,
+                            sz_rt_process_fn_t rt_callback, void *rt_ctx,
+                            sz_ca_session_t **out_session) {
     const AudioObjectID dev = sz_ca_find_device_by_uid(device_uid);
     if (dev == kAudioObjectUnknown) return -10;
 
     sz_ca_session_t *s = (sz_ca_session_t *)calloc(1, sizeof(*s));
     if (!s) return -3;
     s->device_id = dev;
-    s->primary_left = primary_left_ch;
-    s->has_secondary = has_secondary != 0;
-    s->secondary_left = secondary_left_ch;
+    s->rt_callback = rt_callback;
+    s->rt_ctx = rt_ctx;
+    s->hw_in_count = hw_in_count > SZ_MAX_HW_INPUTS ? SZ_MAX_HW_INPUTS : hw_in_count;
+    for (uint32_t i = 0; i < s->hw_in_count; ++i) s->hw_in_lefts[i] = hw_in_left_channels[i];
     atomic_store(&s->min_margin_frames, INT64_MAX);
 
     const int32_t attach_res = sz_link_attach_block(s, NULL);
@@ -189,6 +206,10 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
 
     s->out_map_count = sz_ca_count_stream_channels(
         dev, kAudioObjectPropertyScopeOutput, s->out_map, SZ_MAX_OUT_CHANNELS);
+    if (s->out_map_count > SZ_MAX_OUT_CHANNELS) s->out_map_count = SZ_MAX_OUT_CHANNELS;
+    s->in_map_count = sz_ca_count_stream_channels(
+        dev, kAudioObjectPropertyScopeInput, s->in_map, SZ_MAX_IN_CHANNELS);
+    if (s->in_map_count > SZ_MAX_IN_CHANNELS) s->in_map_count = SZ_MAX_IN_CHANNELS;
     if (s->out_map_count < 2) {
         sz_link_detach_block(s);
         free(s);
@@ -236,13 +257,16 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
     s->nominal_tpf = s->ticks_per_sec / s->sample_rate;
     s->publish_interval_ticks = (uint64_t)(0.2 * s->ticks_per_sec);
 
+    sz_ca_install_listeners(s);
     if (AudioDeviceCreateIOProcID(dev, ca_io_proc, s, &s->io_proc_id) != noErr) {
+        sz_ca_remove_listeners(s);
         sz_link_detach_block(s);
         free(s);
         return -12;
     }
     if (AudioDeviceStart(dev, s->io_proc_id) != noErr) {
         AudioDeviceDestroyIOProcID(dev, s->io_proc_id);
+        sz_ca_remove_listeners(s);
         sz_link_detach_block(s);
         free(s);
         return -13;
@@ -253,6 +277,7 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
 
 void sz_ca_session_stop(sz_ca_session_t *s) {
     if (!s) return;
+    sz_ca_remove_listeners(s);
     sz_ca_session_restore_system_output(s);
     if (s->io_proc_id) {
         (void)AudioDeviceStop(s->device_id, s->io_proc_id);
@@ -263,8 +288,15 @@ void sz_ca_session_stop(sz_ca_session_t *s) {
     free(s);
 }
 
-void sz_ca_session_set_bypass(sz_ca_session_t *s, uint32_t global_bypass) {
-    if (s) atomic_store_explicit(&s->global_bypass, global_bypass, memory_order_relaxed);
+void sz_ca_session_set_requested_safety(sz_ca_session_t *s, uint32_t safety_frames) {
+    if (!s || !s->block) return;
+    atomic_store_explicit((_Atomic uint32_t *)&s->block->app.requested_safety_frames,
+                          safety_frames, memory_order_release);
+}
+
+uint32_t sz_ca_session_take_world_events(sz_ca_session_t *s) {
+    if (!s) return 0;
+    return atomic_exchange_explicit(&s->world_event_flags, 0u, memory_order_acq_rel);
 }
 
 void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *s, sz_ca_telemetry_t *out) {
@@ -276,11 +308,13 @@ void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *s, sz_ca_telemetry_
     out->min_margin_frames = atomic_load_explicit(&s->min_margin_frames, memory_order_relaxed);
     out->sample_rate = s->sample_rate;
     out->buffer_frames = s->buffer_frames;
-    out->peak_left = bits_to_f32(atomic_load_explicit(&s->peak_left_bits, memory_order_relaxed));
-    out->peak_right = bits_to_f32(atomic_load_explicit(&s->peak_right_bits, memory_order_relaxed));
+    out->input_channel_count = s->in_map_count;
+    out->output_channel_count = s->out_map_count;
     if (s->block) {
         out->applied_safety_frames = atomic_load_explicit(
             (const _Atomic uint32_t *)&s->block->driver.applied_safety_frames, memory_order_acquire);
+        out->requested_safety_frames = atomic_load_explicit(
+            (const _Atomic uint32_t *)&s->block->app.requested_safety_frames, memory_order_acquire);
         out->driver_io_running = atomic_load_explicit(
             (const _Atomic uint32_t *)&s->block->driver.io_running, memory_order_acquire);
         const uint64_t dp = atomic_load_explicit(

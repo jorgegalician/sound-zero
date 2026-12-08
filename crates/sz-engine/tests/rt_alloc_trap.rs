@@ -1,11 +1,13 @@
-//! Layer 5 runtime verification: proves `CompiledGraph::process_block_rt` and `DiagRing::push_rt`
-//! perform ZERO heap allocations on the real-time audio path (Invariant I2).
+//! Layer 5 runtime verification: proves `CompiledGraph::process_block_rt`, `AtomicOutputMeter`,
+//! and `DiagRing::push_rt` perform ZERO heap allocations on the real-time audio path (Invariant I2).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::alloc::System;
+use std::sync::Arc;
 use sz_dsp::StereoMeterState;
 use sz_engine::diag::{DiagEvent, DiagKind, DiagRing};
+use sz_engine::meters::AtomicOutputMeter;
 use sz_engine::{CompiledGraph, CompiledOutput, LinearGainProcessor};
 use sz_protocol::{ChannelPair, SampleRate};
 
@@ -20,7 +22,6 @@ unsafe impl GlobalAlloc for CountingAlloc {
         if TRAP_ACTIVE.load(Ordering::SeqCst) {
             ALLOC_COUNT.fetch_add(1, Ordering::SeqCst);
         }
-        // SAFETY: delegates directly to the system allocator.
         unsafe { System.alloc(layout) }
     }
 
@@ -28,7 +29,6 @@ unsafe impl GlobalAlloc for CountingAlloc {
         if TRAP_ACTIVE.load(Ordering::SeqCst) {
             ALLOC_COUNT.fetch_add(1, Ordering::SeqCst);
         }
-        // SAFETY: delegates directly to the system allocator.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -37,13 +37,16 @@ unsafe impl GlobalAlloc for CountingAlloc {
 static GLOBAL: CountingAlloc = CountingAlloc;
 
 #[test]
-fn audio_callback_and_diag_ring_perform_zero_heap_allocations() {
+fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations() {
+    let primary_meter = Arc::new(AtomicOutputMeter::new(ChannelPair::PAIR_1_2));
+    let secondary_meter = Arc::new(AtomicOutputMeter::new(ChannelPair::PAIR_5_6));
+
     let mut graph = CompiledGraph::new(
         SampleRate::HZ_48000,
         64,
         false,
         vec![
-            // Primary monitors 1/2: System Audio through -6 dB gain processor (~0.5)
+            // Primary monitors 1/2: System Audio + Hardware Input 0 through -6 dB gain (~0.5)
             CompiledOutput {
                 channels: ChannelPair::PAIR_1_2,
                 bypassed: false,
@@ -51,6 +54,7 @@ fn audio_callback_and_diag_ring_perform_zero_heap_allocations() {
                 hardware_input_indices: vec![0],
                 chain: vec![Box::new(LinearGainProcessor { gain: 0.5 })],
                 meter: StereoMeterState::new(SampleRate::HZ_48000),
+                atomic_meter: Some(Arc::clone(&primary_meter)),
             },
             // Secondary analyzer 5/6: unprocessed System Audio copy (Babyface outs 5/6 use case)
             CompiledOutput {
@@ -60,6 +64,7 @@ fn audio_callback_and_diag_ring_perform_zero_heap_allocations() {
                 hardware_input_indices: Vec::new(),
                 chain: Vec::new(),
                 meter: StereoMeterState::new(SampleRate::HZ_48000),
+                atomic_meter: Some(Arc::clone(&secondary_meter)),
             },
         ],
     );
@@ -102,5 +107,12 @@ fn audio_callback_and_diag_ring_perform_zero_heap_allocations() {
     assert!((ch0[0] - 0.3).abs() < 1e-6);
     // Secondary analyzer 5/6 got raw system 0.4
     assert!((ch4[0] - 0.4).abs() < 1e-6);
+
+    // Atomic meters captured peaks and finite LUFS-S without allocating on audio thread.
+    let pm = primary_meter.take_snapshot();
+    let sm = secondary_meter.take_snapshot();
+    assert!((pm.peak_left - 0.3).abs() < 1e-6);
+    assert!((sm.peak_left - 0.4).abs() < 1e-6);
+    assert!(pm.lufs_short.is_finite() && pm.lufs_short > -30.0);
     assert!(diag.pop().is_some());
 }

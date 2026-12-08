@@ -122,4 +122,23 @@ mod tests {
             assert!(actions.contains(&ReconcileAction::StopHardwareDevice));
         }
     }
+
+    #[test]
+    fn reconciler_is_noop_when_active_device_already_matches_desired() {
+        let mut desired = AppState::initial();
+        desired.consent = ConsentState::Granted;
+        if let Ok(uid) = DeviceUid::new("Babyface") {
+            desired.selected_device_uid = Some(uid.clone());
+            let observed = ObservedWorld {
+                driver_attached: true,
+                virtual_device_visible: true,
+                system_output_is_sound_zero: true,
+                active_device_uid: Some(uid.clone()),
+                active_sample_rate: Some(desired.sample_rate),
+                active_buffer_frames: Some(desired.buffer_frames),
+                connected_devices: vec![uid],
+            };
+            assert_eq!(reconcile(&desired, &observed), Vec::new());
+        }
+    }
 }
