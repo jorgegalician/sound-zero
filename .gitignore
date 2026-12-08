@@ -1,0 +1,13 @@
+/target
+/app/.build
+/app/.swiftpm
+/driver/build
+/host/build
+/.tools
+/formal/tla/states
+*.tla.old
+*.DS_Store
+.idea/
+.vscode/
+mutants.out/
+mutants.out.old/

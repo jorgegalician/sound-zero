@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""
+Layer 2 Static Architecture & Import-Boundary Enforcer for Sound Zero.
+Checks:
+1. Strict downward-only Cargo workspace dependency DAG.
+2. `#![no_std]` and `#![forbid(unsafe_code)]` guarantees on pure/RT crates.
+3. Zero RT-forbidden blocking/alloc/IO APIs in RT crates.
+4. Soft 400-line ceiling on source files (split by responsibility before growing tangled).
+5. Side-by-side safety: zero accidental references to `com.zerohijack` or `ZeroHijack.driver`.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+import tomllib
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+ALLOWED_DEPS: dict[str, set[str]] = {
+    "sz-protocol": set(),
+    "sz-dsp": {"sz-protocol"},
+    "sz-model": {"sz-protocol"},
+    "sz-engine": {"sz-protocol", "sz-dsp"},
+    "sz-sim": {"sz-protocol", "sz-dsp", "sz-model", "sz-engine"},
+    "sz-ffi": {"sz-protocol", "sz-model", "sz-engine"},
+}
+
+NO_STD_CRATES = {"sz-protocol", "sz-dsp"}
+FORBID_UNSAFE_CRATES = {"sz-protocol", "sz-dsp", "sz-model", "sz-engine", "sz-sim"}
+RT_CRATES = {"sz-protocol", "sz-dsp", "sz-engine"}
+
+RT_FORBIDDEN_TOKENS = [
+    "std::sync::Mutex",
+    "std::sync::RwLock",
+    "std::fs::",
+    "std::net::",
+    "std::thread::sleep",
+    "println!",
+    "eprintln!",
+]
+
+FORBIDDEN_LEGACY_IDS = [
+    "com.zerohijack",
+    "ZeroHijack.driver",
+]
+
+MAX_SOURCE_LINES = 400
+
+
+def check_crate_dag(errors: list[str]) -> None:
+    crates_dir = ROOT / "crates"
+    for crate_dir in sorted(crates_dir.iterdir()):
+        manifest_path = crate_dir / "Cargo.toml"
+        if not manifest_path.is_file():
+            continue
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        name = data["package"]["name"]
+        if name not in ALLOWED_DEPS:
+            errors.append(f"Unregistered crate '{name}' in ALLOWED_DEPS ({manifest_path})")
+            continue
+        deps = set(data.get("dependencies", {}).keys())
+        internal_deps = {d for d in deps if d.startswith("sz-")}
+        forbidden = internal_deps - ALLOWED_DEPS[name]
+        if forbidden:
+            errors.append(
+                f"DAG violation in '{name}': forbidden internal dependencies {sorted(forbidden)}"
+            )
+
+
+def check_crate_attributes_and_rt(errors: list[str]) -> None:
+    for crate in sorted(ALLOWED_DEPS):
+        lib_rs = ROOT / "crates" / crate / "src" / "lib.rs"
+        if not lib_rs.is_file():
+            errors.append(f"Missing {lib_rs}")
+            continue
+        text = lib_rs.read_text(encoding="utf-8")
+        if crate in NO_STD_CRATES and "#![no_std]" not in text:
+            errors.append(f"{lib_rs}: missing required #![no_std]")
+        if crate in FORBID_UNSAFE_CRATES and "#![forbid(unsafe_code)]" not in text:
+            errors.append(f"{lib_rs}: missing required #![forbid(unsafe_code)]")
+
+        if crate in RT_CRATES:
+            for rs in (ROOT / "crates" / crate / "src").rglob("*.rs"):
+                src = rs.read_text(encoding="utf-8")
+                # Strip #[cfg(test)] tail for RT checks
+                code_only = src.split("#[cfg(test)]", 1)[0]
+                for tok in RT_FORBIDDEN_TOKENS:
+                    if tok in code_only:
+                        errors.append(f"{rs}: RT-forbidden token '{tok}' found in {crate}")
+
+
+def check_file_sizes_and_legacy_ids(errors: list[str]) -> None:
+    scan_dirs = [ROOT / "crates", ROOT / "driver", ROOT / "app" / "Sources"]
+    for base in scan_dirs:
+        if not base.exists():
+            continue
+        for path in base.rglob("*"):
+            if path.suffix not in {".rs", ".c", ".h", ".swift"}:
+                continue
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if len(lines) > MAX_SOURCE_LINES:
+                errors.append(
+                    f"{path.relative_to(ROOT)}: {len(lines)} lines exceeds {MAX_SOURCE_LINES}-line ceiling"
+                )
+            joined = "\n".join(lines)
+            for legacy in FORBIDDEN_LEGACY_IDS:
+                if re.search(re.escape(legacy), joined):
+                    errors.append(
+                        f"{path.relative_to(ROOT)}: contains legacy identifier '{legacy}'"
+                    )
+
+
+def main() -> int:
+    errors: list[str] = []
+    check_crate_dag(errors)
+    check_crate_attributes_and_rt(errors)
+    check_file_sizes_and_legacy_ids(errors)
+
+    if errors:
+        print("BOUNDARY CHECK FAILED:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    print("Boundary & architecture checks passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

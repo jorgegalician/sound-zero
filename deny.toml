@@ -1,0 +1,31 @@
+[graph]
+targets = ["aarch64-apple-darwin"]
+
+[advisories]
+ignore = []
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    # Keep heavy async runtimes and network stacks out of Sound Zero (Invariant I9).
+    { name = "tokio", reason = "No async runtime or network stack needed (Invariant I9)." },
+    { name = "reqwest", reason = "No network client allowed in core (Invariant I9)." },
+    { name = "hyper", reason = "No HTTP server/client allowed in core (Invariant I9)." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

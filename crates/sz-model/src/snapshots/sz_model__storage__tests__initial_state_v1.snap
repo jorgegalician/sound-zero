@@ -1,0 +1,36 @@
+---
+source: crates/sz-model/src/storage.rs
+expression: text
+---
+{
+  "schema_version": 1,
+  "consent": "Unclaimed",
+  "selected_device_uid": null,
+  "fallback_device_uid": null,
+  "sample_rate": 48000,
+  "buffer_frames": 64,
+  "global_bypass": false,
+  "inputs": [
+    {
+      "id": "system",
+      "name": "System Audio",
+      "kind": "System",
+      "chain": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": "primary",
+      "name": "Primary",
+      "channels": 0,
+      "is_primary": true,
+      "bypassed": false,
+      "sources": [
+        "system"
+      ],
+      "chain": []
+    }
+  ],
+  "presets": [],
+  "blocked_plugin_ids": []
+}

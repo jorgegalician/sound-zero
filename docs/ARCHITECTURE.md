@@ -1,0 +1,98 @@
+# Sound Zero — Architecture & 7-Layer Verification Factory
+
+## 1. System topology
+
+```
+  macOS apps ──► SoundZero.driver (C AudioServerPlugIn in coreaudiod)
+                        │  lock-free SPSC ring + atomic clock/heartbeat
+                        ▼  (shared memory, ABI-checked C/Rust layout)
+              ┌──────────────────────────────────────────────────────────┐
+              │                     Sound Zero.app                       │
+              │                                                          │
+              │  Audio Thread (RT, no-alloc, lock-free)                  │
+              │    CoreAudio IOProc ──► sz-engine (immutable Graph)      │
+              │         ▲                      │  AU / VST3 C-ABI host   │
+              │         │ hardware inputs      ▼  (AudioToolbox + VST3)  │
+              │         └──────────► Primary & Secondary Output Pairs    │
+              │                      + lock-free Meter/Diag ring         │
+              │                               ▲                          │
+              │             immutable Graph   │  atomic meters/health    │
+              │                               │                          │
+              │  Main Thread (single state writer)                       │
+              │    SwiftUI App + AppIntents ◄─► sz-ffi ◄─► sz-model      │
+              │    (adaptive Light/Dark,        (C ABI)    pure reducer  │
+              │     horizontal signal-flow)                + reconciler  │
+              │                                                          │
+              │  Worker Threads (scans, file IO, notifications)          │
+              │    Never mutate state; emit typed WorldEvents only.      │
+              └──────────────────────────────────────────────────────────┘
+```
+
+## 2. Crate & module DAG (strict downward-only dependencies)
+
+Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify/check_boundaries.py`.
+
+| Layer / Module | Path | Language & Guarantees | Allowed Dependencies |
+|---|---|---|---|
+| **Protocol** | `crates/sz-protocol` | Rust `#![no_std]`, `#![forbid(unsafe_code)]`, `#[repr(C)]` ABI types, refined newtypes, clamping | none |
+| **DSP & Ring** | `crates/sz-dsp` | Rust `#![no_std]`, `#![forbid(unsafe_code)]`, lock-free ring index math, latency tuner, K-weighted LUFS & peak | `sz-protocol` |
+| **Model** | `crates/sz-model` | Rust `#![forbid(unsafe_code)]`, pure state, commands, world events, reducer, reconciler diff, schema migrations | `sz-protocol` |
+| **Engine** | `crates/sz-engine` | Rust RT graph executor, immutable graph swap, `Processor` trait, debug RT-alloc trap, lock-free diagnostic ring | `sz-protocol`, `sz-dsp` |
+| **Simulation** | `crates/sz-sim` | Deterministic simulation testing: virtual clock, virtual devices, fault injector, seeded PRNG, trace record/replay | `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine` |
+| **FFI Bridge** | `crates/sz-ffi` | Narrow `extern "C"` bridge + `cbindgen` header + ABI layout tests | `sz-protocol`, `sz-model`, `sz-engine` |
+| **HAL Driver** | `driver/` | Minimal C `AudioServerPlugIn` (<= 1,200 LOC), maps shared block, follows interface clock, hides on heartbeat timeout | `driver/include/sz_shared_layout.h` (ABI-verified against `sz-protocol`) |
+| **Plug-in Host** | `host/` | Native macOS AU (`AudioToolbox`) + MIT Steinberg VST3 SDK 3.8+ behind narrow `SZProcessor` C ABI, out-of-process scanner | `driver/include/` / C ABI only |
+| **UI & Intents** | `app/` | Native macOS 15+ SwiftUI + `AppIntents` (Shortcuts) + `NSViewRepresentable` plug-in editors | `sz-ffi` C header only |
+
+## 3. The 7-layer deterministic factory
+
+Every guideline is implemented as runnable code in this repository from commit 1:
+
+### Layer 1 — Codebase shape (the right thing is the easy thing)
+- **Illegal states unrepresentable:** Refined newtypes (`SampleRate`, `BufferFrames`, `ChannelPair`, `GainDb`, `SafetyOffsetFrames`, `SlotIndex`, `ProtocolVersion`) reject invalid values at construction. `RoutingConfig` guarantees non-overlapping output channel pairs and valid input-to-output references by construction.
+- **Compile-time RT safety:** `sz-protocol` and `sz-dsp` are `#![no_std]` with no `alloc` crate — heap allocation, mutexes, and blocking syscalls cannot even compile there.
+- **Deep modules & file ceilings:** Source files stay focused (soft ceiling 400 lines, enforced in `tools/verify/check_boundaries.py`).
+
+### Layer 2 — Static analysis (catches problems before anything runs)
+- Workspace-wide `clippy` pedantic + `unwrap_used`/`expect_used`/`panic`/`indexing_slicing` denied in library crates.
+- `rustfmt --check` and `clang-format` for formatting determinism.
+- `deny.toml` (`cargo-deny`) for license, advisory, and banned-crate checks.
+- `tools/verify/check_boundaries.py` enforcing the crate DAG, `#![no_std]` headers, RT-banned APIs, C/Rust shared layout parity, and file size budgets.
+- Dead-code and unused-import compiler denials (`-D dead_code -D unused_imports`) + `cargo-machete` for unused dependencies.
+
+### Layer 3 — Testing (checks behavior on examples & generated inputs)
+- **Integration & end-to-end tests** over isolated trivial unit tests.
+- **Property-based testing (`proptest`)** on ring wraparound, clock drift/offset arithmetic, shared-memory clamping, and state-machine command sequences.
+- **Golden/snapshot testing (`insta`)** for state serialization and versioned migrations.
+- **Differential testing** comparing fast RT `f32` DSP/metering against high-precision `f64` reference implementations.
+- **Fuzzing (`fuzz/`)** targeting shared-memory untrusted-input decoding (Invariant I3).
+- **Mutation testing (`.config/mutants.toml` / `cargo-mutants`)** verifying tests actually catch injected bugs.
+
+### Layer 4 — Formal methods (proves behavior on all inputs)
+- **TLA+ (`formal/tla/DriverLifecycle.tla`)** model-checked by TLC to prove Invariant I1 (liveness & safety of attach, heartbeat expiry, crash hide, clean quit, and `coreaudiod` restart).
+- **SMT / Z3 (`formal/smt/verify_invariants.py`)** proving ring-buffer wraparound indexing, clamping safety, and latency safety-offset bounds over all possible integer/clock values.
+- **Kani harnesses (`#[cfg(kani)]`)** ready in `sz-protocol` and `sz-dsp` for bounded model checking directly on Rust code.
+
+### Layer 5 — Runtime verification & deterministic simulation
+- **RT allocation trap** in `sz-engine` tests/debug builds: panics immediately if any heap allocation occurs inside an audio callback.
+- **Deterministic simulation (`crates/sz-sim`)**: seeded virtual world running audio callbacks, device unplugs, sample-rate jumps, sleep/wake, heartbeat loss, and corrupted shared memory in milliseconds — with full trace recording and exact seed replay.
+- **Lock-free RT-to-main diagnostic ring** for structured observability without blocking audio.
+
+### Layer 6 — The feedback loop
+- Single hermetic entrypoint `./tools/gate.sh` running every fast check in seconds (`--full` adds mutation testing and deeper TLC/fuzz runs).
+- GitHub Actions CI (`.github/workflows/ci.yml`) running the exact same gate.
+
+### Layer 7 — Agent judgment (the minimal sliver)
+- `AGENTS.md` contains **only** rules no deterministic tool above can decide.
+- `evals/` contains a lightweight evaluation harness to verify whether rules/skills measurably improve outcomes before keeping them.
+
+## 4. Build stages
+
+| Stage | Goal | Proof |
+|---|---|---|
+| **0 (Now)** | 7-layer factory, specs, `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine`, `sz-sim`, `sz-ffi`, TLA+/Z3 proofs, driver/app skeletons | `./tools/gate.sh` green end-to-end |
+| **1** | Minimal `SoundZero.driver` + CLI audio runner: system sound flows end-to-end with clock following & hide-on-crash | Loopback latency `<= 2.0 ms` @ 64 frames; `kill -9` restores output `<= 2 s`; 30 min 0 dropouts |
+| **2** | Resilience & hardware inputs + secondary output pairs on one interface | Scripted unplug, rate-change, sleep/wake, `coreaudiod` restart + tone-routing proofs |
+| **3** | Native AU + MIT VST3 plug-in hosting, out-of-process scan, safe-mode blocklist, preset save/recall | Tone through plug-in verifies gain/state; crash-plugin test passes I7 |
+| **4** | Native macOS SwiftUI overhaul (menu-bar popover + compact horizontal signal-flow workspace, adaptive Light/Dark) + `AppIntents` Shortcuts | Accessibility/VoiceOver audit + UI snapshot/interaction tests |
+| **5** | Signing, `.pkg` installer, login item, uninstall, daily-driver cutover | Clean install test; Jorge switches daily listening to Sound Zero |

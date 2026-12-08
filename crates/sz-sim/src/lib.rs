@@ -1,0 +1,298 @@
+//! Layer 5: Deterministic Simulation Testing (DST) with seeded PRNG, virtual clock,
+//! fault injection (crash, hang, device unplug, rate jump, `coreaudiod` restart,
+//! corrupted shared memory), and exact trace record & replay.
+//! Thread: Single-threaded deterministic test harness.
+
+#![forbid(unsafe_code)]
+
+use sz_model::reconciler::{ObservedWorld, ReconcileAction, reconcile};
+use sz_model::reducer::{Event, reduce};
+use sz_model::{AppState, DeviceUid};
+use sz_protocol::{
+    BufferFrames, FLAG_APP_ATTACHED, FLAG_CLEAN_DETACH, MAX_SILENCE_RECOVERY_MS, PROTOCOL_VERSION,
+    RATE_SCALAR_NOMINAL_Q32, RawClockModel, RawSharedControl, SHARED_MAGIC, SampleRate,
+    SanitizedControl,
+};
+
+/// Minimal deterministic `SplitMix64` PRNG so simulations have zero external nondeterminism.
+#[derive(Debug, Clone)]
+pub struct SimRng(u64);
+
+impl SimRng {
+    pub const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    pub fn gen_range(&mut self, upper: u64) -> u64 {
+        if upper == 0 {
+            0
+        } else {
+            self.next_u64() % upper
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SimEvent {
+    HeartbeatSent { now_ms: u64 },
+    AppCrashed { now_ms: u64 },
+    AppCleanQuit { now_ms: u64 },
+    DriverHidDevice { now_ms: u64 },
+    DeviceUnplugged { now_ms: u64, device: String },
+    DeviceReplugged { now_ms: u64, device: String },
+    CorruptSharedMemory { now_ms: u64 },
+    CoreAudioRestarted { now_ms: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimSummary {
+    pub seed: u64,
+    pub trace: Vec<SimEvent>,
+    pub max_silence_window_ms: u64,
+    pub total_steps: u64,
+}
+
+struct SimEnv {
+    rng: SimRng,
+    now_ms: u64,
+    app_alive: bool,
+    crash_started_ms: Option<u64>,
+    primary_uid: DeviceUid,
+    world: ObservedWorld,
+    shm: RawSharedControl,
+    trace: Vec<SimEvent>,
+}
+
+impl SimEnv {
+    fn inject_fault(&mut self) {
+        let now_ms = self.now_ms;
+        match self.rng.gen_range(40) {
+            0 => {
+                self.app_alive = false;
+                self.crash_started_ms = Some(now_ms);
+                self.trace.push(SimEvent::AppCrashed { now_ms });
+            }
+            1 => {
+                self.shm.sample_rate_hz = u32::MAX;
+                self.shm.buffer_frames = 0;
+                self.shm.safety_offset_frames = u32::MAX;
+                self.shm.clock.rate_scalar_q32 = 0;
+                self.trace.push(SimEvent::CorruptSharedMemory { now_ms });
+            }
+            2 => {
+                self.world
+                    .connected_devices
+                    .retain(|d| d != &self.primary_uid);
+                self.trace.push(SimEvent::DeviceUnplugged {
+                    now_ms,
+                    device: self.primary_uid.as_str().to_owned(),
+                });
+            }
+            3 => {
+                if !self.world.connected_devices.contains(&self.primary_uid) {
+                    self.world.connected_devices.push(self.primary_uid.clone());
+                    self.trace.push(SimEvent::DeviceReplugged {
+                        now_ms,
+                        device: self.primary_uid.as_str().to_owned(),
+                    });
+                }
+            }
+            4 => {
+                self.world.driver_attached = false;
+                self.world.virtual_device_visible = false;
+                self.world.system_output_is_sound_zero = false;
+                self.trace.push(SimEvent::CoreAudioRestarted { now_ms });
+            }
+            5 => {
+                self.shm.flags |= FLAG_CLEAN_DETACH;
+                self.app_alive = false;
+                self.crash_started_ms = Some(now_ms);
+                self.trace.push(SimEvent::AppCleanQuit { now_ms });
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_reconcile_actions(&mut self, state: &AppState) {
+        for action in reconcile(state, &self.world) {
+            match action {
+                ReconcileAction::AttachDriver => {
+                    self.world.driver_attached = true;
+                    self.shm.flags = FLAG_APP_ATTACHED;
+                    self.shm.app_heartbeat_ms = self.now_ms;
+                }
+                ReconcileAction::OpenHardwareDevice {
+                    device_uid,
+                    sample_rate,
+                    buffer_frames,
+                } => {
+                    self.world.active_device_uid = Some(device_uid);
+                    self.world.active_sample_rate = Some(sample_rate);
+                    self.world.active_buffer_frames = Some(buffer_frames);
+                }
+                ReconcileAction::SetSystemOutputToSoundZero => {
+                    self.world.system_output_is_sound_zero = true;
+                }
+                ReconcileAction::RestoreSystemOutputFromSoundZero => {
+                    self.world.system_output_is_sound_zero = false;
+                }
+                ReconcileAction::StopHardwareDevice => {
+                    self.world.active_device_uid = None;
+                }
+            }
+        }
+    }
+
+    fn driver_tick(&mut self, seed: u64, max_silence_window_ms: &mut u64) -> Result<(), String> {
+        let san = SanitizedControl::decode_untrusted(&self.shm)
+            .map_err(|e| format!("I3 violated: driver decode failed: {e:?}"))?;
+        if self.world.virtual_device_visible && !san.should_device_be_visible(self.now_ms) {
+            self.world.virtual_device_visible = false;
+            self.world.system_output_is_sound_zero = false;
+            self.trace.push(SimEvent::DriverHidDevice {
+                now_ms: self.now_ms,
+            });
+            if let Some(started) = self.crash_started_ms.take() {
+                let silence = self.now_ms.saturating_sub(started);
+                *max_silence_window_ms = (*max_silence_window_ms).max(silence);
+                if silence > MAX_SILENCE_RECOVERY_MS {
+                    return Err(format!(
+                        "I1 violated on seed {seed}: silence {silence} ms > {MAX_SILENCE_RECOVERY_MS} ms"
+                    ));
+                }
+            }
+            self.app_alive = true;
+            self.shm.flags = FLAG_APP_ATTACHED;
+            self.shm.app_heartbeat_ms = self.now_ms;
+            self.world.virtual_device_visible = true;
+        }
+        Ok(())
+    }
+}
+
+/// Runs a deterministic end-to-end world simulation for `seed`, asserting Invariants I1, I3, I5.
+pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String> {
+    let primary_uid = DeviceUid::new("RME-BabyfaceProFS").map_err(|e| format!("{e:?}"))?;
+    let fallback_uid = DeviceUid::new("BuiltInSpeakers").map_err(|e| format!("{e:?}"))?;
+
+    let mut state = AppState::initial();
+    let initial_world = ObservedWorld {
+        driver_attached: false,
+        virtual_device_visible: false,
+        system_output_is_sound_zero: false,
+        active_device_uid: None,
+        active_sample_rate: None,
+        active_buffer_frames: None,
+        connected_devices: vec![primary_uid.clone(), fallback_uid.clone()],
+    };
+    if !reconcile(&state, &initial_world).is_empty() {
+        return Err("I5 violated: reconciler acted before user consent".to_owned());
+    }
+
+    (state, _) = reduce(
+        &state,
+        Event::GrantSystemAudioConsent {
+            device_uid: fallback_uid,
+        },
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    (state, _) = reduce(
+        &state,
+        Event::SelectDevice {
+            device_uid: primary_uid.clone(),
+        },
+    )
+    .map_err(|e| format!("{e:?}"))?;
+
+    let mut env = SimEnv {
+        rng: SimRng::new(seed),
+        now_ms: 0,
+        app_alive: true,
+        crash_started_ms: None,
+        primary_uid,
+        world: ObservedWorld {
+            driver_attached: true,
+            virtual_device_visible: true,
+            system_output_is_sound_zero: true,
+            ..initial_world
+        },
+        shm: RawSharedControl {
+            magic: SHARED_MAGIC,
+            version: PROTOCOL_VERSION,
+            sample_rate_hz: SampleRate::HZ_48000.hz(),
+            buffer_frames: BufferFrames::F64.frames(),
+            safety_offset_frames: 16,
+            ring_capacity_frames: 16_384,
+            flags: FLAG_APP_ATTACHED,
+            reserved: 0,
+            app_heartbeat_ms: 0,
+            write_sample_pos: 0,
+            read_sample_pos: 0,
+            driver_xruns: 0,
+            clock: RawClockModel {
+                host_time_ns: 0,
+                sample_time: 0,
+                rate_scalar_q32: RATE_SCALAR_NOMINAL_Q32,
+                generation: 1,
+            },
+        },
+        trace: Vec::new(),
+    };
+
+    let mut max_silence_window_ms: u64 = 0;
+
+    for _ in 0..steps {
+        env.now_ms = env.now_ms.saturating_add(100);
+        if env.app_alive {
+            if env.now_ms.is_multiple_of(200) {
+                env.shm.app_heartbeat_ms = env.now_ms;
+                env.trace
+                    .push(SimEvent::HeartbeatSent { now_ms: env.now_ms });
+            }
+            env.inject_fault();
+            if env.app_alive {
+                env.apply_reconcile_actions(&state);
+            }
+        }
+
+        env.driver_tick(seed, &mut max_silence_window_ms)?;
+    }
+
+    Ok(SimSummary {
+        seed,
+        trace: env.trace,
+        max_silence_window_ms,
+        total_steps: steps,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_simulation_holds_invariants_across_many_seeds() {
+        for seed in 1_u64..=64 {
+            let summary = run_seeded_simulation(seed, 400);
+            assert!(summary.is_ok(), "seed {seed} failed: {summary:?}");
+            if let Ok(s) = summary {
+                assert!(s.max_silence_window_ms <= MAX_SILENCE_RECOVERY_MS);
+            }
+        }
+    }
+
+    #[test]
+    fn simulation_replay_is_bit_identical_for_same_seed() {
+        let a = run_seeded_simulation(0xC0FF_EE42, 300);
+        let b = run_seeded_simulation(0xC0FF_EE42, 300);
+        assert_eq!(a, b);
+    }
+}

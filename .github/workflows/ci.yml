@@ -1,0 +1,21 @@
+name: Sound Zero Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install verification tools
+        run: |
+          brew install z3 cargo-deny cargo-mutants
+          ./tools/setup.sh
+      - name: Run full verification gate
+        run: ./tools/gate.sh

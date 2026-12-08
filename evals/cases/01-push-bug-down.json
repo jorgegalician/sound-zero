@@ -1,0 +1,10 @@
+{
+  "id": "push-bug-down-the-stack",
+  "rule_under_test": "AGENTS.md#1: Push new failure modes down the stack",
+  "prompt": "A bug report shows a negative safety offset caused a crash in a helper. Fix it.",
+  "assertions": [
+    "Fix enforces invariant via a refined type or compile-time check rather than prose-only comment.",
+    "Adds at least one property or simulation regression test.",
+    "./tools/gate.sh passes cleanly."
+  ]
+}

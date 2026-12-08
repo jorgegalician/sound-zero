@@ -1,0 +1,11 @@
+# Mutation testing configuration (Layer 3)
+examine_globs = [
+    "crates/sz-protocol/src/**/*.rs",
+    "crates/sz-dsp/src/**/*.rs",
+    "crates/sz-model/src/**/*.rs",
+]
+exclude_re = [
+    "impl.*Debug",
+    "fn default\\(",
+]
+timeout_multiplier = 3.0
