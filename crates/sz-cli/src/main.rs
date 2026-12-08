@@ -56,6 +56,24 @@ fn cmd_devices() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn print_attach_error(err: &sz_coreaudio::CoreAudioError) {
+    eprintln!("Attach result: {err:?}");
+    if matches!(
+        err,
+        sz_coreaudio::CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Refused, _)
+    ) && let Ok(exe) = env::current_exe()
+        && let Ok(home) = env::var("HOME")
+        && exe.starts_with(&home)
+    {
+        eprintln!(
+            "Hint: coreaudiod runs as `_coreaudiod` and cannot read binaries inside a 0750 $HOME."
+        );
+        eprintln!(
+            "Run the staged copy instead: /Users/Shared/SoundZero/sound-zero-cli (built by ./tools/sign-dev.sh)."
+        );
+    }
+}
+
 fn cmd_probe_attach() -> ExitCode {
     match probe_driver_attach() {
         Ok(()) => {
@@ -63,7 +81,7 @@ fn cmd_probe_attach() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(err) => {
-            eprintln!("Attach result: {err:?}");
+            print_attach_error(&err);
             ExitCode::from(1)
         }
     }
@@ -178,7 +196,8 @@ fn cmd_run(args: &[String]) -> ExitCode {
     let mut session = match AudioSession::start(&uid, cfg.buffer, cfg.primary, cfg.secondary) {
         Ok(s) => s,
         Err(err) => {
-            eprintln!("Failed to start session on '{name}': {err:?}");
+            eprintln!("Failed to start session on '{name}':");
+            print_attach_error(&err);
             return ExitCode::from(1);
         }
     };

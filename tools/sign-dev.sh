@@ -37,3 +37,14 @@ fi
 
 codesign --verify --strict "$DRIVER"
 codesign --verify --strict "$CLI"
+
+# coreaudiod runs as `_coreaudiod`, which cannot traverse a 0750 $HOME directory to inspect
+# the binary's on-disk signature. Stage a world-readable copy in /Users/Shared/SoundZero.
+STAGED_DIR="/Users/Shared/SoundZero"
+STAGED_CLI="$STAGED_DIR/sound-zero-cli"
+mkdir -p "$STAGED_DIR"
+chmod 755 "$STAGED_DIR"
+cp "$CLI" "$STAGED_CLI"
+chmod 755 "$STAGED_CLI"
+codesign --verify --strict "$STAGED_CLI"
+echo "Staged _coreaudiod-readable CLI at: $STAGED_CLI"
