@@ -1,0 +1,203 @@
+/*
+ * Sound Zero — Pure, RT-safe driver clock-following, visibility, and ring-write logic.
+ * Thread: Audio IO thread (`sz_clock_compute_zero_timestamp`, `sz_ring_write_mix`)
+ *         and Watch thread (`sz_app_is_alive`). Zero allocations, zero locks.
+ */
+
+#include "driver_internal.h"
+
+#include <math.h>
+#include <stdatomic.h>
+#include <string.h>
+
+double sz_u64_to_f64(uint64_t bits) {
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+}
+
+uint64_t sz_f64_to_u64(double val) {
+    uint64_t b = 0;
+    memcpy(&b, &val, sizeof(b));
+    return b;
+}
+
+uint32_t sz_zero_period_for_rate(double rate) {
+    return rate < 32000.0 ? 1024u : 4096u;
+}
+
+uint32_t sz_clamp_safety_frames(uint32_t requested) {
+    if (requested < SZ_MIN_SAFETY_OFFSET_FRAMES) {
+        return SZ_MIN_SAFETY_OFFSET_FRAMES;
+    }
+    if (requested > SZ_MAX_SAFETY_OFFSET_FRAMES) {
+        return SZ_MAX_SAFETY_OFFSET_FRAMES;
+    }
+    return requested;
+}
+
+bool sz_app_is_alive(const sz_shared_block_t *block,
+                     uint64_t now_ticks,
+                     uint64_t attach_ticks,
+                     double ticks_per_sec) {
+    if (!block || ticks_per_sec <= 0.0) {
+        return false;
+    }
+    const _Atomic uint32_t *clean_ptr = (const _Atomic uint32_t *)&block->app.clean_detach;
+    if (atomic_load_explicit(clean_ptr, memory_order_acquire) != 0) {
+        return false;
+    }
+
+    const uint64_t timeout_ticks =
+        (uint64_t)((double)SZ_HEARTBEAT_TIMEOUT_MS * 1e-3 * ticks_per_sec);
+    const _Atomic uint64_t *pulse_ptr = (const _Atomic uint64_t *)&block->app.app_pulse_ticks;
+    const uint64_t pulse = atomic_load_explicit(pulse_ptr, memory_order_acquire);
+    if (pulse != 0 && now_ticks >= pulse && (now_ticks - pulse) <= timeout_ticks) {
+        return true;
+    }
+
+    const uint64_t grace_ticks = (uint64_t)((double)SZ_ATTACH_GRACE_MS * 1e-3 * ticks_per_sec);
+    return attach_ticks != 0 && now_ticks >= attach_ticks &&
+           (now_ticks - attach_ticks) < grace_ticks;
+}
+
+sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *block,
+                                                    sz_clock_state_t *st,
+                                                    uint64_t now_ticks,
+                                                    double rate,
+                                                    uint32_t period,
+                                                    double ticks_per_sec) {
+    sz_zero_timestamp_t out = {0};
+    if (rate < (double)SZ_MIN_SAMPLE_RATE_HZ || rate > (double)SZ_MAX_SAMPLE_RATE_HZ) {
+        rate = 48000.0;
+    }
+    if (period == 0) {
+        period = 4096u;
+    }
+    if (ticks_per_sec <= 0.0) {
+        ticks_per_sec = 1e9;
+    }
+
+    const double nominal_tpf = ticks_per_sec / rate;
+    const uint64_t one_sec_ticks = (uint64_t)ticks_per_sec;
+
+    bool slaved = false;
+    double a_sample = 0.0;
+    double tpf = 0.0;
+    uint64_t a_host = 0;
+    uint32_t epoch = 0;
+
+    if (block) {
+        const _Atomic uint64_t *hb_ptr =
+            (const _Atomic uint64_t *)&block->app.clock_heartbeat_ticks;
+        const uint64_t hb = atomic_load_explicit(hb_ptr, memory_order_acquire);
+        const bool fresh_hb = (hb != 0) && (now_ticks >= hb) && ((now_ticks - hb) < one_sec_ticks);
+
+        if (fresh_hb) {
+            const _Atomic uint32_t *seq_ptr = (const _Atomic uint32_t *)&block->app.anchor_seq;
+            const _Atomic uint64_t *as_ptr =
+                (const _Atomic uint64_t *)&block->app.anchor_sample_bits;
+            const _Atomic uint64_t *ah_ptr =
+                (const _Atomic uint64_t *)&block->app.anchor_host_ticks;
+            const _Atomic uint64_t *tpf_ptr =
+                (const _Atomic uint64_t *)&block->app.ticks_per_frame_bits;
+            const _Atomic uint32_t *ep_ptr = (const _Atomic uint32_t *)&block->app.epoch;
+
+            for (int tries = 0; tries < 4 && !slaved; ++tries) {
+                const uint32_t s1 = atomic_load_explicit(seq_ptr, memory_order_acquire);
+                if ((s1 & 1u) != 0u) {
+                    continue;
+                }
+                a_sample = sz_u64_to_f64(atomic_load_explicit(as_ptr, memory_order_relaxed));
+                a_host = atomic_load_explicit(ah_ptr, memory_order_relaxed);
+                tpf = sz_u64_to_f64(atomic_load_explicit(tpf_ptr, memory_order_relaxed));
+                epoch = atomic_load_explicit(ep_ptr, memory_order_relaxed);
+                atomic_thread_fence(memory_order_acquire);
+                const uint32_t s2 = atomic_load_explicit(seq_ptr, memory_order_relaxed);
+
+                /* Invariant I3: reject NaN, Inf, wild rate ratios, or stale/future anchors. */
+                const uint64_t min_t = now_ticks < a_host ? now_ticks : a_host;
+                const bool host_ok = (a_host <= now_ticks + one_sec_ticks) &&
+                                     ((now_ticks - min_t) < one_sec_ticks * 5ull);
+                const bool sane = isfinite(a_sample) && isfinite(tpf) &&
+                                  (tpf > nominal_tpf * 0.9) && (tpf < nominal_tpf * 1.1) && host_ok;
+                slaved = (s1 == s2) && sane;
+            }
+        }
+    }
+
+    if (slaved != st->was_slaved || (slaved && epoch != st->last_epoch)) {
+        st->seed += 1;
+        st->was_slaved = slaved;
+        st->last_epoch = epoch;
+    }
+
+    if (slaved) {
+        const double now_sample = a_sample + ((double)now_ticks - (double)a_host) / tpf;
+        const double k = floor(now_sample / (double)period);
+        const double zero_sample = k * (double)period;
+        const double host_d = (double)a_host + (zero_sample - a_sample) * tpf;
+        if (isfinite(zero_sample) && isfinite(host_d) && host_d > 0.0 && host_d < 9.0e18) {
+            out.sample_time = zero_sample;
+            out.host_time = (uint64_t)host_d;
+            out.slaved = true;
+        } else {
+            slaved = false;
+        }
+    }
+
+    if (!slaved) {
+        const double ticks_per_period = nominal_tpf * (double)period;
+        const uint64_t elapsed =
+            now_ticks >= st->free_anchor_host ? (now_ticks - st->free_anchor_host) : 0ull;
+        const uint64_t count = (uint64_t)((double)elapsed / ticks_per_period);
+        if (count > st->free_zero_count) {
+            st->free_zero_count = count;
+        }
+        out.sample_time = (double)(st->free_zero_count * (uint64_t)period);
+        out.host_time = st->free_anchor_host + (uint64_t)((double)st->free_zero_count * ticks_per_period);
+        out.slaved = false;
+    }
+
+    out.seed = st->seed;
+    return out;
+}
+
+void sz_ring_write_mix(sz_shared_block_t *block,
+                       int64_t start_sample,
+                       const float *interleaved_stereo,
+                       uint32_t frames) {
+    if (!block || !interleaved_stereo || frames == 0) {
+        return;
+    }
+    const float *src = interleaved_stereo;
+    int64_t start = start_sample;
+    uint32_t count = frames;
+    if (count > SZ_RING_FRAMES) {
+        const uint32_t skip = count - SZ_RING_FRAMES;
+        src += (size_t)skip * SZ_CHANNELS;
+        start += (int64_t)skip;
+        count = SZ_RING_FRAMES;
+    }
+
+    const uint32_t mask = SZ_RING_FRAMES - 1u;
+    const uint32_t idx = (uint32_t)start & mask;
+    const uint32_t first = count < (SZ_RING_FRAMES - idx) ? count : (SZ_RING_FRAMES - idx);
+
+    memcpy(&block->ring[(size_t)idx * SZ_CHANNELS], src, (size_t)first * SZ_CHANNELS * sizeof(float));
+    if (first < count) {
+        memcpy(&block->ring[0],
+               src + (size_t)first * SZ_CHANNELS,
+               (size_t)(count - first) * SZ_CHANNELS * sizeof(float));
+    }
+
+    _Atomic uint32_t *last_frames = (_Atomic uint32_t *)&block->driver.last_cycle_frames;
+    _Atomic uint64_t *cycles = (_Atomic uint64_t *)&block->driver.cycles_written;
+    _Atomic int64_t *write_end = (_Atomic int64_t *)&block->driver.write_end;
+    _Atomic uint32_t *io_running = (_Atomic uint32_t *)&block->driver.io_running;
+
+    atomic_store_explicit(last_frames, count, memory_order_relaxed);
+    atomic_fetch_add_explicit(cycles, 1ull, memory_order_relaxed);
+    atomic_store_explicit(write_end, start + (int64_t)count, memory_order_release);
+    atomic_store_explicit(io_running, 1u, memory_order_release);
+}

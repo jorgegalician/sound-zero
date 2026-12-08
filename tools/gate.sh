@@ -21,21 +21,30 @@ cargo fmt --all -- --check
 step "Layer 2: Strict Clippy lints"
 cargo clippy --workspace --all-targets -- -D warnings
 
-step "Layer 2: Architecture, DAG, RT-ban & file-size boundary checks"
+step "Layer 2: Architecture, DAG, RT-ban & file-size/driver-budget checks"
 python3 tools/verify/check_boundaries.py
 
 step "Layer 2: Dependency, license & ban audit (cargo-deny)"
 cargo deny check
 
-step "Layer 2: C11 ABI & driver header parity check"
+step "Layer 2 & 3: C11 ABI parity, SoundZero.driver build & driver logic C tests"
 clang -std=c11 -Wall -Wextra -Werror \
     -I driver/include -I crates/sz-ffi/include \
-    tools/verify/check_c_abi.c driver/src/driver_stub.c \
+    tools/verify/check_c_abi.c \
     -o /tmp/sound_zero_abi_check
 /tmp/sound_zero_abi_check
 rm -f /tmp/sound_zero_abi_check
 
-step "Layer 3 & 5: Tests (integration, proptest, differential, snapshot, RT alloc trap, DST simulation)"
+clang -std=c11 -Wall -Wextra -Werror \
+    -I driver/include -I driver/src \
+    driver/src/driver_clock.c driver/tests/test_driver_logic.c \
+    -lm -o /tmp/sound_zero_driver_tests
+/tmp/sound_zero_driver_tests
+rm -f /tmp/sound_zero_driver_tests
+
+./tools/build-driver.sh
+
+step "Layer 3 & 5: Rust tests (integration, proptest, differential, snapshot, RT alloc trap, DST simulation)"
 cargo test --workspace
 
 step "Layer 4: Z3 SMT formal invariant proofs"

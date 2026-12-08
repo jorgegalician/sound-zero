@@ -264,7 +264,7 @@ mod tests {
         #[test]
         fn ring_inspect_handles_u64_wraparound(
             read_pos in any::<u64>(),
-            delta in 64u64..=16_384u64,
+            delta in 64u64..=32_768u64,
         ) {
             let cap = RingCapacityFrames::DEFAULT;
             let write_pos = read_pos.wrapping_add(delta);

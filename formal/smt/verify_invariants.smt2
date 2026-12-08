@@ -5,12 +5,12 @@
 (set-logic QF_BV)
 
 ; ---------------------------------------------------------------------------
-; Proof 1: Ring slot wraparound index is strictly < capacity for ALL u64 pos
+; Proof 1: Ring slot wraparound index is strictly < capacity (32768) for ALL u64 pos
 ; ---------------------------------------------------------------------------
 (push)
 (declare-const pos (_ BitVec 64))
-(define-fun cap () (_ BitVec 64) (_ bv16384 64))
-(define-fun mask () (_ BitVec 64) (_ bv16383 64))
+(define-fun cap () (_ BitVec 64) (_ bv32768 64))
+(define-fun mask () (_ BitVec 64) (_ bv32767 64))
 (define-fun slot () (_ BitVec 64) (bvand pos mask))
 ; Negation: can slot >= cap?
 (assert (bvuge slot cap))
@@ -19,14 +19,14 @@
 
 ; ---------------------------------------------------------------------------
 ; Proof 2: Modular unread distance handles u64 wraparound without error
-; For ALL read_pos : u64 and ALL delta in [64, 16384]:
+; For ALL read_pos : u64 and ALL delta in [64, 32768]:
 ;   wrapping_sub(wrapping_add(read_pos, delta), read_pos) == delta
 ; ---------------------------------------------------------------------------
 (push)
 (declare-const read_pos (_ BitVec 64))
 (declare-const delta (_ BitVec 64))
 (assert (bvuge delta (_ bv64 64)))
-(assert (bvule delta (_ bv16384 64)))
+(assert (bvule delta (_ bv32768 64)))
 (define-fun write_pos () (_ BitVec 64) (bvadd read_pos delta))
 (define-fun diff () (_ BitVec 64) (bvsub write_pos read_pos))
 (assert (not (= diff delta)))

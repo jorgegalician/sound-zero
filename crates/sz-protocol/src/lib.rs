@@ -8,9 +8,8 @@ mod shm;
 mod types;
 
 pub use shm::{
-    FLAG_APP_ATTACHED, FLAG_CLEAN_DETACH, FLAG_DEVICE_VISIBLE, RATE_SCALAR_MAX_Q32,
-    RATE_SCALAR_MIN_Q32, RATE_SCALAR_NOMINAL_Q32, RawClockModel, RawSharedControl,
-    SanitizedControl,
+    AttachStatus, RATE_SCALAR_MAX_Q32, RATE_SCALAR_MIN_Q32, RATE_SCALAR_NOMINAL_Q32, RawAppState,
+    RawDriverState, RawSharedBlockHeader, RawSharedHeader, SanitizedAppState,
 };
 pub use types::{
     BufferFrames, ChannelPair, ProtocolError, RingCapacityFrames, SafetyOffsetFrames, SampleRate,
@@ -21,6 +20,9 @@ pub const SHARED_MAGIC: u32 = 0x4F52_5A53;
 /// Shared memory ABI version. Bump on any layout change.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+pub const SERVICE_NAME: &str = "com.soundzero.driver";
+pub const DEVICE_UID: &str = "com.soundzero.device";
+
 pub const MIN_SAMPLE_RATE_HZ: u32 = 8_000;
 pub const MAX_SAMPLE_RATE_HZ: u32 = 192_000;
 
@@ -29,9 +31,11 @@ pub const MAX_BUFFER_FRAMES: u32 = 4_096;
 
 pub const MAX_DEVICE_CHANNELS: u16 = 64;
 pub const MAX_SAFETY_OFFSET_FRAMES: u32 = 2_048;
+pub const DEFAULT_SAFETY_OFFSET_FRAMES: u32 = 96;
 
-/// Default lock-free SPSC ring capacity (power of two, ~341 ms at 48 kHz).
-pub const DEFAULT_RING_CAPACITY_FRAMES: u32 = 16_384;
+/// Default lock-free SPSC ring capacity (power of two: 32,768 frames, ~682 ms at 48 kHz).
+pub const DEFAULT_RING_CAPACITY_FRAMES: u32 = 32_768;
+pub const RING_CHANNELS: u32 = 2;
 
 /// Heartbeat deadline enforced by the HAL driver (Invariant I1: <= 2 seconds).
 pub const HEARTBEAT_TIMEOUT_MS: u64 = 1_500;

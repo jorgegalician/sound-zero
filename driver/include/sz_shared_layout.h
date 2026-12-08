@@ -1,7 +1,7 @@
 /*
- * Sound Zero — Shared Memory ABI Layout (C11)
- * Must match `crates/sz-protocol/src/lib.rs` byte-for-byte.
- * Verified on every gate run by `tools/verify/check_c_abi.c` + `clang`.
+ * Sound Zero — Shared Memory ABI & Mach IPC Protocol (C11)
+ * Must match `crates/sz-protocol/src/shm.rs` byte-for-byte.
+ * Verified on every gate run by `tools/verify/check_c_abi.c` + `clang -Werror`.
  */
 
 #ifndef SOUND_ZERO_SHARED_LAYOUT_H
@@ -11,50 +11,122 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+
+#define SZ_SERVICE_NAME "com.soundzero.driver"
+#define SZ_DEVICE_UID "com.soundzero.device"
+#define SZ_DEVICE_MODEL_UID "com.soundzero.device.model"
+#define SZ_DEVICE_NAME "Sound Zero"
+#define SZ_DRIVER_BUNDLE_ID "com.soundzero.driver"
+
 #define SZ_SHARED_MAGIC 0x4F525A53u /* "SZRO" little-endian */
 #define SZ_PROTOCOL_VERSION 1u
+
+#define SZ_RING_FRAMES 32768u /* 1 << 15 (~682 ms at 48 kHz) */
+#define SZ_CHANNELS 2u
 
 #define SZ_MIN_SAMPLE_RATE_HZ 8000u
 #define SZ_MAX_SAMPLE_RATE_HZ 192000u
 #define SZ_MIN_BUFFER_FRAMES 16u
 #define SZ_MAX_BUFFER_FRAMES 4096u
+#define SZ_MIN_SAFETY_OFFSET_FRAMES 16u
 #define SZ_MAX_SAFETY_OFFSET_FRAMES 2048u
-#define SZ_DEFAULT_RING_CAPACITY_FRAMES 16384u
+#define SZ_DEFAULT_SAFETY_OFFSET_FRAMES 96u
 
 #define SZ_HEARTBEAT_TIMEOUT_MS 1500ull
 #define SZ_MAX_SILENCE_RECOVERY_MS 2000ull
+#define SZ_ATTACH_GRACE_MS 3000ull
 
-#define SZ_FLAG_APP_ATTACHED (1u << 0)
-#define SZ_FLAG_DEVICE_VISIBLE (1u << 1)
-#define SZ_FLAG_CLEAN_DETACH (1u << 2)
-
-typedef struct sz_clock_model {
-    uint64_t host_time_ns;
-    uint64_t sample_time;
-    uint64_t rate_scalar_q32;
-    uint64_t generation;
-} sz_clock_model_t;
-
-typedef struct sz_shared_control {
+/* Cacheline-aligned header (128 bytes) written once by app before Mach attach. */
+typedef struct sz_shared_header {
     uint32_t magic;
     uint32_t version;
-    uint32_t sample_rate_hz;
-    uint32_t buffer_frames;
-    uint32_t safety_offset_frames;
-    uint32_t ring_capacity_frames;
-    uint32_t flags;
-    uint32_t reserved;
-    uint64_t app_heartbeat_ms;
-    uint64_t write_sample_pos;
-    uint64_t read_sample_pos;
-    uint64_t driver_xruns;
-    sz_clock_model_t clock;
-} sz_shared_control_t;
+    uint32_t ring_frames;
+    uint32_t channels;
+    uint8_t _pad[112];
+} sz_shared_header_t;
 
-_Static_assert(sizeof(sz_clock_model_t) == 32, "sz_clock_model_t size mismatch with Rust");
-_Static_assert(alignof(sz_clock_model_t) == 8, "sz_clock_model_t align mismatch with Rust");
-_Static_assert(sizeof(sz_shared_control_t) == 96, "sz_shared_control_t size mismatch with Rust");
-_Static_assert(alignof(sz_shared_control_t) == 8, "sz_shared_control_t align mismatch with Rust");
-_Static_assert(offsetof(sz_shared_control_t, clock) == 64, "clock offset mismatch with Rust");
+/* Cacheline-aligned app-written state (128 bytes): seqlock clock model + heartbeat. */
+typedef struct sz_app_state {
+    uint32_t anchor_seq; /* odd while app is updating anchor fields */
+    uint32_t epoch;
+    uint64_t anchor_sample_bits; /* IEEE-754 double bit pattern */
+    uint64_t anchor_host_ticks;
+    uint64_t ticks_per_frame_bits; /* IEEE-754 double bit pattern */
+    uint64_t clock_heartbeat_ticks;
+    uint64_t app_pulse_ticks; /* updated by independent pulse thread */
+    uint32_t requested_safety_frames;
+    uint32_t clean_detach; /* 1 when app is cleanly quitting */
+    uint8_t _pad[72];
+} sz_app_state_t;
+
+/* Cacheline-aligned driver-written state (128 bytes). */
+typedef struct sz_driver_state {
+    int64_t write_end; /* first unwritten monotonic sample index */
+    uint64_t sample_rate_bits; /* IEEE-754 double bit pattern */
+    uint64_t cycles_written;
+    uint64_t driver_pulse_ticks;
+    uint32_t io_running;
+    uint32_t driver_attached;
+    uint32_t last_cycle_frames;
+    uint32_t applied_safety_frames;
+    uint8_t _pad[80];
+} sz_driver_state_t;
+
+/* Full shared memory block mapped by both `SoundZero.driver` and `Sound Zero`. */
+typedef struct sz_shared_block {
+    sz_shared_header_t header;
+    sz_app_state_t app;
+    sz_driver_state_t driver;
+    float ring[SZ_RING_FRAMES * SZ_CHANNELS];
+} sz_shared_block_t;
+
+_Static_assert(sizeof(sz_shared_header_t) == 128, "sz_shared_header_t size mismatch");
+_Static_assert(sizeof(sz_app_state_t) == 128, "sz_app_state_t size mismatch");
+_Static_assert(sizeof(sz_driver_state_t) == 128, "sz_driver_state_t size mismatch");
+_Static_assert(offsetof(sz_shared_block_t, app) == 128, "app offset mismatch");
+_Static_assert(offsetof(sz_shared_block_t, driver) == 256, "driver offset mismatch");
+_Static_assert(offsetof(sz_shared_block_t, ring) == 384, "ring offset mismatch");
+_Static_assert(sizeof(sz_shared_block_t) == 384 + (SZ_RING_FRAMES * SZ_CHANNELS * sizeof(float)),
+               "sz_shared_block_t total size mismatch");
+
+typedef enum sz_attach_status {
+    SZ_ATTACH_OK = 0,
+    SZ_ATTACH_REFUSED = 1,
+    SZ_ATTACH_BUSY = 2,
+    SZ_ATTACH_BAD_VERSION = 3,
+    SZ_ATTACH_BAD_MESSAGE = 4,
+} sz_attach_status_t;
+
+#ifdef __APPLE__
+typedef struct sz_attach_msg {
+    mach_msg_header_t header;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t memory;
+    uint32_t magic;
+    uint32_t size;
+    uint32_t app_version;
+} sz_attach_msg_t;
+
+typedef struct sz_attach_receive {
+    sz_attach_msg_t msg;
+    mach_msg_audit_trailer_t trailer;
+} sz_attach_receive_t;
+
+typedef struct sz_attach_reply {
+    mach_msg_header_t header;
+    uint32_t magic;
+    uint32_t status;
+    uint32_t driver_version;
+    uint32_t owner_uid;
+} sz_attach_reply_t;
+
+typedef struct sz_attach_reply_receive {
+    sz_attach_reply_t msg;
+    mach_msg_trailer_t trailer;
+} sz_attach_reply_receive_t;
+#endif
 
 #endif /* SOUND_ZERO_SHARED_LAYOUT_H */

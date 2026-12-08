@@ -9,9 +9,8 @@ use sz_model::reconciler::{ObservedWorld, ReconcileAction, reconcile};
 use sz_model::reducer::{Event, reduce};
 use sz_model::{AppState, DeviceUid};
 use sz_protocol::{
-    BufferFrames, FLAG_APP_ATTACHED, FLAG_CLEAN_DETACH, MAX_SILENCE_RECOVERY_MS, PROTOCOL_VERSION,
-    RATE_SCALAR_NOMINAL_Q32, RawClockModel, RawSharedControl, SHARED_MAGIC, SampleRate,
-    SanitizedControl,
+    MAX_SILENCE_RECOVERY_MS, RawAppState, RawDriverState, RawSharedBlockHeader, RawSharedHeader,
+    SanitizedAppState,
 };
 
 /// Minimal deterministic `SplitMix64` PRNG so simulations have zero external nondeterminism.
@@ -67,7 +66,7 @@ struct SimEnv {
     crash_started_ms: Option<u64>,
     primary_uid: DeviceUid,
     world: ObservedWorld,
-    shm: RawSharedControl,
+    shm: RawSharedBlockHeader,
     trace: Vec<SimEvent>,
 }
 
@@ -81,10 +80,10 @@ impl SimEnv {
                 self.trace.push(SimEvent::AppCrashed { now_ms });
             }
             1 => {
-                self.shm.sample_rate_hz = u32::MAX;
-                self.shm.buffer_frames = 0;
-                self.shm.safety_offset_frames = u32::MAX;
-                self.shm.clock.rate_scalar_q32 = 0;
+                // Inject NaN / extreme garbage into app shared fields (Invariant I3).
+                self.shm.app.requested_safety_frames = u32::MAX;
+                self.shm.app.anchor_sample_bits = f64::NAN.to_bits();
+                self.shm.app.ticks_per_frame_bits = f64::INFINITY.to_bits();
                 self.trace.push(SimEvent::CorruptSharedMemory { now_ms });
             }
             2 => {
@@ -112,7 +111,7 @@ impl SimEnv {
                 self.trace.push(SimEvent::CoreAudioRestarted { now_ms });
             }
             5 => {
-                self.shm.flags |= FLAG_CLEAN_DETACH;
+                self.shm.app.clean_detach = 1;
                 self.app_alive = false;
                 self.crash_started_ms = Some(now_ms);
                 self.trace.push(SimEvent::AppCleanQuit { now_ms });
@@ -126,8 +125,8 @@ impl SimEnv {
             match action {
                 ReconcileAction::AttachDriver => {
                     self.world.driver_attached = true;
-                    self.shm.flags = FLAG_APP_ATTACHED;
-                    self.shm.app_heartbeat_ms = self.now_ms;
+                    self.shm.app.clean_detach = 0;
+                    self.shm.app.app_pulse_ticks = self.now_ms;
                 }
                 ReconcileAction::OpenHardwareDevice {
                     device_uid,
@@ -152,9 +151,10 @@ impl SimEnv {
     }
 
     fn driver_tick(&mut self, seed: u64, max_silence_window_ms: &mut u64) -> Result<(), String> {
-        let san = SanitizedControl::decode_untrusted(&self.shm)
+        let san = SanitizedAppState::decode_untrusted(&self.shm, 500.0)
             .map_err(|e| format!("I3 violated: driver decode failed: {e:?}"))?;
-        if self.world.virtual_device_visible && !san.should_device_be_visible(self.now_ms) {
+        let visible = san.should_device_be_visible(self.now_ms, san.app_pulse_ticks);
+        if self.world.virtual_device_visible && !visible {
             self.world.virtual_device_visible = false;
             self.world.system_output_is_sound_zero = false;
             self.trace.push(SimEvent::DriverHidDevice {
@@ -170,8 +170,8 @@ impl SimEnv {
                 }
             }
             self.app_alive = true;
-            self.shm.flags = FLAG_APP_ATTACHED;
-            self.shm.app_heartbeat_ms = self.now_ms;
+            self.shm.app.clean_detach = 0;
+            self.shm.app.app_pulse_ticks = self.now_ms;
             self.world.virtual_device_visible = true;
         }
         Ok(())
@@ -212,6 +212,14 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
     )
     .map_err(|e| format!("{e:?}"))?;
 
+    let mut shm = RawSharedBlockHeader {
+        header: RawSharedHeader::new_default(),
+        app: RawAppState::zeroed(),
+        driver: RawDriverState::zeroed(),
+    };
+    shm.app.app_pulse_ticks = 1;
+    shm.app.requested_safety_frames = 96;
+
     let mut env = SimEnv {
         rng: SimRng::new(seed),
         now_ms: 0,
@@ -224,26 +232,7 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
             system_output_is_sound_zero: true,
             ..initial_world
         },
-        shm: RawSharedControl {
-            magic: SHARED_MAGIC,
-            version: PROTOCOL_VERSION,
-            sample_rate_hz: SampleRate::HZ_48000.hz(),
-            buffer_frames: BufferFrames::F64.frames(),
-            safety_offset_frames: 16,
-            ring_capacity_frames: 16_384,
-            flags: FLAG_APP_ATTACHED,
-            reserved: 0,
-            app_heartbeat_ms: 0,
-            write_sample_pos: 0,
-            read_sample_pos: 0,
-            driver_xruns: 0,
-            clock: RawClockModel {
-                host_time_ns: 0,
-                sample_time: 0,
-                rate_scalar_q32: RATE_SCALAR_NOMINAL_Q32,
-                generation: 1,
-            },
-        },
+        shm,
         trace: Vec::new(),
     };
 
@@ -253,7 +242,7 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
         env.now_ms = env.now_ms.saturating_add(100);
         if env.app_alive {
             if env.now_ms.is_multiple_of(200) {
-                env.shm.app_heartbeat_ms = env.now_ms;
+                env.shm.app.app_pulse_ticks = env.now_ms;
                 env.trace
                     .push(SimEvent::HeartbeatSent { now_ms: env.now_ms });
             }
@@ -262,7 +251,6 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
                 env.apply_reconcile_actions(&state);
             }
         }
-
         env.driver_tick(seed, &mut max_silence_window_ms)?;
     }
 

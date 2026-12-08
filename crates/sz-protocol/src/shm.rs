@@ -1,172 +1,245 @@
-//! C-ABI shared memory control layout and untrusted input sanitization (Invariant I3).
+//! C-ABI shared memory layout and untrusted input sanitization (Invariant I3).
+//! Mirrors `driver/include/sz_shared_layout.h` byte-for-byte.
 //! Thread: Safe on all threads (`#![no_std]`).
 
 use crate::{
-    BufferFrames, HEARTBEAT_TIMEOUT_MS, PROTOCOL_VERSION, ProtocolError, RingCapacityFrames,
-    SHARED_MAGIC, SafetyOffsetFrames, SampleRate,
+    DEFAULT_RING_CAPACITY_FRAMES, HEARTBEAT_TIMEOUT_MS, PROTOCOL_VERSION, ProtocolError,
+    RING_CHANNELS, RingCapacityFrames, SHARED_MAGIC, SafetyOffsetFrames,
 };
-use core::mem::{align_of, size_of};
-
-pub const FLAG_APP_ATTACHED: u32 = 1 << 0;
-pub const FLAG_DEVICE_VISIBLE: u32 = 1 << 1;
-pub const FLAG_CLEAN_DETACH: u32 = 1 << 2;
+use core::mem::{align_of, offset_of, size_of};
 
 /// Minimum/maximum allowed Q32.32 clock rate scalar (0.95x .. 1.05x).
 pub const RATE_SCALAR_NOMINAL_Q32: u64 = 1_u64 << 32;
 pub const RATE_SCALAR_MIN_Q32: u64 = 4_080_218_931; // floor(0.95 * 2^32)
 pub const RATE_SCALAR_MAX_Q32: u64 = 4_509_715_660; // floor(1.05 * 2^32)
 
-/// C-ABI shared clock snapshot published by the app and read by the HAL driver.
-/// Mirrors `struct sz_clock_model` in `driver/include/sz_shared_layout.h`.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RawClockModel {
-    pub host_time_ns: u64,
-    pub sample_time: u64,
-    /// Fixed-point rate scalar in Q32.32 (`1 << 32` == 1.0 nominal).
-    pub rate_scalar_q32: u64,
-    pub generation: u64,
+#[repr(u32)]
+pub enum AttachStatus {
+    Ok = 0,
+    Refused = 1,
+    Busy = 2,
+    BadVersion = 3,
+    BadMessage = 4,
 }
 
-/// C-ABI shared control header mapped by both `SoundZero.driver` and `Sound Zero.app`.
-/// Mirrors `struct sz_shared_control` in `driver/include/sz_shared_layout.h`.
+impl AttachStatus {
+    pub const fn from_u32(v: u32) -> Self {
+        match v {
+            0 => Self::Ok,
+            1 => Self::Refused,
+            2 => Self::Busy,
+            3 => Self::BadVersion,
+            _ => Self::BadMessage,
+        }
+    }
+}
+
+/// Cacheline-aligned header (128 bytes) written once by the app before Mach attach.
+/// Mirrors `struct sz_shared_header` in `driver/include/sz_shared_layout.h`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RawSharedControl {
+pub struct RawSharedHeader {
     pub magic: u32,
     pub version: u32,
-    pub sample_rate_hz: u32,
-    pub buffer_frames: u32,
-    pub safety_offset_frames: u32,
-    pub ring_capacity_frames: u32,
-    pub flags: u32,
-    pub reserved: u32,
-    pub app_heartbeat_ms: u64,
-    pub write_sample_pos: u64,
-    pub read_sample_pos: u64,
-    pub driver_xruns: u64,
-    pub clock: RawClockModel,
+    pub ring_frames: u32,
+    pub channels: u32,
+    pub pad: [u8; 112],
+}
+
+impl RawSharedHeader {
+    pub const fn new_default() -> Self {
+        Self {
+            magic: SHARED_MAGIC,
+            version: PROTOCOL_VERSION,
+            ring_frames: DEFAULT_RING_CAPACITY_FRAMES,
+            channels: RING_CHANNELS,
+            pad: [0; 112],
+        }
+    }
+}
+
+/// Cacheline-aligned app-written state (128 bytes): seqlock clock model + heartbeat.
+/// Mirrors `struct sz_app_state` in `driver/include/sz_shared_layout.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawAppState {
+    pub anchor_seq: u32,
+    pub epoch: u32,
+    pub anchor_sample_bits: u64,
+    pub anchor_host_ticks: u64,
+    pub ticks_per_frame_bits: u64,
+    pub clock_heartbeat_ticks: u64,
+    pub app_pulse_ticks: u64,
+    pub requested_safety_frames: u32,
+    pub clean_detach: u32,
+    pub pad: [u8; 72],
+}
+
+impl RawAppState {
+    pub const fn zeroed() -> Self {
+        Self {
+            anchor_seq: 0,
+            epoch: 0,
+            anchor_sample_bits: 0,
+            anchor_host_ticks: 0,
+            ticks_per_frame_bits: 0,
+            clock_heartbeat_ticks: 0,
+            app_pulse_ticks: 0,
+            requested_safety_frames: 0,
+            clean_detach: 0,
+            pad: [0; 72],
+        }
+    }
+}
+
+/// Cacheline-aligned driver-written state (128 bytes).
+/// Mirrors `struct sz_driver_state` in `driver/include/sz_shared_layout.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawDriverState {
+    pub write_end: i64,
+    pub sample_rate_bits: u64,
+    pub cycles_written: u64,
+    pub driver_pulse_ticks: u64,
+    pub io_running: u32,
+    pub driver_attached: u32,
+    pub last_cycle_frames: u32,
+    pub applied_safety_frames: u32,
+    pub pad: [u8; 80],
+}
+
+impl RawDriverState {
+    pub const fn zeroed() -> Self {
+        Self {
+            write_end: 0,
+            sample_rate_bits: 0,
+            cycles_written: 0,
+            driver_pulse_ticks: 0,
+            io_running: 0,
+            driver_attached: 0,
+            last_cycle_frames: 0,
+            applied_safety_frames: 0,
+            pad: [0; 80],
+        }
+    }
+}
+
+/// Prefix of `sz_shared_block_t` immediately preceding `float ring[32768 * 2]`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawSharedBlockHeader {
+    pub header: RawSharedHeader,
+    pub app: RawAppState,
+    pub driver: RawDriverState,
 }
 
 // Compile-time ABI assertions matching `driver/include/sz_shared_layout.h`.
 const _: () = {
-    assert!(size_of::<RawClockModel>() == 32);
-    assert!(align_of::<RawClockModel>() == 8);
-    assert!(size_of::<RawSharedControl>() == 96);
-    assert!(align_of::<RawSharedControl>() == 8);
+    assert!(size_of::<RawSharedHeader>() == 128);
+    assert!(size_of::<RawAppState>() == 128);
+    assert!(size_of::<RawDriverState>() == 128);
+    assert!(size_of::<RawSharedBlockHeader>() == 384);
+    assert!(align_of::<RawSharedBlockHeader>() == 8);
+    assert!(offset_of!(RawSharedBlockHeader, app) == 128);
+    assert!(offset_of!(RawSharedBlockHeader, driver) == 256);
 };
 
-/// Trusted, bounds-clamped view of `RawSharedControl` (Invariant I3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SanitizedControl {
-    pub sample_rate: SampleRate,
-    pub buffer_frames: BufferFrames,
-    pub safety_offset: SafetyOffsetFrames,
+/// Trusted, bounds-clamped view of the app-written shared state (Invariant I3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SanitizedAppState {
     pub ring_capacity: RingCapacityFrames,
-    pub app_attached: bool,
+    pub requested_safety: SafetyOffsetFrames,
     pub clean_detach: bool,
-    pub app_heartbeat_ms: u64,
-    pub rate_scalar_q32: u64,
+    pub app_pulse_ticks: u64,
+    pub anchor_sample: Option<f64>,
+    pub ticks_per_frame: Option<f64>,
 }
 
-impl SanitizedControl {
-    /// Decodes an untrusted shared-memory header, clamping every field into safe bounds.
-    /// Never panics on any input bit pattern (Invariant I3).
-    pub const fn decode_untrusted(raw: &RawSharedControl) -> Result<Self, ProtocolError> {
-        if raw.magic != SHARED_MAGIC {
-            return Err(ProtocolError::BadMagic(raw.magic));
+impl SanitizedAppState {
+    /// Decodes an untrusted shared block prefix, clamping every field into safe bounds.
+    /// Never panics on any bit pattern (Invariant I3).
+    pub fn decode_untrusted(
+        raw: &RawSharedBlockHeader,
+        nominal_tpf: f64,
+    ) -> Result<Self, ProtocolError> {
+        if raw.header.magic != SHARED_MAGIC {
+            return Err(ProtocolError::BadMagic(raw.header.magic));
         }
-        if raw.version != PROTOCOL_VERSION {
-            return Err(ProtocolError::UnsupportedVersion(raw.version));
+        if raw.header.version != PROTOCOL_VERSION {
+            return Err(ProtocolError::UnsupportedVersion(raw.header.version));
         }
 
-        let ring_capacity = match RingCapacityFrames::new(raw.ring_capacity_frames) {
-            Ok(cap) => cap,
-            Err(_) => RingCapacityFrames::DEFAULT,
-        };
+        let ring_capacity =
+            RingCapacityFrames::new(raw.header.ring_frames).unwrap_or(RingCapacityFrames::DEFAULT);
+        let requested_safety = SafetyOffsetFrames::clamp(raw.app.requested_safety_frames);
 
-        let clamped_rate = if raw.clock.rate_scalar_q32 < RATE_SCALAR_MIN_Q32 {
-            RATE_SCALAR_MIN_Q32
-        } else if raw.clock.rate_scalar_q32 > RATE_SCALAR_MAX_Q32 {
-            RATE_SCALAR_MAX_Q32
-        } else {
-            raw.clock.rate_scalar_q32
-        };
+        let raw_anchor = f64::from_bits(raw.app.anchor_sample_bits);
+        let raw_tpf = f64::from_bits(raw.app.ticks_per_frame_bits);
+
+        let clock_valid = raw_anchor.is_finite()
+            && raw_tpf.is_finite()
+            && nominal_tpf.is_finite()
+            && nominal_tpf > 0.0
+            && raw_tpf > nominal_tpf * 0.9
+            && raw_tpf < nominal_tpf * 1.1;
 
         Ok(Self {
-            sample_rate: SampleRate::clamp(raw.sample_rate_hz),
-            buffer_frames: BufferFrames::clamp_pow2(raw.buffer_frames),
-            safety_offset: SafetyOffsetFrames::clamp(raw.safety_offset_frames),
             ring_capacity,
-            app_attached: (raw.flags & FLAG_APP_ATTACHED) != 0,
-            clean_detach: (raw.flags & FLAG_CLEAN_DETACH) != 0,
-            app_heartbeat_ms: raw.app_heartbeat_ms,
-            rate_scalar_q32: clamped_rate,
+            requested_safety,
+            clean_detach: raw.app.clean_detach != 0,
+            app_pulse_ticks: raw.app.app_pulse_ticks,
+            anchor_sample: if clock_valid { Some(raw_anchor) } else { None },
+            ticks_per_frame: if clock_valid { Some(raw_tpf) } else { None },
         })
     }
 
-    /// Returns whether the virtual device should remain visible at `now_ms` (Invariant I1).
-    pub const fn should_device_be_visible(&self, now_ms: u64) -> bool {
-        if !self.app_attached || self.clean_detach {
+    /// Returns whether the virtual device should remain visible given `now_ms` and `pulse_ms`
+    /// (Invariant I1: hides immediately on clean detach or once heartbeat times out).
+    pub const fn should_device_be_visible(&self, now_ms: u64, pulse_ms: u64) -> bool {
+        if self.clean_detach || pulse_ms == 0 {
             return false;
         }
-        now_ms.saturating_sub(self.app_heartbeat_ms) <= HEARTBEAT_TIMEOUT_MS
+        now_ms.saturating_sub(pulse_ms) <= HEARTBEAT_TIMEOUT_MS
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        ChannelPair, MAX_BUFFER_FRAMES, MAX_SAFETY_OFFSET_FRAMES, MAX_SAMPLE_RATE_HZ,
-        MIN_BUFFER_FRAMES, MIN_SAMPLE_RATE_HZ,
-    };
+    use crate::{ChannelPair, MAX_SAFETY_OFFSET_FRAMES};
     use proptest::prelude::*;
 
     proptest! {
         #[test]
-        fn untrusted_control_decoding_never_panics_and_always_clamps(
-            sample_rate_hz in any::<u32>(),
-            buffer_frames in any::<u32>(),
-            safety_offset_frames in any::<u32>(),
-            ring_capacity_frames in any::<u32>(),
-            flags in any::<u32>(),
-            heartbeat_ms in any::<u64>(),
-            rate_scalar_q32 in any::<u64>(),
+        fn untrusted_block_decoding_never_panics_and_always_clamps(
+            ring_frames in any::<u32>(),
+            requested_safety in any::<u32>(),
+            clean_detach in any::<u32>(),
+            anchor_sample_bits in any::<u64>(),
+            ticks_per_frame_bits in any::<u64>(),
+            app_pulse_ticks in any::<u64>(),
         ) {
-            let raw = RawSharedControl {
-                magic: SHARED_MAGIC,
-                version: PROTOCOL_VERSION,
-                sample_rate_hz,
-                buffer_frames,
-                safety_offset_frames,
-                ring_capacity_frames,
-                flags,
-                reserved: 0,
-                app_heartbeat_ms: heartbeat_ms,
-                write_sample_pos: 0,
-                read_sample_pos: 0,
-                driver_xruns: 0,
-                clock: RawClockModel {
-                    host_time_ns: 0,
-                    sample_time: 0,
-                    rate_scalar_q32,
-                    generation: 1,
-                },
+            let mut raw = RawSharedBlockHeader {
+                header: RawSharedHeader::new_default(),
+                app: RawAppState::zeroed(),
+                driver: RawDriverState::zeroed(),
             };
+            raw.header.ring_frames = ring_frames;
+            raw.app.requested_safety_frames = requested_safety;
+            raw.app.clean_detach = clean_detach;
+            raw.app.anchor_sample_bits = anchor_sample_bits;
+            raw.app.ticks_per_frame_bits = ticks_per_frame_bits;
+            raw.app.app_pulse_ticks = app_pulse_ticks;
 
-            let decoded = SanitizedControl::decode_untrusted(&raw);
+            let decoded = SanitizedAppState::decode_untrusted(&raw, 500.0);
             prop_assert!(decoded.is_ok());
             if let Ok(san) = decoded {
-                prop_assert!(san.sample_rate.hz() >= MIN_SAMPLE_RATE_HZ);
-                prop_assert!(san.sample_rate.hz() <= MAX_SAMPLE_RATE_HZ);
-                prop_assert!(san.buffer_frames.frames().is_power_of_two());
-                prop_assert!(san.buffer_frames.frames() >= MIN_BUFFER_FRAMES);
-                prop_assert!(san.buffer_frames.frames() <= MAX_BUFFER_FRAMES);
-                prop_assert!(san.safety_offset.frames() <= MAX_SAFETY_OFFSET_FRAMES);
                 prop_assert!(san.ring_capacity.frames().is_power_of_two());
-                prop_assert!(san.rate_scalar_q32 >= RATE_SCALAR_MIN_Q32);
-                prop_assert!(san.rate_scalar_q32 <= RATE_SCALAR_MAX_Q32);
+                prop_assert!(san.requested_safety.frames() <= MAX_SAFETY_OFFSET_FRAMES);
+                if let Some(tpf) = san.ticks_per_frame {
+                    prop_assert!(tpf.is_finite() && tpf > 450.0 && tpf < 550.0);
+                }
             }
         }
 

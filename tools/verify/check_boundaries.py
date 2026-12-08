@@ -5,7 +5,7 @@ Checks:
 1. Strict downward-only Cargo workspace dependency DAG.
 2. `#![no_std]` and `#![forbid(unsafe_code)]` guarantees on pure/RT crates.
 3. Zero RT-forbidden blocking/alloc/IO APIs in RT crates.
-4. Soft 400-line ceiling on source files (split by responsibility before growing tangled).
+4. Soft 400-line ceiling on source files + 1,200-line total budget on `driver/src/` (Invariant I3).
 5. Side-by-side safety: zero accidental references to `com.zerohijack` or `ZeroHijack.driver`.
 """
 
@@ -25,10 +25,12 @@ ALLOWED_DEPS: dict[str, set[str]] = {
     "sz-engine": {"sz-protocol", "sz-dsp"},
     "sz-sim": {"sz-protocol", "sz-dsp", "sz-model", "sz-engine"},
     "sz-ffi": {"sz-protocol", "sz-model", "sz-engine"},
+    "sz-coreaudio": {"sz-protocol", "sz-dsp", "sz-engine"},
+    "sz-cli": {"sz-protocol", "sz-model", "sz-coreaudio"},
 }
 
 NO_STD_CRATES = {"sz-protocol", "sz-dsp"}
-FORBID_UNSAFE_CRATES = {"sz-protocol", "sz-dsp", "sz-model", "sz-engine", "sz-sim"}
+FORBID_UNSAFE_CRATES = {"sz-protocol", "sz-dsp", "sz-model", "sz-engine", "sz-sim", "sz-cli"}
 RT_CRATES = {"sz-protocol", "sz-dsp", "sz-engine"}
 
 RT_FORBIDDEN_TOKENS = [
@@ -47,6 +49,7 @@ FORBIDDEN_LEGACY_IDS = [
 ]
 
 MAX_SOURCE_LINES = 400
+MAX_DRIVER_TOTAL_LINES = 1200
 
 
 def check_crate_dag(errors: list[str]) -> None:
@@ -71,20 +74,21 @@ def check_crate_dag(errors: list[str]) -> None:
 
 def check_crate_attributes_and_rt(errors: list[str]) -> None:
     for crate in sorted(ALLOWED_DEPS):
-        lib_rs = ROOT / "crates" / crate / "src" / "lib.rs"
-        if not lib_rs.is_file():
-            errors.append(f"Missing {lib_rs}")
+        entry = ROOT / "crates" / crate / "src" / "lib.rs"
+        if not entry.is_file():
+            entry = ROOT / "crates" / crate / "src" / "main.rs"
+        if not entry.is_file():
+            errors.append(f"Missing src/lib.rs or src/main.rs for crate '{crate}'")
             continue
-        text = lib_rs.read_text(encoding="utf-8")
+        text = entry.read_text(encoding="utf-8")
         if crate in NO_STD_CRATES and "#![no_std]" not in text:
-            errors.append(f"{lib_rs}: missing required #![no_std]")
+            errors.append(f"{entry}: missing required #![no_std]")
         if crate in FORBID_UNSAFE_CRATES and "#![forbid(unsafe_code)]" not in text:
-            errors.append(f"{lib_rs}: missing required #![forbid(unsafe_code)]")
+            errors.append(f"{entry}: missing required #![forbid(unsafe_code)]")
 
         if crate in RT_CRATES:
             for rs in (ROOT / "crates" / crate / "src").rglob("*.rs"):
                 src = rs.read_text(encoding="utf-8")
-                # Strip #[cfg(test)] tail for RT checks
                 code_only = src.split("#[cfg(test)]", 1)[0]
                 for tok in RT_FORBIDDEN_TOKENS:
                     if tok in code_only:
@@ -93,23 +97,30 @@ def check_crate_attributes_and_rt(errors: list[str]) -> None:
 
 def check_file_sizes_and_legacy_ids(errors: list[str]) -> None:
     scan_dirs = [ROOT / "crates", ROOT / "driver", ROOT / "app" / "Sources"]
+    driver_total_lines = 0
     for base in scan_dirs:
         if not base.exists():
             continue
         for path in base.rglob("*"):
-            if path.suffix not in {".rs", ".c", ".h", ".swift"}:
+            if "build" in path.parts or path.suffix not in {".rs", ".c", ".h", ".swift"}:
                 continue
             lines = path.read_text(encoding="utf-8").splitlines()
             if len(lines) > MAX_SOURCE_LINES:
                 errors.append(
                     f"{path.relative_to(ROOT)}: {len(lines)} lines exceeds {MAX_SOURCE_LINES}-line ceiling"
                 )
+            if (ROOT / "driver" / "src") in path.parents:
+                driver_total_lines += len(lines)
             joined = "\n".join(lines)
             for legacy in FORBIDDEN_LEGACY_IDS:
                 if re.search(re.escape(legacy), joined):
                     errors.append(
                         f"{path.relative_to(ROOT)}: contains legacy identifier '{legacy}'"
                     )
+    if driver_total_lines > MAX_DRIVER_TOTAL_LINES:
+        errors.append(
+            f"driver/src total {driver_total_lines} lines exceeds Invariant I3 budget ({MAX_DRIVER_TOTAL_LINES})"
+        )
 
 
 def main() -> int:
