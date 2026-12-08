@@ -78,6 +78,8 @@ unsafe extern "C" {
         out_len: *mut usize,
     ) -> bool;
     fn sz_au_set_state(inst: *mut RawAuInstance, data: *const u8, len: usize) -> bool;
+    fn sz_au_open_editor(inst: *mut RawAuInstance, title: *const c_char) -> bool;
+    fn sz_au_close_editor(inst: *mut RawAuInstance);
     fn sz_au_close(inst: *mut RawAuInstance);
     fn sz_au_free_bytes(ptr: *mut u8);
 
@@ -101,6 +103,8 @@ unsafe extern "C" {
         out_len: *mut usize,
     ) -> bool;
     fn sz_vst3_set_state(inst: *mut RawVst3Instance, data: *const u8, len: usize) -> bool;
+    fn sz_vst3_open_editor(inst: *mut RawVst3Instance, title: *const c_char) -> bool;
+    fn sz_vst3_close_editor(inst: *mut RawVst3Instance);
     fn sz_vst3_close(inst: *mut RawVst3Instance);
     fn sz_vst3_free_bytes(ptr: *mut u8);
 }
@@ -132,9 +136,11 @@ enum BackendHandle {
     Vst3(*mut RawVst3Instance),
 }
 
-// SAFETY: Instances are constructed on the Main thread, moved exclusively into a single
-// `CompiledGraph` executed on the Audio thread, and dropped exclusively back on the Main thread.
+// SAFETY: Audio rendering (`process_rt`) runs strictly on the single Audio thread while
+// UI/state calls (`open_editor`, `get_state_bytes`, `set_state_bytes`) run strictly on the Main
+// thread, which AU and VST3 plugins synchronize internally by specification.
 unsafe impl Send for BackendHandle {}
+unsafe impl Sync for BackendHandle {}
 
 /// Live native AU or VST3 effect instance implementing `sz_engine::AudioProcessor`.
 pub struct HostedPlugin {
@@ -220,7 +226,7 @@ impl HostedPlugin {
         &self.descriptor
     }
 
-    pub fn get_state_bytes(&mut self) -> Option<Vec<u8>> {
+    pub fn get_state_bytes(&self) -> Option<Vec<u8>> {
         let mut ptr: *mut u8 = core::ptr::null_mut();
         let mut len: usize = 0;
         match self.handle {
@@ -249,7 +255,7 @@ impl HostedPlugin {
         }
     }
 
-    pub fn set_state_bytes(&mut self, bytes: &[u8]) -> bool {
+    pub fn set_state_bytes(&self, bytes: &[u8]) -> bool {
         if bytes.is_empty() {
             return false;
         }
@@ -261,6 +267,53 @@ impl HostedPlugin {
                 sz_vst3_set_state(inst, bytes.as_ptr(), bytes.len())
             },
         }
+    }
+
+    /// Opens the plug-in's native macOS `NSWindow` editor on the Main thread.
+    pub fn open_editor(&self, title: &str) -> bool {
+        let Ok(c_title) = CString::new(title) else {
+            return false;
+        };
+        match self.handle {
+            BackendHandle::Au(inst) => unsafe { sz_au_open_editor(inst, c_title.as_ptr()) },
+            BackendHandle::Vst3(inst) => unsafe { sz_vst3_open_editor(inst, c_title.as_ptr()) },
+        }
+    }
+
+    /// Closes the plug-in's editor window if open (Main thread).
+    pub fn close_editor(&self) {
+        match self.handle {
+            BackendHandle::Au(inst) => unsafe { sz_au_close_editor(inst) },
+            BackendHandle::Vst3(inst) => unsafe { sz_vst3_close_editor(inst) },
+        }
+    }
+}
+
+/// Shared adapter letting `CompiledGraph` execute an `Arc<HostedPlugin>` on the Audio thread
+/// while the Main thread retains handle access for opening native editor windows and saving state.
+#[derive(Debug)]
+pub struct SharedHostedProcessor(pub std::sync::Arc<HostedPlugin>);
+
+impl AudioProcessor for SharedHostedProcessor {
+    fn process_rt(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let frames = left.len().min(right.len());
+        #[allow(clippy::cast_possible_truncation)]
+        let n = frames as u32;
+        if n == 0 {
+            return;
+        }
+        match self.0.handle {
+            BackendHandle::Au(inst) => unsafe {
+                sz_au_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n);
+            },
+            BackendHandle::Vst3(inst) => unsafe {
+                sz_vst3_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n);
+            },
+        }
+    }
+
+    fn latency_frames(&self) -> u32 {
+        self.0.latency_frames()
     }
 }
 

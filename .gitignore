@@ -1,4 +1,5 @@
 /target
+/build
 /app/.build
 /app/.swiftpm
 /driver/build

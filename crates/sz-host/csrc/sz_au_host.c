@@ -25,6 +25,7 @@ struct sz_au_instance {
     float *out_l;
     float *out_r;
     AudioBufferList *abl;
+    void *editor_window;
 };
 
 static void split_vendor_name(const char *full, char *vendor, size_t vcap, char *name, size_t ncap) {
@@ -248,8 +249,25 @@ bool sz_au_set_state(sz_au_instance_t *inst, const uint8_t *data, size_t len) {
     return st == noErr;
 }
 
+bool sz_au_open_editor(sz_au_instance_t *inst, const char *title) {
+    if (!inst || !inst->unit) return false;
+    if (inst->editor_window) {
+        sz_ui_close_window(inst->editor_window);
+        inst->editor_window = NULL;
+    }
+    inst->editor_window = sz_ui_open_au_window(inst->unit, title ? title : "Audio Unit");
+    return inst->editor_window != NULL;
+}
+
+void sz_au_close_editor(sz_au_instance_t *inst) {
+    if (!inst || !inst->editor_window) return;
+    sz_ui_close_window(inst->editor_window);
+    inst->editor_window = NULL;
+}
+
 void sz_au_close(sz_au_instance_t *inst) {
     if (!inst) return;
+    sz_au_close_editor(inst);
     if (inst->unit) {
         AudioUnitUninitialize(inst->unit);
         AudioComponentInstanceDispose(inst->unit);

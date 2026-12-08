@@ -1,24 +1,20 @@
 //! Single-thread live controller bridging `sz-model` (`AppState` + `reconciler`),
 //! `sz-dsp` (`SafetyOffsetTuner`), `sz-engine` (`CompiledGraph` + `AtomicOutputMeter`),
-//! and `AudioSession`.
+//! `PluginPool` (live AU/VST3 instances & editor windows), and `AudioSession`.
 //! Thread: Main thread only (single writer of state, Invariant I6).
 
+use crate::plugin_pool::PluginPool;
 use crate::{
     AudioSession, CoreAudioError, SessionTelemetry, WORLD_EVT_DEVICE_DIED,
     WORLD_EVT_DEVICES_CHANGED, WORLD_EVT_RATE_CHANGED, list_devices,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
 use sz_dsp::{SafetyOffsetTuner, StereoMeterState};
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
-use sz_engine::{AudioProcessor, CompiledGraph, CompiledOutput};
-use sz_host::safe_mode::SafeLoadGuard;
-use sz_host::{HostFormat, HostedPlugin, PluginDescriptor};
+use sz_engine::{CompiledGraph, CompiledOutput};
 use sz_model::reconciler::{ObservedWorld, ReconcileAction, reconcile};
 use sz_model::reducer::{Event, reduce};
-use sz_model::{
-    AppState, DeviceUid, InputId, InputKind, PluginFormat, PluginSlot, PluginSlotStatus,
-};
+use sz_model::{AppState, DeviceUid, InputId, InputKind, OutputId};
 use sz_protocol::{ChannelPair, SafetyOffsetFrames, SampleRate};
 
 #[derive(Debug, Clone)]
@@ -37,6 +33,7 @@ pub struct LiveController {
     active_uid: Option<DeviceUid>,
     claim_output: bool,
     meters: Vec<Arc<AtomicOutputMeter>>,
+    plugins: PluginPool,
     tuner: SafetyOffsetTuner,
     last_callbacks: u64,
     last_late: u64,
@@ -52,15 +49,87 @@ impl LiveController {
             active_uid: None,
             claim_output,
             meters: Vec::new(),
+            plugins: PluginPool::default(),
             tuner: SafetyOffsetTuner::new(initial, min_safety),
             last_callbacks: 0,
             last_late: 0,
         }
     }
 
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    /// Replaces desired `AppState` and either hot-swaps the RT `CompiledGraph` wait-free
+    /// (preserving open AU/VST3 editor windows!) or reconciles hardware when device/buffer/inputs changed.
+    pub fn set_state(
+        &mut self,
+        next: AppState,
+        claim_output: Option<bool>,
+    ) -> Result<(), CoreAudioError> {
+        let hw_inputs_changed = hardware_input_pairs(&self.state) != hardware_input_pairs(&next);
+        let device_or_buf_changed = self.state.selected_device_uid != next.selected_device_uid
+            || self.state.buffer_frames != next.buffer_frames
+            || self.state.consent != next.consent;
+        self.state = next;
+        if let Some(c) = claim_output {
+            self.claim_output = c;
+        }
+
+        if hw_inputs_changed || device_or_buf_changed || self.session.is_none() {
+            if hw_inputs_changed {
+                self.session = None;
+                self.active_uid = None;
+            }
+            let _ = self.reconcile_now()?;
+        } else if let Some(ref mut sess) = self.session {
+            let t = sess.telemetry();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rate = SampleRate::clamp(t.sample_rate as u32);
+            let (graph, _, meters) = Self::compile_graph(&self.state, &mut self.plugins, rate);
+            sess.publish_graph(graph);
+            self.meters = meters;
+        }
+        Ok(())
+    }
+
+    /// Opens the live native macOS editor window for a plug-in slot on the Main thread.
+    pub fn open_plugin_editor(&self, output_id: &OutputId, slot_index: usize) -> bool {
+        let title = self
+            .state
+            .outputs
+            .iter()
+            .find(|o| &o.id == output_id)
+            .and_then(|o| o.chain.get(slot_index))
+            .map_or("Plug-in", |s| s.display_name.as_str());
+        self.plugins.open_editor(output_id, slot_index, title)
+    }
+
+    /// Snapshots live plug-in state hex for every slot on `output_id` (for saving presets).
+    pub fn capture_output_chain_states(
+        &self,
+        output_id: &OutputId,
+    ) -> Option<Vec<sz_model::PluginSlot>> {
+        let out = self.state.outputs.iter().find(|o| &o.id == output_id)?;
+        Some(
+            out.chain
+                .iter()
+                .enumerate()
+                .map(|(idx, slot)| {
+                    let mut cloned = slot.clone();
+                    if let Some(hex) = self.plugins.capture_state_hex(output_id, idx) {
+                        cloned.state_b64 = Some(hex);
+                    }
+                    cloned
+                })
+                .collect(),
+        )
+    }
+
     /// Compiles desired `AppState` into an immutable RT `CompiledGraph` + atomic meter handles.
     pub fn compile_graph(
         state: &AppState,
+        pool: &mut PluginPool,
         rate: SampleRate,
     ) -> (CompiledGraph, Vec<ChannelPair>, Vec<Arc<AtomicOutputMeter>>) {
         let mut hw_pairs = Vec::new();
@@ -84,7 +153,7 @@ impl LiveController {
                     hw_indices.push(*idx);
                 }
             }
-            let chain = instantiate_chain(&out.chain, &state.blocked_plugin_ids, rate);
+            let chain = pool.build_chain(&out.id, &out.chain, &state.blocked_plugin_ids, rate);
             let atomic_meter = Arc::new(AtomicOutputMeter::new(out.channels));
             meters.push(Arc::clone(&atomic_meter));
             outputs.push(CompiledOutput {
@@ -122,7 +191,9 @@ impl LiveController {
                     buffer_frames,
                 } => {
                     self.session = None;
-                    let (graph, hw_pairs, meters) = Self::compile_graph(&self.state, sample_rate);
+                    self.plugins.clear();
+                    let (graph, hw_pairs, meters) =
+                        Self::compile_graph(&self.state, &mut self.plugins, sample_rate);
                     let mut sess =
                         AudioSession::start(device_uid.as_str(), buffer_frames, &hw_pairs, graph)?;
                     if self.claim_output {
@@ -134,7 +205,9 @@ impl LiveController {
                     if actual_sr == sample_rate {
                         self.meters = meters;
                     } else {
-                        let (rebuilt, _, new_meters) = Self::compile_graph(&self.state, actual_sr);
+                        self.plugins.clear();
+                        let (rebuilt, _, new_meters) =
+                            Self::compile_graph(&self.state, &mut self.plugins, actual_sr);
                         sess.publish_graph(rebuilt);
                         self.meters = new_meters;
                         let _ = reduce(&self.state, Event::SetSampleRate(actual_sr))
@@ -149,6 +222,7 @@ impl LiveController {
                 ReconcileAction::StopHardwareDevice => {
                     self.session = None;
                     self.active_uid = None;
+                    self.plugins.clear();
                     log.push("stopped hardware device (no connected output)".to_owned());
                 }
                 ReconcileAction::RestoreSystemOutputFromSoundZero => {
@@ -174,7 +248,8 @@ impl LiveController {
     /// adaptive safety-offset tuning, and returns live telemetry + per-output peak/LUFS meters.
     pub fn tick(&mut self) -> ControllerSnapshot {
         let mut events_log = Vec::new();
-        let mut needs_reconcile = self.session.is_none();
+        let mut needs_reconcile =
+            self.session.is_none() && self.state.consent == sz_model::ConsentState::Granted;
 
         if let Some(ref mut sess) = self.session {
             let flags = sess.take_world_events();
@@ -191,7 +266,6 @@ impl LiveController {
                 self.active_uid = None;
                 needs_reconcile = true;
             } else if (flags & WORLD_EVT_RATE_CHANGED) != 0 {
-                // Only reopen if the hardware's live nominal rate genuinely changed.
                 let live_rate = self.active_uid.as_ref().and_then(|uid| {
                     list_devices()
                         .into_iter()
@@ -205,10 +279,8 @@ impl LiveController {
                     needs_reconcile = true;
                 }
             } else if (flags & WORLD_EVT_DEVICES_CHANGED) != 0 {
-                // Idempotent reconcile: keeps the live session untouched when target device is still active.
                 needs_reconcile = true;
             } else {
-                // Feed adaptive SafetyOffsetTuner on the Main thread.
                 let delta_late = t.late_callbacks.saturating_sub(self.last_late);
                 let delta_cb = t.callbacks.saturating_sub(self.last_callbacks);
                 self.last_late = t.late_callbacks;
@@ -274,65 +346,13 @@ impl LiveController {
     }
 }
 
-fn app_support_dir() -> PathBuf {
-    std::env::var("HOME").map_or_else(
-        |_| std::env::temp_dir().join("SoundZero"),
-        |h| PathBuf::from(h).join("Library/Application Support/SoundZero"),
-    )
-}
-
-fn descriptor_from_slot(slot: &PluginSlot) -> Option<PluginDescriptor> {
-    match slot.format {
-        PluginFormat::AudioUnit => {
-            let parts: Vec<&str> = slot.plugin_id.split(':').collect();
-            if parts.len() != 4 || parts.first() != Some(&"au") {
-                return None;
-            }
-            let au_type = u32::from_str_radix(parts.get(1)?, 16).ok()?;
-            let au_subtype = u32::from_str_radix(parts.get(2)?, 16).ok()?;
-            let au_manufacturer = u32::from_str_radix(parts.get(3)?, 16).ok()?;
-            Some(PluginDescriptor {
-                id: slot.plugin_id.clone(),
-                name: slot.display_name.clone(),
-                vendor: String::new(),
-                format: HostFormat::AudioUnit,
-                au_type,
-                au_subtype,
-                au_manufacturer,
-                bundle_path: String::new(),
-            })
-        }
-        PluginFormat::Vst3 => Some(PluginDescriptor {
-            id: slot.plugin_id.clone(),
-            name: slot.display_name.clone(),
-            vendor: String::new(),
-            format: HostFormat::Vst3,
-            au_type: 0,
-            au_subtype: 0,
-            au_manufacturer: 0,
-            bundle_path: slot.bundle_path.clone()?,
-        }),
-    }
-}
-
-fn instantiate_chain(
-    slots: &[PluginSlot],
-    blocked: &[String],
-    rate: SampleRate,
-) -> Vec<Box<dyn AudioProcessor>> {
-    let data_dir = app_support_dir();
-    let mut chain: Vec<Box<dyn AudioProcessor>> = Vec::new();
-    for slot in slots {
-        if slot.status != PluginSlotStatus::Healthy || blocked.contains(&slot.plugin_id) {
-            continue;
-        }
-        let Some(desc) = descriptor_from_slot(slot) else {
-            continue;
-        };
-        let _guard = SafeLoadGuard::enter(&data_dir, &slot.plugin_id);
-        if let Ok(plugin) = HostedPlugin::open(&desc, rate, 4096) {
-            chain.push(Box::new(plugin));
-        }
-    }
-    chain
+fn hardware_input_pairs(state: &AppState) -> Vec<ChannelPair> {
+    state
+        .inputs
+        .iter()
+        .filter_map(|i| match i.kind {
+            InputKind::Hardware { channels } => Some(channels),
+            InputKind::System => None,
+        })
+        .collect()
 }

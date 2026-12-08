@@ -10,9 +10,24 @@ let package = Package(
         .executable(name: "SoundZero", targets: ["SoundZeroApp"]),
     ],
     targets: [
+        .systemLibrary(
+            name: "CSoundZeroFFI",
+            path: "Sources/CSoundZeroFFI"
+        ),
         .executableTarget(
             name: "SoundZeroApp",
-            path: "Sources/SoundZeroApp"
+            dependencies: ["CSoundZeroFFI"],
+            path: "Sources/SoundZeroApp",
+            linkerSettings: [
+                .unsafeFlags(["-L../target/release", "-lsz_ffi"]),
+                .linkedLibrary("c++"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("AudioToolbox"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("CoreAudioKit"),
+                .linkedFramework("CoreFoundation"),
+                .linkedFramework("Security"),
+            ]
         ),
     ]
 )

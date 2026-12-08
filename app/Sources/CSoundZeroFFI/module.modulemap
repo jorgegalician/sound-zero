@@ -1,0 +1,4 @@
+module CSoundZeroFFI {
+    header "../../../crates/sz-ffi/include/sound_zero_ffi.h"
+    export *
+}

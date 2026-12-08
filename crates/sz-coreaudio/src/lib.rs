@@ -5,6 +5,7 @@
 
 pub mod controller;
 pub mod handoff;
+pub mod plugin_pool;
 
 use crate::handoff::TripleBuffer;
 use core::ffi::{CStr, c_char, c_void};

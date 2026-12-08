@@ -46,6 +46,8 @@ void sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_
 uint32_t sz_au_latency_frames(const sz_au_instance_t *inst);
 bool sz_au_get_state(sz_au_instance_t *inst, uint8_t **out_data, size_t *out_len);
 bool sz_au_set_state(sz_au_instance_t *inst, const uint8_t *data, size_t len);
+bool sz_au_open_editor(sz_au_instance_t *inst, const char *title);
+void sz_au_close_editor(sz_au_instance_t *inst);
 void sz_au_close(sz_au_instance_t *inst);
 void sz_au_free_bytes(uint8_t *ptr);
 
@@ -60,8 +62,15 @@ void sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float *right, uin
 uint32_t sz_vst3_latency_frames(const sz_vst3_instance_t *inst);
 bool sz_vst3_get_state(sz_vst3_instance_t *inst, uint8_t **out_data, size_t *out_len);
 bool sz_vst3_set_state(sz_vst3_instance_t *inst, const uint8_t *data, size_t len);
+bool sz_vst3_open_editor(sz_vst3_instance_t *inst, const char *title);
+void sz_vst3_close_editor(sz_vst3_instance_t *inst);
 void sz_vst3_close(sz_vst3_instance_t *inst);
 void sz_vst3_free_bytes(uint8_t *ptr);
+
+/* Internal UI hooks (`sz_plugin_ui.mm`). */
+void *sz_ui_open_au_window(void *audio_unit, const char *title);
+void *sz_ui_open_vst3_window(void *plug_view, const char *title);
+void sz_ui_close_window(void *window_handle);
 
 #ifdef __cplusplus
 }

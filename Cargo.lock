@@ -467,7 +467,10 @@ dependencies = [
 name = "sz-ffi"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
+ "sz-coreaudio",
+ "sz-host",
  "sz-model",
  "sz-protocol",
 ]

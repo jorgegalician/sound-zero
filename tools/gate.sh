@@ -67,7 +67,8 @@ java -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC \
     -config "$ROOT/formal/tla/DriverLifecycle.cfg" \
     "$ROOT/formal/tla/DriverLifecycle.tla"
 
-step "Layer 6: Native SwiftUI app build check"
+step "Layer 6: Build Rust FFI staticlib and native SwiftUI app"
+cargo build --release -p sz-ffi
 (cd "$ROOT/app" && swift build)
 
 step "Layer 7: Validate agent rule eval suite"

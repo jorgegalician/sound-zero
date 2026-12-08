@@ -1,0 +1,167 @@
+//! Live AU/VST3 instance pool and hex state serialization for `LiveController`.
+//! Thread: Main thread only.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use sz_engine::AudioProcessor;
+use sz_host::safe_mode::SafeLoadGuard;
+use sz_host::{HostFormat, HostedPlugin, PluginDescriptor, SharedHostedProcessor};
+use sz_model::{OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
+use sz_protocol::SampleRate;
+
+pub type SlotKey = (OutputId, usize, String);
+
+/// Retains live `Arc<HostedPlugin>` instances across wait-free graph rebuilds so open
+/// native editor windows stay alive and glitch-free while routing/bypass/order changes.
+#[derive(Debug, Default)]
+pub struct PluginPool {
+    live: HashMap<SlotKey, Arc<HostedPlugin>>,
+}
+
+impl PluginPool {
+    pub fn build_chain(
+        &mut self,
+        output_id: &OutputId,
+        slots: &[PluginSlot],
+        blocked: &[String],
+        rate: SampleRate,
+    ) -> Vec<Box<dyn AudioProcessor>> {
+        let data_dir = app_support_dir();
+        let mut next_keys = Vec::new();
+        let mut chain: Vec<Box<dyn AudioProcessor>> = Vec::new();
+
+        for (idx, slot) in slots.iter().enumerate() {
+            if blocked.contains(&slot.plugin_id) {
+                continue;
+            }
+            let key = (output_id.clone(), idx, slot.plugin_id.clone());
+            let plugin_opt = if let Some(existing) = self.live.get(&key) {
+                Some(Arc::clone(existing))
+            } else if let Some(desc) = descriptor_from_slot(slot) {
+                let _guard = SafeLoadGuard::enter(&data_dir, &slot.plugin_id);
+                HostedPlugin::open(&desc, rate, 4096).ok().map(|p| {
+                    if let Some(ref hex) = slot.state_b64
+                        && let Some(bytes) = decode_hex(hex)
+                    {
+                        let _ = p.set_state_bytes(&bytes);
+                    }
+                    Arc::new(p)
+                })
+            } else {
+                None
+            };
+
+            if let Some(arc) = plugin_opt {
+                next_keys.push((key.clone(), Arc::clone(&arc)));
+                if slot.status == PluginSlotStatus::Healthy {
+                    chain.push(Box::new(SharedHostedProcessor(arc)));
+                }
+            }
+        }
+
+        // Replace entries for this output only (drop removed plug-ins cleanly on Main thread).
+        self.live.retain(|(oid, _, _), _| oid != output_id);
+        for (k, v) in next_keys {
+            self.live.insert(k, v);
+        }
+        chain
+    }
+
+    pub fn clear(&mut self) {
+        self.live.clear();
+    }
+
+    pub fn open_editor(&self, output_id: &OutputId, slot_index: usize, title: &str) -> bool {
+        self.live
+            .iter()
+            .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)
+            .is_some_and(|(_, p)| p.open_editor(title))
+    }
+
+    pub fn capture_state_hex(&self, output_id: &OutputId, slot_index: usize) -> Option<String> {
+        let (_, plugin) = self
+            .live
+            .iter()
+            .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)?;
+        plugin.get_state_bytes().map(|b| encode_hex(&b))
+    }
+}
+
+pub fn app_support_dir() -> PathBuf {
+    std::env::var("HOME").map_or_else(
+        |_| std::env::temp_dir().join("SoundZero"),
+        |h| PathBuf::from(h).join("Library/Application Support/SoundZero"),
+    )
+}
+
+fn descriptor_from_slot(slot: &PluginSlot) -> Option<PluginDescriptor> {
+    match slot.format {
+        PluginFormat::AudioUnit => {
+            let parts: Vec<&str> = slot.plugin_id.split(':').collect();
+            if parts.len() != 4 || parts.first() != Some(&"au") {
+                return None;
+            }
+            let au_type = u32::from_str_radix(parts.get(1)?, 16).ok()?;
+            let au_subtype = u32::from_str_radix(parts.get(2)?, 16).ok()?;
+            let au_manufacturer = u32::from_str_radix(parts.get(3)?, 16).ok()?;
+            Some(PluginDescriptor {
+                id: slot.plugin_id.clone(),
+                name: slot.display_name.clone(),
+                vendor: String::new(),
+                format: HostFormat::AudioUnit,
+                au_type,
+                au_subtype,
+                au_manufacturer,
+                bundle_path: String::new(),
+            })
+        }
+        PluginFormat::Vst3 => Some(PluginDescriptor {
+            id: slot.plugin_id.clone(),
+            name: slot.display_name.clone(),
+            vendor: String::new(),
+            format: HostFormat::Vst3,
+            au_type: 0,
+            au_subtype: 0,
+            au_manufacturer: 0,
+            bundle_path: slot.bundle_path.clone()?,
+        }),
+    }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        if let (Some(&hi), Some(&lo)) =
+            (HEX.get(usize::from(b >> 4)), HEX.get(usize::from(b & 0x0F)))
+        {
+            out.push(char::from(hi));
+            out.push(char::from(lo));
+        }
+    }
+    out
+}
+
+fn decode_hex(s: &str) -> Option<Vec<u8>> {
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(10 + (c - b'a')),
+            b'A'..=b'F' => Some(10 + (c - b'A')),
+            _ => None,
+        }
+    };
+    let (chunks, _) = bytes.as_chunks::<2>();
+    let mut out = Vec::with_capacity(chunks.len());
+    for &[c_hi, c_lo] in chunks {
+        let hi = nib(c_hi)?;
+        let lo = nib(c_lo)?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}

@@ -17,8 +17,10 @@
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/base/ustring.h"
+#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
+#include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivsthostapplication.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 
@@ -29,6 +31,7 @@ namespace Steinberg {
 namespace Vst {
 DEF_CLASS_IID(IComponent)
 DEF_CLASS_IID(IAudioProcessor)
+DEF_CLASS_IID(IEditController)
 DEF_CLASS_IID(IHostApplication)
 }  // namespace Vst
 }  // namespace Steinberg
@@ -196,6 +199,9 @@ struct sz_vst3_instance {
     IPluginFactory *factory = nullptr;
     IComponent *component = nullptr;
     IAudioProcessor *processor = nullptr;
+    IEditController *controller = nullptr;
+    bool controller_separate = false;
+    void *editor_window = nullptr;
     double sample_rate = 48000.0;
     uint32_t max_frames = 512;
     uint32_t latency_frames = 0;
@@ -383,8 +389,59 @@ extern "C" bool sz_vst3_set_state(sz_vst3_instance_t *inst, const uint8_t *data,
     return ok;
 }
 
+extern "C" bool sz_vst3_open_editor(sz_vst3_instance_t *inst, const char *title) {
+    if (!inst || !inst->component) return false;
+    if (inst->editor_window) {
+        sz_ui_close_window(inst->editor_window);
+        inst->editor_window = nullptr;
+    }
+    if (!inst->controller) {
+        // Single-component plugins (FabFilter, DMG) implement IEditController directly.
+        if (inst->component->queryInterface(IEditController::iid,
+                                            reinterpret_cast<void **>(&inst->controller)) != kResultOk ||
+            !inst->controller) {
+            TUID ctrl_cid{};
+            if (inst->component->getControllerClassId(ctrl_cid) == kResultOk && inst->factory &&
+                inst->factory->createInstance(ctrl_cid, IEditController::iid,
+                                              reinterpret_cast<void **>(&inst->controller)) ==
+                    kResultOk &&
+                inst->controller) {
+                inst->controller_separate = true;
+                (void)inst->controller->initialize(&g_host_app);
+                auto *stream = new SzMemoryStream();
+                if (inst->component->getState(stream) == kResultOk) {
+                    stream->pos = 0;
+                    (void)inst->controller->setComponentState(stream);
+                }
+                stream->release();
+            }
+        }
+    }
+    if (!inst->controller) return false;
+    IPlugView *view = inst->controller->createView(ViewType::kEditor);
+    if (!view) return false;
+    inst->editor_window = sz_ui_open_vst3_window(view, title ? title : "VST3 Plug-in");
+    if (!inst->editor_window) {
+        view->release();
+        return false;
+    }
+    return true;
+}
+
+extern "C" void sz_vst3_close_editor(sz_vst3_instance_t *inst) {
+    if (!inst || !inst->editor_window) return;
+    sz_ui_close_window(inst->editor_window);
+    inst->editor_window = nullptr;
+}
+
 extern "C" void sz_vst3_close(sz_vst3_instance_t *inst) {
     if (!inst) return;
+    sz_vst3_close_editor(inst);
+    if (inst->controller) {
+        if (inst->controller_separate) (void)inst->controller->terminate();
+        inst->controller->release();
+        inst->controller = nullptr;
+    }
     if (inst->processor) {
         (void)inst->processor->setProcessing(false);
         inst->processor->release();

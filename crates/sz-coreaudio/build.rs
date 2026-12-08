@@ -12,6 +12,7 @@ fn main() {
         .include("csrc")
         .include("../../driver/include")
         .std("c11")
+        .flag("-mmacosx-version-min=15.0")
         .flag("-Wall")
         .flag("-Wextra")
         .flag("-Werror")
