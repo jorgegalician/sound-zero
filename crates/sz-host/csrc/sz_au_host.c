@@ -249,6 +249,12 @@ bool sz_au_set_state(sz_au_instance_t *inst, const uint8_t *data, size_t len) {
     return st == noErr;
 }
 
+bool sz_au_set_param(sz_au_instance_t *inst, uint32_t param_id, float value) {
+    if (!inst || !inst->unit) return false;
+    return AudioUnitSetParameter(inst->unit, (AudioUnitParameterID)param_id,
+                                 kAudioUnitScope_Global, 0, value, 0) == noErr;
+}
+
 bool sz_au_open_editor(sz_au_instance_t *inst, const char *title) {
     if (!inst || !inst->unit) return false;
     if (inst->editor_window) {

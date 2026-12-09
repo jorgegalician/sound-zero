@@ -69,6 +69,7 @@ java -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC \
 
 step "Layer 6: Build Rust FFI staticlib and native SwiftUI app"
 cargo build --release -p sz-ffi
+rm -f "$ROOT/app/.build/debug/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/debug/SoundZero"
 (cd "$ROOT/app" && swift build)
 
 step "Layer 7: Validate agent rule eval suite"

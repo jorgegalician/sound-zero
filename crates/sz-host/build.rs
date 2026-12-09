@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=csrc/sz_plugin_abi.h");
     println!("cargo:rerun-if-changed=csrc/sz_au_host.c");
+    println!("cargo:rerun-if-changed=csrc/sz_vst3_support.hpp");
     println!("cargo:rerun-if-changed=csrc/sz_vst3_host.cpp");
     println!("cargo:rerun-if-changed=csrc/sz_plugin_ui.mm");
 

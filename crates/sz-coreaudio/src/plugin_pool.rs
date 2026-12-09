@@ -19,6 +19,7 @@ pub type SlotKey = (OutputId, usize, String);
 pub struct PluginPool {
     live: HashMap<SlotKey, Arc<HostedPlugin>>,
     verified_vst3: HashMap<String, Option<Vec<PluginDescriptor>>>,
+    last_load_error: Option<String>,
 }
 
 impl PluginPool {
@@ -32,6 +33,7 @@ impl PluginPool {
         let data_dir = app_support_dir();
         let mut next_keys = Vec::new();
         let mut chain: Vec<Box<dyn AudioProcessor>> = Vec::new();
+        self.last_load_error = None;
 
         for (idx, slot) in slots.iter().enumerate() {
             if blocked.contains(&slot.plugin_id) {
@@ -40,18 +42,31 @@ impl PluginPool {
             let key = (output_id.clone(), idx, slot.plugin_id.clone());
             let plugin_opt = if let Some(existing) = self.live.get(&key) {
                 Some(Arc::clone(existing))
-            } else if let Some(desc) = self.resolve_safe_descriptor(slot) {
-                let _guard = SafeLoadGuard::enter(&data_dir, &slot.plugin_id);
-                HostedPlugin::open(&desc, rate, 4096).ok().map(|p| {
-                    if let Some(ref hex) = slot.state_b64
-                        && let Some(bytes) = decode_hex(hex)
-                    {
-                        let _ = p.set_state_bytes(&bytes);
-                    }
-                    Arc::new(p)
-                })
             } else {
-                None
+                match self.resolve_safe_descriptor(slot) {
+                    Ok(desc) => {
+                        let _guard = SafeLoadGuard::enter(&data_dir, &slot.plugin_id);
+                        match HostedPlugin::open(&desc, rate, 4096) {
+                            Ok(p) => {
+                                if let Some(ref hex) = slot.state_b64
+                                    && let Some(bytes) = decode_hex(hex)
+                                {
+                                    let _ = p.set_state_bytes(&bytes);
+                                }
+                                Some(Arc::new(p))
+                            }
+                            Err(e) => {
+                                self.last_load_error =
+                                    Some(format!("Failed to load {}: {e:?}", slot.display_name));
+                                None
+                            }
+                        }
+                    }
+                    Err(msg) => {
+                        self.last_load_error = Some(msg);
+                        None
+                    }
+                }
             };
 
             if let Some(arc) = plugin_opt {
@@ -70,10 +85,22 @@ impl PluginPool {
         chain
     }
 
-    fn resolve_safe_descriptor(&mut self, slot: &PluginSlot) -> Option<PluginDescriptor> {
-        let desc = descriptor_from_slot(slot)?;
+    pub fn last_load_error(&self) -> Option<&str> {
+        self.last_load_error.as_deref()
+    }
+
+    pub fn get_live(&self, output_id: &OutputId, slot_index: usize) -> Option<Arc<HostedPlugin>> {
+        self.live
+            .iter()
+            .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)
+            .map(|(_, p)| Arc::clone(p))
+    }
+
+    fn resolve_safe_descriptor(&mut self, slot: &PluginSlot) -> Result<PluginDescriptor, String> {
+        let desc = descriptor_from_slot(slot)
+            .ok_or_else(|| format!("Invalid plug-in descriptor for {}", slot.display_name))?;
         if desc.format != HostFormat::Vst3 {
-            return Some(desc);
+            return Ok(desc);
         }
         // Invariant I7: preflight-probe every VST3 bundle in an isolated child process before
         // calling `dlopen` inside the live host so a crashing static initializer never kills us.
@@ -85,11 +112,23 @@ impl PluginPool {
                 let exe = std::env::current_exe().ok()?;
                 probe_vst3_bundle_out_of_process(&exe, Path::new(&bundle)).ok()
             })
-            .clone()?;
+            .clone()
+            .ok_or_else(|| {
+                format!(
+                    "Blocked unsafe or unreadable VST3 bundle: {}",
+                    slot.display_name
+                )
+            })?;
         if desc.id.starts_with("vst3:auto:") {
-            scanned.into_iter().next()
+            scanned
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("No audio effect class in {}", slot.display_name))
         } else {
-            scanned.into_iter().find(|d| d.id == desc.id).or(Some(desc))
+            Ok(scanned
+                .into_iter()
+                .find(|d| d.id == desc.id)
+                .unwrap_or(desc))
         }
     }
 

@@ -8,6 +8,7 @@ export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 "$ROOT/tools/build-driver.sh"
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi
+rm -f "$ROOT/app/.build/release/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/release/SoundZero"
 (cd "$ROOT/app" && swift build -c release)
 
 APP="$ROOT/build/Sound Zero.app"

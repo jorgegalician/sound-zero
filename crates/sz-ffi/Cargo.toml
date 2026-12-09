@@ -19,3 +19,6 @@ sz-coreaudio = { path = "../sz-coreaudio" }
 sz-host = { path = "../sz-host" }
 sz-model = { path = "../sz-model" }
 sz-protocol = { path = "../sz-protocol" }
+
+[dev-dependencies]
+sz-engine = { path = "../sz-engine" }

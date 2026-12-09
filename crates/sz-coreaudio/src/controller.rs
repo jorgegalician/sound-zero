@@ -347,7 +347,10 @@ impl LiveController {
             telemetry,
             meters,
             recovery_events: events_log,
-            last_error: self.last_error.clone(),
+            last_error: self
+                .last_error
+                .clone()
+                .or_else(|| self.plugins.last_load_error().map(str::to_owned)),
         }
     }
 

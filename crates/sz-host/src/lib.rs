@@ -78,6 +78,7 @@ unsafe extern "C" {
         out_len: *mut usize,
     ) -> bool;
     fn sz_au_set_state(inst: *mut RawAuInstance, data: *const u8, len: usize) -> bool;
+    fn sz_au_set_param(inst: *mut RawAuInstance, param_id: u32, value: f32) -> bool;
     fn sz_au_open_editor(inst: *mut RawAuInstance, title: *const c_char) -> bool;
     fn sz_au_close_editor(inst: *mut RawAuInstance);
     fn sz_au_close(inst: *mut RawAuInstance);
@@ -103,6 +104,15 @@ unsafe extern "C" {
         out_len: *mut usize,
     ) -> bool;
     fn sz_vst3_set_state(inst: *mut RawVst3Instance, data: *const u8, len: usize) -> bool;
+    fn sz_vst3_param_count(inst: *const RawVst3Instance) -> u32;
+    fn sz_vst3_param_info(
+        inst: *const RawVst3Instance,
+        index: u32,
+        out_id: *mut u32,
+        out_title: *mut c_char,
+        title_cap: usize,
+    ) -> bool;
+    fn sz_vst3_perform_edit(inst: *mut RawVst3Instance, param_id: u32, value: f64) -> bool;
     fn sz_vst3_open_editor(inst: *mut RawVst3Instance, title: *const c_char) -> bool;
     fn sz_vst3_close_editor(inst: *mut RawVst3Instance);
     fn sz_vst3_close(inst: *mut RawVst3Instance);
@@ -266,6 +276,42 @@ impl HostedPlugin {
             BackendHandle::Vst3(inst) => unsafe {
                 sz_vst3_set_state(inst, bytes.as_ptr(), bytes.len())
             },
+        }
+    }
+
+    /// Sets an Audio Unit parameter on the global scope (Main thread).
+    pub fn set_au_param(&self, param_id: u32, value: f32) -> bool {
+        match self.handle {
+            BackendHandle::Au(inst) => unsafe { sz_au_set_param(inst, param_id, value) },
+            BackendHandle::Vst3(_) => false,
+        }
+    }
+
+    /// Lists `(param_id, title)` pairs exposed by a VST3 `IEditController`.
+    pub fn vst3_params(&self) -> Vec<(u32, String)> {
+        let BackendHandle::Vst3(inst) = self.handle else {
+            return Vec::new();
+        };
+        let count = unsafe { sz_vst3_param_count(inst) };
+        let mut out = Vec::with_capacity(count as usize);
+        for idx in 0..count {
+            let mut id = 0_u32;
+            let mut title = [0 as c_char; 128];
+            if unsafe { sz_vst3_param_info(inst, idx, &raw mut id, title.as_mut_ptr(), 128) } {
+                out.push((id, c_str(&title)));
+            }
+        }
+        out
+    }
+
+    /// Drives a VST3 parameter edit through `IEditController` + `IComponentHandler::performEdit`
+    /// -> lock-free `IParameterChanges` ring -> `IAudioProcessor::process` (exact UI edit path).
+    pub fn vst3_perform_edit(&self, param_id: u32, value_normalized: f64) -> bool {
+        match self.handle {
+            BackendHandle::Vst3(inst) => unsafe {
+                sz_vst3_perform_edit(inst, param_id, value_normalized)
+            },
+            BackendHandle::Au(_) => false,
         }
     }
 

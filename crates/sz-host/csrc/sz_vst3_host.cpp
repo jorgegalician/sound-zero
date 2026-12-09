@@ -1,31 +1,28 @@
 /*
  * Sound Zero — Native MIT Steinberg VST3 effect host (`pluginterfaces` v3.8.1, zero JUCE).
  * Threading:
- *   - `sz_vst3_scan_bundle`, `sz_vst3_open`, `sz_vst3_get/set_state`, `sz_vst3_close`: Main thread.
+ *   - `sz_vst3_scan_bundle`, `sz_vst3_open`, `sz_vst3_get/set_state`, `sz_vst3_open_editor`,
+ *     `sz_vst3_perform_edit`, `sz_vst3_close`: Main thread.
  *   - `sz_vst3_process_rt`: Real-time Audio thread (zero heap allocations, zero locks).
  */
 
 #include "sz_plugin_abi.h"
+#include "sz_vst3_support.hpp"
 
 #include <CoreFoundation/CoreFoundation.h>
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <vector>
 
-#include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
-#include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
-#include "pluginterfaces/vst/ivsteditcontroller.h"
-#include "pluginterfaces/vst/ivsthostapplication.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
+using namespace sz_vst3;
 
 namespace Steinberg {
 namespace Vst {
@@ -33,102 +30,18 @@ DEF_CLASS_IID(IComponent)
 DEF_CLASS_IID(IAudioProcessor)
 DEF_CLASS_IID(IEditController)
 DEF_CLASS_IID(IHostApplication)
+DEF_CLASS_IID(IComponentHandler)
+DEF_CLASS_IID(IParameterChanges)
+DEF_CLASS_IID(IParamValueQueue)
+DEF_CLASS_IID(IAttributeList)
+DEF_CLASS_IID(IMessage)
+DEF_CLASS_IID(IConnectionPoint)
 }  // namespace Vst
 }  // namespace Steinberg
 
 namespace {
 
-// Minimal IHostApplication implementation required by FabFilter / DMG VST3 plugins on initialize().
-class SzHostApplication final : public IHostApplication {
-public:
-    tresult PLUGIN_API queryInterface(const TUID iid, void **obj) override {
-        if (FUnknownPrivate::iidEqual(iid, FUnknown::iid) ||
-            FUnknownPrivate::iidEqual(iid, IHostApplication::iid)) {
-            *obj = static_cast<IHostApplication *>(this);
-            addRef();
-            return kResultOk;
-        }
-        *obj = nullptr;
-        return kNoInterface;
-    }
-    uint32 PLUGIN_API addRef() override { return 1; }
-    uint32 PLUGIN_API release() override { return 1; }
-
-    tresult PLUGIN_API getName(String128 name) override {
-        UString128("Sound Zero").copyTo(name, 128);
-        return kResultOk;
-    }
-    tresult PLUGIN_API createInstance(TUID, TUID, void **obj) override {
-        if (obj) *obj = nullptr;
-        return kNotImplemented;
-    }
-};
-
 SzHostApplication g_host_app;
-
-// Minimal in-memory IBStream for IComponent::getState / setState.
-class SzMemoryStream final : public IBStream {
-public:
-    std::vector<uint8_t> bytes;
-    int64 pos = 0;
-
-    tresult PLUGIN_API queryInterface(const TUID iid, void **obj) override {
-        if (FUnknownPrivate::iidEqual(iid, FUnknown::iid) ||
-            FUnknownPrivate::iidEqual(iid, IBStream::iid)) {
-            *obj = static_cast<IBStream *>(this);
-            addRef();
-            return kResultOk;
-        }
-        *obj = nullptr;
-        return kNoInterface;
-    }
-    uint32 PLUGIN_API addRef() override { return ++refs_; }
-    uint32 PLUGIN_API release() override {
-        const uint32 r = --refs_;
-        if (r == 0) delete this;
-        return r;
-    }
-    tresult PLUGIN_API read(void *buffer, int32 num_bytes, int32 *num_read) override {
-        if (!buffer || num_bytes < 0) return kInvalidArgument;
-        const int64 avail = static_cast<int64>(bytes.size()) - pos;
-        const int32 n = avail > 0 ? static_cast<int32>(avail < num_bytes ? avail : num_bytes) : 0;
-        if (n > 0) {
-            std::memcpy(buffer, bytes.data() + pos, static_cast<size_t>(n));
-            pos += n;
-        }
-        if (num_read) *num_read = n;
-        return kResultOk;
-    }
-    tresult PLUGIN_API write(void *buffer, int32 num_bytes, int32 *num_written) override {
-        if (!buffer || num_bytes < 0) return kInvalidArgument;
-        const size_t end = static_cast<size_t>(pos) + static_cast<size_t>(num_bytes);
-        if (end > bytes.size()) bytes.resize(end);
-        if (num_bytes > 0) {
-            std::memcpy(bytes.data() + pos, buffer, static_cast<size_t>(num_bytes));
-            pos += num_bytes;
-        }
-        if (num_written) *num_written = num_bytes;
-        return kResultOk;
-    }
-    tresult PLUGIN_API seek(int64 offset, int32 mode, int64 *result) override {
-        int64 next = pos;
-        if (mode == kIBSeekSet) next = offset;
-        else if (mode == kIBSeekCur) next = pos + offset;
-        else if (mode == kIBSeekEnd) next = static_cast<int64>(bytes.size()) + offset;
-        else return kInvalidArgument;
-        if (next < 0) next = 0;
-        pos = next;
-        if (result) *result = pos;
-        return kResultOk;
-    }
-    tresult PLUGIN_API tell(int64 *result) override {
-        if (result) *result = pos;
-        return kResultOk;
-    }
-
-private:
-    std::atomic<uint32> refs_{1};
-};
 
 using BundleEntryFn = bool (*)(CFBundleRef);
 using GetFactoryFn = IPluginFactory *(*)();
@@ -161,34 +74,38 @@ bool hex_to_tuid(const char *hex, TUID out) {
 }
 
 IPluginFactory *load_factory(const char *bundle_path, CFBundleRef *out_bundle) {
-    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
-        nullptr, reinterpret_cast<const UInt8 *>(bundle_path),
-        static_cast<CFIndex>(std::strlen(bundle_path)), true);
+    CFStringRef cf_path = CFStringCreateWithCString(NULL, bundle_path, kCFStringEncodingUTF8);
+    if (!cf_path) return nullptr;
+    CFURLRef url = CFURLCreateWithFileSystemPath(NULL, cf_path, kCFURLPOSIXPathStyle, true);
+    CFRelease(cf_path);
     if (!url) return nullptr;
-    CFBundleRef bundle = CFBundleCreate(nullptr, url);
+
+    CFBundleRef bundle = CFBundleCreate(NULL, url);
     CFRelease(url);
     if (!bundle) return nullptr;
-    if (!CFBundleLoadExecutable(bundle)) {
+
+    if (!CFBundleIsExecutableLoaded(bundle) && !CFBundleLoadExecutable(bundle)) {
         CFRelease(bundle);
         return nullptr;
     }
-    if (auto entry = reinterpret_cast<BundleEntryFn>(
-            CFBundleGetFunctionPointerForName(bundle, CFSTR("bundleEntry")))) {
-        (void)entry(bundle);
-    }
+
+    auto entry = reinterpret_cast<BundleEntryFn>(
+        CFBundleGetFunctionPointerForName(bundle, CFSTR("bundleEntry")));
+    if (entry) (void)entry(bundle);
+
     auto get_factory = reinterpret_cast<GetFactoryFn>(
         CFBundleGetFunctionPointerForName(bundle, CFSTR("GetPluginFactory")));
     if (!get_factory) {
         CFRelease(bundle);
         return nullptr;
     }
+
     IPluginFactory *factory = get_factory();
     if (!factory) {
         CFRelease(bundle);
         return nullptr;
     }
-    if (out_bundle) *out_bundle = bundle;
-    else CFRelease(bundle);
+    *out_bundle = bundle;
     return factory;
 }
 
@@ -200,16 +117,65 @@ struct sz_vst3_instance {
     IComponent *component = nullptr;
     IAudioProcessor *processor = nullptr;
     IEditController *controller = nullptr;
+    IConnectionPoint *comp_cp = nullptr;
+    IConnectionPoint *ctrl_cp = nullptr;
+    SzComponentHandler *handler = nullptr;
     bool controller_separate = false;
     void *editor_window = nullptr;
     double sample_rate = 48000.0;
-    uint32_t max_frames = 512;
+    uint32_t max_frames = 4096;
     uint32_t latency_frames = 0;
     int64 sample_pos = 0;
     float *out_l = nullptr;
     float *out_r = nullptr;
     ProcessContext ctx{};
+    SzParamRing param_ring{};
+    SzParamChanges in_param_changes{};
+    SzParamChanges out_param_changes{};
 };
+
+static void sync_controller_from_component(sz_vst3_instance_t *inst) {
+    if (!inst || !inst->component || !inst->controller) return;
+    auto *stream = new SzMemoryStream();
+    if (inst->component->getState(stream) == kResultOk && !stream->bytes.empty()) {
+        stream->pos = 0;
+        (void)inst->controller->setComponentState(stream);
+    }
+    stream->release();
+}
+
+static void attach_controller_and_connections(sz_vst3_instance_t *inst) {
+    if (!inst || !inst->component) return;
+    if (inst->component->queryInterface(IEditController::iid,
+                                        reinterpret_cast<void **>(&inst->controller)) != kResultOk ||
+        !inst->controller) {
+        TUID ctrl_cid{};
+        if (inst->component->getControllerClassId(ctrl_cid) == kResultOk && inst->factory &&
+            inst->factory->createInstance(ctrl_cid, IEditController::iid,
+                                          reinterpret_cast<void **>(&inst->controller)) ==
+                kResultOk &&
+            inst->controller) {
+            inst->controller_separate = true;
+            (void)inst->controller->initialize(&g_host_app);
+        }
+    }
+    if (!inst->controller) return;
+
+    inst->handler = new SzComponentHandler(&inst->param_ring);
+    (void)inst->controller->setComponentHandler(inst->handler);
+
+    if (inst->controller_separate) {
+        (void)inst->component->queryInterface(IConnectionPoint::iid,
+                                              reinterpret_cast<void **>(&inst->comp_cp));
+        (void)inst->controller->queryInterface(IConnectionPoint::iid,
+                                               reinterpret_cast<void **>(&inst->ctrl_cp));
+        if (inst->comp_cp && inst->ctrl_cp) {
+            (void)inst->comp_cp->connect(inst->ctrl_cp);
+            (void)inst->ctrl_cp->connect(inst->comp_cp);
+        }
+        sync_controller_from_component(inst);
+    }
+}
 
 extern "C" uint32_t sz_vst3_scan_bundle(const char *bundle_path, sz_plugin_desc_t *out_list,
                                         uint32_t max_count) {
@@ -218,35 +184,30 @@ extern "C" uint32_t sz_vst3_scan_bundle(const char *bundle_path, sz_plugin_desc_
     IPluginFactory *factory = load_factory(bundle_path, &bundle);
     if (!factory) return 0;
 
-    PFactoryInfo finfo{};
-    (void)factory->getFactoryInfo(&finfo);
+    PFactoryInfo fi{};
+    (void)factory->getFactoryInfo(&fi);
+
     IPluginFactory2 *factory2 = nullptr;
     (void)factory->queryInterface(IPluginFactory2::iid, reinterpret_cast<void **>(&factory2));
 
-    const int32 n = factory->countClasses();
+    const int32 count = factory->countClasses();
     uint32_t written = 0;
-    for (int32 i = 0; i < n && written < max_count; ++i) {
+    for (int32 i = 0; i < count && written < max_count; ++i) {
         PClassInfo ci{};
         if (factory->getClassInfo(i, &ci) != kResultOk) continue;
         if (std::strcmp(ci.category, kVstAudioEffectClass) != 0) continue;
 
         char vendor[256] = {0};
-        std::strncpy(vendor, finfo.vendor, sizeof(vendor) - 1);
-        bool is_effect = true;
+        std::strncpy(vendor, fi.vendor, sizeof(vendor) - 1);
         if (factory2) {
             PClassInfo2 ci2{};
-            if (factory2->getClassInfo2(i, &ci2) == kResultOk) {
-                if (ci2.vendor[0] != '\0') std::strncpy(vendor, ci2.vendor, sizeof(vendor) - 1);
-                if (std::strstr(ci2.subCategories, "Instrument") != nullptr &&
-                    std::strstr(ci2.subCategories, "Fx") == nullptr) {
-                    is_effect = false;
-                }
+            if (factory2->getClassInfo2(i, &ci2) == kResultOk && ci2.vendor[0] != '\0') {
+                std::strncpy(vendor, ci2.vendor, sizeof(vendor) - 1);
             }
         }
-        if (!is_effect) continue;
-
-        char hex[33];
+        char hex[33] = {0};
         tuid_to_hex(ci.cid, hex);
+
         sz_plugin_desc_t *d = &out_list[written++];
         std::memset(d, 0, sizeof(*d));
         d->format = SZ_PLUGIN_FORMAT_VST3;
@@ -266,8 +227,7 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
                                 uint32_t max_frames, sz_vst3_instance_t **out_inst) {
     if (!bundle_path || !tuid_hex || !out_inst || max_frames == 0 || sample_rate <= 0.0) return -1;
     TUID cid{};
-    const bool auto_cid =
-        (tuid_hex[0] == '\0' || std::strncmp(tuid_hex, "auto", 4) == 0);
+    const bool auto_cid = (tuid_hex[0] == '\0' || std::strncmp(tuid_hex, "auto", 4) == 0);
     if (!auto_cid && !hex_to_tuid(tuid_hex, cid)) return -2;
 
     auto *inst = new sz_vst3_instance_t();
@@ -312,6 +272,8 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
         return -6;
     }
 
+    attach_controller_and_connections(inst);
+
     SpeakerArrangement stereo = SpeakerArr::kStereo;
     (void)inst->processor->setBusArrangements(&stereo, 1, &stereo, 1);
     (void)inst->component->activateBus(kAudio, kInput, 0, true);
@@ -347,6 +309,18 @@ extern "C" void sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float 
                                    uint32_t frames) {
     if (!inst || !inst->processor || !left || !right || frames == 0) return;
     const uint32_t n = frames <= inst->max_frames ? frames : inst->max_frames;
+
+    inst->in_param_changes.clear();
+    inst->out_param_changes.clear();
+    SzParamEvent ev{};
+    while (inst->param_ring.pop(ev)) {
+        int32 q_idx = 0;
+        if (IParamValueQueue *q = inst->in_param_changes.addParameterData(ev.id, q_idx)) {
+            int32 p_idx = 0;
+            (void)q->addPoint(0, ev.value, p_idx);
+        }
+    }
+
     float *in_ch[2] = {left, right};
     float *out_ch[2] = {inst->out_l, inst->out_r};
 
@@ -369,6 +343,8 @@ extern "C" void sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float 
     data.numOutputs = 1;
     data.inputs = &in_bus;
     data.outputs = &out_bus;
+    data.inputParameterChanges = &inst->in_param_changes;
+    data.outputParameterChanges = &inst->out_param_changes;
     data.processContext = &inst->ctx;
 
     if (inst->processor->process(data) == kResultOk) {
@@ -404,39 +380,45 @@ extern "C" bool sz_vst3_set_state(sz_vst3_instance_t *inst, const uint8_t *data,
     auto *stream = new SzMemoryStream();
     stream->bytes.assign(data, data + len);
     const bool ok = inst->component->setState(stream) == kResultOk;
+    if (ok && inst->controller) {
+        stream->pos = 0;
+        (void)inst->controller->setComponentState(stream);
+    }
     stream->release();
     return ok;
 }
 
+extern "C" uint32_t sz_vst3_param_count(const sz_vst3_instance_t *inst) {
+    if (!inst || !inst->controller) return 0u;
+    const int32 c = inst->controller->getParameterCount();
+    return c > 0 ? static_cast<uint32_t>(c) : 0u;
+}
+
+extern "C" bool sz_vst3_param_info(const sz_vst3_instance_t *inst, uint32_t index,
+                                   uint32_t *out_id, char *out_title, size_t title_cap) {
+    if (!inst || !inst->controller || !out_id || !out_title || title_cap == 0) return false;
+    ParameterInfo info{};
+    if (inst->controller->getParameterInfo(static_cast<int32>(index), info) != kResultOk) {
+        return false;
+    }
+    *out_id = info.id;
+    UString128(info.title).toAscii(out_title, static_cast<int32>(title_cap));
+    return true;
+}
+
+extern "C" bool sz_vst3_perform_edit(sz_vst3_instance_t *inst, uint32_t param_id,
+                                     double value_normalized) {
+    if (!inst || !inst->controller || !inst->handler) return false;
+    (void)inst->controller->setParamNormalized(param_id, value_normalized);
+    return inst->handler->performEdit(param_id, value_normalized) == kResultOk;
+}
+
 extern "C" bool sz_vst3_open_editor(sz_vst3_instance_t *inst, const char *title) {
-    if (!inst || !inst->component) return false;
+    if (!inst || !inst->controller) return false;
     if (inst->editor_window) {
         sz_ui_close_window(inst->editor_window);
         inst->editor_window = nullptr;
     }
-    if (!inst->controller) {
-        // Single-component plugins (FabFilter, DMG) implement IEditController directly.
-        if (inst->component->queryInterface(IEditController::iid,
-                                            reinterpret_cast<void **>(&inst->controller)) != kResultOk ||
-            !inst->controller) {
-            TUID ctrl_cid{};
-            if (inst->component->getControllerClassId(ctrl_cid) == kResultOk && inst->factory &&
-                inst->factory->createInstance(ctrl_cid, IEditController::iid,
-                                              reinterpret_cast<void **>(&inst->controller)) ==
-                    kResultOk &&
-                inst->controller) {
-                inst->controller_separate = true;
-                (void)inst->controller->initialize(&g_host_app);
-                auto *stream = new SzMemoryStream();
-                if (inst->component->getState(stream) == kResultOk) {
-                    stream->pos = 0;
-                    (void)inst->controller->setComponentState(stream);
-                }
-                stream->release();
-            }
-        }
-    }
-    if (!inst->controller) return false;
     IPlugView *view = inst->controller->createView(ViewType::kEditor);
     if (!view) return false;
     inst->editor_window = sz_ui_open_vst3_window(view, title ? title : "VST3 Plug-in");
@@ -456,10 +438,28 @@ extern "C" void sz_vst3_close_editor(sz_vst3_instance_t *inst) {
 extern "C" void sz_vst3_close(sz_vst3_instance_t *inst) {
     if (!inst) return;
     sz_vst3_close_editor(inst);
+    if (inst->comp_cp && inst->ctrl_cp) {
+        (void)inst->comp_cp->disconnect(inst->ctrl_cp);
+        (void)inst->ctrl_cp->disconnect(inst->comp_cp);
+    }
+    if (inst->comp_cp) {
+        inst->comp_cp->release();
+        inst->comp_cp = nullptr;
+    }
+    if (inst->ctrl_cp) {
+        inst->ctrl_cp->release();
+        inst->ctrl_cp = nullptr;
+    }
     if (inst->controller) {
+        (void)inst->controller->setComponentHandler(nullptr);
         if (inst->controller_separate) (void)inst->controller->terminate();
         inst->controller->release();
         inst->controller = nullptr;
+    }
+    if (inst->handler) {
+        inst->handler->detach();
+        inst->handler->release();
+        inst->handler = nullptr;
     }
     if (inst->processor) {
         (void)inst->processor->setProcessing(false);
