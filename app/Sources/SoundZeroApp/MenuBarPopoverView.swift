@@ -8,18 +8,33 @@ struct MenuBarPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
+                let statusText: String = {
+                    if let err = store.lastError {
+                        return err.lowercased().contains("busy") ? "Driver Busy" : "Driver Error"
+                    }
+                    if store.globalBypass { return "Bypassed" }
+                    return store.telemetry.driver_holding ? "Sound Zero Active" : "Standby"
+                }()
                 Label(
-                    store.globalBypass
-                        ? "Bypassed"
-                        : (store.telemetry.driver_holding ? "Sound Zero Active" : "Standby"),
-                    systemImage: store.globalBypass ? "pause.circle.fill" : "waveform"
+                    statusText,
+                    systemImage: store.lastError != nil
+                        ? "exclamationmark.triangle.fill"
+                        : (store.globalBypass ? "pause.circle.fill" : "waveform")
                 )
                 .font(.headline)
-                .foregroundStyle(store.globalBypass ? .orange : .primary)
+                .foregroundStyle(
+                    (store.lastError != nil || store.globalBypass) ? .orange : .primary
+                )
                 Spacer()
                 Text(String(format: "%.1f ms", store.telemetry.addedLatencyMs))
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
+            }
+
+            if let err = store.lastError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
 
             if let primary = store.state?.outputs.first {

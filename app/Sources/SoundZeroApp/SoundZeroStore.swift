@@ -127,6 +127,7 @@ struct TickPayloadModel: Codable {
     let telemetry: TelemetryModel
     let meters: [MeterModel]
     let recovery_events: [String]
+    let last_error: String?
 }
 
 struct PluginCatalogItem: Codable, Identifiable {
@@ -149,6 +150,7 @@ final class SoundZeroStore {
     var meters: [MeterModel] = []
     var pluginCatalog: [PluginCatalogItem] = []
     var lastStatusNote: String?
+    var lastError: String?
 
     private var handle: OpaquePointer?
     private var timer: Timer?
@@ -176,17 +178,20 @@ final class SoundZeroStore {
         guard let h = handle, let ptr = sz_app_tick_json(h) else { return }
         defer { sz_string_free(ptr) }
         let json = String(cString: ptr)
-        guard let data = json.data(using: .utf8),
-              let payload = try? JSONDecoder().decode(TickPayloadModel.self, from: data) else {
-            return
-        }
-        state = payload.state
-        activeDeviceUid = payload.active_device_uid
-        devices = payload.devices
-        telemetry = payload.telemetry
-        meters = payload.meters
-        if let ev = payload.recovery_events.last {
-            lastStatusNote = ev
+        guard let data = json.data(using: .utf8) else { return }
+        do {
+            let payload = try JSONDecoder().decode(TickPayloadModel.self, from: data)
+            state = payload.state
+            activeDeviceUid = payload.active_device_uid
+            devices = payload.devices
+            telemetry = payload.telemetry
+            meters = payload.meters
+            lastError = payload.last_error
+            if let ev = payload.recovery_events.last {
+                lastStatusNote = ev
+            }
+        } catch {
+            lastError = "State decode error: \(error.localizedDescription)"
         }
     }
 

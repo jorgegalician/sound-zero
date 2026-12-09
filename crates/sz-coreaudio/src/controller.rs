@@ -9,6 +9,7 @@ use crate::{
     WORLD_EVT_DEVICES_CHANGED, WORLD_EVT_RATE_CHANGED, list_devices,
 };
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use sz_dsp::{SafetyOffsetTuner, StereoMeterState};
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
 use sz_engine::{CompiledGraph, CompiledOutput};
@@ -23,6 +24,7 @@ pub struct ControllerSnapshot {
     pub telemetry: SessionTelemetry,
     pub meters: Vec<OutputMeterReading>,
     pub recovery_events: Vec<String>,
+    pub last_error: Option<String>,
 }
 
 /// Single-writer controller reconciling desired `AppState` against live macOS `CoreAudio`.
@@ -37,6 +39,8 @@ pub struct LiveController {
     tuner: SafetyOffsetTuner,
     last_callbacks: u64,
     last_late: u64,
+    last_error: Option<String>,
+    last_reconcile_attempt: Option<Instant>,
 }
 
 impl LiveController {
@@ -53,6 +57,8 @@ impl LiveController {
             tuner: SafetyOffsetTuner::new(initial, min_safety),
             last_callbacks: 0,
             last_late: 0,
+            last_error: None,
+            last_reconcile_attempt: None,
         }
     }
 
@@ -248,8 +254,12 @@ impl LiveController {
     /// adaptive safety-offset tuning, and returns live telemetry + per-output peak/LUFS meters.
     pub fn tick(&mut self) -> ControllerSnapshot {
         let mut events_log = Vec::new();
-        let mut needs_reconcile =
-            self.session.is_none() && self.state.consent == sz_model::ConsentState::Granted;
+        let retry_due = self
+            .last_reconcile_attempt
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        let mut needs_reconcile = self.session.is_none()
+            && self.state.consent == sz_model::ConsentState::Granted
+            && retry_due;
 
         if let Some(ref mut sess) = self.session {
             let flags = sess.take_world_events();
@@ -311,10 +321,20 @@ impl LiveController {
         }
 
         if needs_reconcile {
+            self.last_reconcile_attempt = Some(Instant::now());
             match self.reconcile_now() {
-                Ok(mut l) => events_log.append(&mut l),
-                Err(e) => events_log.push(format!("reconcile pending: {e:?}")),
+                Ok(mut l) => {
+                    self.last_error = None;
+                    events_log.append(&mut l);
+                }
+                Err(e) => {
+                    let msg = format_controller_error(&e);
+                    self.last_error = Some(msg.clone());
+                    events_log.push(msg);
+                }
             }
+        } else if self.session.is_some() {
+            self.last_error = None;
         }
 
         let telemetry = self
@@ -327,6 +347,7 @@ impl LiveController {
             telemetry,
             meters,
             recovery_events: events_log,
+            last_error: self.last_error.clone(),
         }
     }
 
@@ -355,4 +376,22 @@ fn hardware_input_pairs(state: &AppState) -> Vec<ChannelPair> {
             InputKind::System => None,
         })
         .collect()
+}
+
+fn format_controller_error(err: &CoreAudioError) -> String {
+    match err {
+        CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Busy, _) => {
+            "Driver busy: another Sound Zero process (such as sound-zero-cli) is currently attached."
+                .to_owned()
+        }
+        CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Refused, _) => {
+            "Driver refused attach: app signature or path is not readable by _coreaudiod."
+                .to_owned()
+        }
+        CoreAudioError::DriverNotInstalled => {
+            "SoundZero.driver is not installed or loaded in coreaudiod.".to_owned()
+        }
+        CoreAudioError::DeviceNotFound => "Selected audio device is not connected.".to_owned(),
+        other => format!("Audio session error: {other:?}"),
+    }
 }

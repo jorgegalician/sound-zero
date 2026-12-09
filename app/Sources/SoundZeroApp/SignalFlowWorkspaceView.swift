@@ -17,6 +17,9 @@ struct SignalFlowWorkspaceView: View {
             if !store.isConsentGranted {
                 firstRunConsentBanner
                 Divider()
+            } else if let err = store.lastError {
+                driverErrorBanner(err)
+                Divider()
             }
             ScrollView {
                 HStack(alignment: .top, spacing: 18) {
@@ -164,17 +167,35 @@ struct SignalFlowWorkspaceView: View {
             if !store.isConsentGranted {
                 return ("Standby", "circle.dashed", .secondary)
             }
+            if let err = store.lastError {
+                let title = err.lowercased().contains("busy") ? "Driver Busy" : "Driver Error"
+                return (title, "exclamationmark.triangle.fill", .orange)
+            }
             if store.globalBypass {
                 return ("Bypassed", "pause.circle.fill", .orange)
             }
             if store.telemetry.driver_holding {
                 return ("Active", "checkmark.circle.fill", .green)
             }
-            return ("Connecting", "exclamationmark.triangle.fill", .yellow)
+            return ("Connecting", "arrow.triangle.2.circlepath", .yellow)
         }()
         return Label(label, systemImage: icon)
             .font(.callout.weight(.medium))
             .foregroundStyle(color)
+    }
+
+    private func driverErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.primary)
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(.orange.opacity(0.12))
     }
 
     private var firstRunConsentBanner: some View {

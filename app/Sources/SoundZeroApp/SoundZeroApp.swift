@@ -3,13 +3,11 @@ import SwiftUI
 
 final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
-        (void_notify(notification))
-        Task { @MainActor in
+        _ = notification
+        MainActor.assumeIsolated {
             SoundZeroStore.shared.shutdown()
         }
     }
-
-    private func void_notify(_ n: Notification) { _ = n }
 }
 
 @main
@@ -18,7 +16,7 @@ struct SoundZeroApp: App {
     @State private var store = SoundZeroStore.shared
 
     var body: some Scene {
-        WindowGroup("Sound Zero", id: "workspace") {
+        Window("Sound Zero", id: "workspace") {
             SignalFlowWorkspaceView(store: store)
                 .frame(minWidth: 880, minHeight: 420)
         }

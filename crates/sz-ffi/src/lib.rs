@@ -60,6 +60,7 @@ struct TickPayload<'a> {
     telemetry: TelemetryDto,
     meters: Vec<MeterDto>,
     recovery_events: Vec<String>,
+    last_error: Option<String>,
 }
 
 #[unsafe(no_mangle)]
@@ -80,7 +81,7 @@ pub extern "C" fn sz_app_new() -> *mut SzApp {
     let claim = state.consent == sz_model::ConsentState::Granted;
     let mut controller = LiveController::new(state, claim);
     if claim {
-        let _ = controller.reconcile_now();
+        let _ = controller.tick();
     }
     Box::into_raw(Box::new(SzApp { controller }))
 }
@@ -144,6 +145,7 @@ pub unsafe extern "C" fn sz_app_tick_json(app: *mut SzApp) -> *mut c_char {
         },
         meters,
         recovery_events: snap.recovery_events,
+        last_error: snap.last_error,
     };
     let Ok(json) = serde_json::to_string(&payload) else {
         return core::ptr::null_mut();

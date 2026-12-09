@@ -124,11 +124,29 @@ def check_file_sizes_and_legacy_ids(errors: list[str]) -> None:
         )
 
 
+def check_app_ui_invariants(errors: list[str]) -> None:
+    app_entry = ROOT / "app" / "Sources" / "SoundZeroApp" / "SoundZeroApp.swift"
+    if app_entry.exists():
+        text = app_entry.read_text(encoding="utf-8")
+        if "WindowGroup(" in text:
+            errors.append(
+                "app/Sources/SoundZeroApp/SoundZeroApp.swift: use single-instance Window(...), not WindowGroup(...)"
+            )
+    store_file = ROOT / "app" / "Sources" / "SoundZeroApp" / "SoundZeroStore.swift"
+    if store_file.exists():
+        text = store_file.read_text(encoding="utf-8")
+        if "try? JSONDecoder().decode(TickPayloadModel" in text:
+            errors.append(
+                "app/Sources/SoundZeroApp/SoundZeroStore.swift: never silently swallow TickPayloadModel decode errors"
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_crate_dag(errors)
     check_crate_attributes_and_rt(errors)
     check_file_sizes_and_legacy_ids(errors)
+    check_app_ui_invariants(errors)
 
     if errors:
         print("BOUNDARY CHECK FAILED:", file=sys.stderr)
