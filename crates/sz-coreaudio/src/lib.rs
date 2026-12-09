@@ -70,6 +70,13 @@ struct RawSession {
 
 unsafe extern "C" {
     fn sz_ca_list_devices(out_list: *mut RawDeviceInfo, max_count: u32) -> u32;
+    fn sz_ca_get_channel_name(
+        device_id: u32,
+        is_input: bool,
+        one_based_channel: u32,
+        out_buf: *mut c_char,
+        cap: u32,
+    ) -> bool;
     fn sz_ca_probe_attach(out_owner_uid: *mut u32) -> i32;
     fn sz_ca_session_start(
         device_uid: *const c_char,
@@ -107,6 +114,8 @@ pub struct AudioDeviceInfo {
     pub name: String,
     pub output_channels: u32,
     pub input_channels: u32,
+    pub output_pair_names: Vec<String>,
+    pub input_pair_names: Vec<String>,
     pub nominal_sample_rate: f64,
     pub is_default_output: bool,
     pub is_built_in: bool,
@@ -126,6 +135,32 @@ pub enum CoreAudioError {
 fn c_buf_to_string(buf: &[c_char]) -> String {
     let cstr = unsafe { CStr::from_ptr(buf.as_ptr()) };
     cstr.to_string_lossy().into_owned()
+}
+
+fn query_pair_names(device_id: u32, is_input: bool, channel_count: u32) -> Vec<String> {
+    let pairs = (channel_count / 2).min(16);
+    let mut out = Vec::with_capacity(pairs as usize);
+    for pair in 0..pairs {
+        let l_ch = pair * 2 + 1;
+        let r_ch = pair * 2 + 2;
+        let mut l_buf = [0 as c_char; 128];
+        let mut r_buf = [0 as c_char; 128];
+        let has_l =
+            unsafe { sz_ca_get_channel_name(device_id, is_input, l_ch, l_buf.as_mut_ptr(), 128) };
+        let has_r =
+            unsafe { sz_ca_get_channel_name(device_id, is_input, r_ch, r_buf.as_mut_ptr(), 128) };
+        let label = match (has_l, has_r) {
+            (true, true) => {
+                let l = c_buf_to_string(&l_buf).trim().to_owned();
+                let r = c_buf_to_string(&r_buf).trim().to_owned();
+                format!("{l_ch}/{r_ch} · {l} / {r}")
+            }
+            (true, false) => format!("{l_ch}/{r_ch} · {}", c_buf_to_string(&l_buf).trim()),
+            _ => format!("Ch {l_ch}/{r_ch}"),
+        };
+        out.push(label);
+    }
+    out
 }
 
 /// Lists all real macOS audio devices (excludes `Sound Zero`).
@@ -154,6 +189,8 @@ pub fn list_devices() -> Vec<AudioDeviceInfo> {
             name: c_buf_to_string(&d.name),
             output_channels: d.output_channels,
             input_channels: d.input_channels,
+            output_pair_names: query_pair_names(d.device_id, false, d.output_channels),
+            input_pair_names: query_pair_names(d.device_id, true, d.input_channels),
             nominal_sample_rate: d.nominal_sample_rate,
             is_default_output: d.is_default_output != 0,
             is_built_in: d.is_built_in != 0,

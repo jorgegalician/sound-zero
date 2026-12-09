@@ -3,7 +3,7 @@
 //! Thread: Worker / Main thread only (never called from Audio thread).
 
 use crate::{
-    HostError, HostedPlugin, PluginDescriptor, RawPluginDesc, raw_desc_to_owned,
+    HostError, HostFormat, HostedPlugin, PluginDescriptor, RawPluginDesc, raw_desc_to_owned,
     sz_au_count_plugins, sz_au_list_plugins, sz_vst3_scan_bundle,
 };
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,117 @@ fn collect_vst3_bundles(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if path.is_dir() {
             collect_vst3_bundles(&path, out);
         }
+    }
+}
+
+/// Lists installed VST3 effects WITHOUT calling `dlopen` (zero crash risk, Invariant I7).
+/// Reads official Steinberg `Contents/Resources/moduleinfo.json` when present, otherwise
+/// derives metadata from the `.vst3` bundle name (exact class ID is resolved out-of-process
+/// on first load).
+pub fn list_vst3_plugins_safe() -> Vec<PluginDescriptor> {
+    let mut out = Vec::new();
+    for bundle in list_vst3_bundle_paths() {
+        let bundle_str = bundle.to_string_lossy().into_owned();
+        if let Some(parsed) = parse_vst3_moduleinfo(&bundle, &bundle_str)
+            && !parsed.is_empty()
+        {
+            out.extend(parsed);
+            continue;
+        }
+        let stem = bundle
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("VST3 Plug-in")
+            .to_owned();
+        out.push(PluginDescriptor {
+            id: format!("vst3:auto:{stem}"),
+            name: stem,
+            vendor: "VST3".to_owned(),
+            format: HostFormat::Vst3,
+            au_type: 0,
+            au_subtype: 0,
+            au_manufacturer: 0,
+            bundle_path: bundle_str,
+        });
+    }
+    out
+}
+
+fn parse_vst3_moduleinfo(bundle: &Path, bundle_str: &str) -> Option<Vec<PluginDescriptor>> {
+    let mi_path = bundle.join("Contents/Resources/moduleinfo.json");
+    let raw = fs::read_to_string(mi_path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let factory_vendor = val
+        .get("Factory Info")
+        .and_then(|f| f.get("Vendor"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("VST3");
+    let classes = val.get("Classes")?.as_array()?;
+    let mut out = Vec::new();
+    for cls in classes {
+        let cat = cls
+            .get("Category")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if cat != "Audio Module Class" {
+            continue;
+        }
+        let cid = cls
+            .get("CID")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_lowercase);
+        let name = cls
+            .get("Name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("VST3 Plug-in");
+        let vendor = cls
+            .get("Vendor")
+            .and_then(serde_json::Value::as_str)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(factory_vendor);
+        if let Some(hex) = cid
+            && hex.len() == 32
+        {
+            out.push(PluginDescriptor {
+                id: format!("vst3:{hex}"),
+                name: name.to_owned(),
+                vendor: vendor.to_owned(),
+                format: HostFormat::Vst3,
+                au_type: 0,
+                au_subtype: 0,
+                au_manufacturer: 0,
+                bundle_path: bundle_str.to_owned(),
+            });
+        }
+    }
+    Some(out)
+}
+
+/// Scans one `.vst3` bundle inside an isolated child process (`helper_exe --sz-scan-vst3 <path>`).
+/// If the bundle crashes during `dlopen`/init (e.g. C++ static initializer abort), the parent
+/// process stays alive and receives `Err(...)` (Invariant I7).
+pub fn probe_vst3_bundle_out_of_process(
+    helper_exe: &Path,
+    bundle_path: &Path,
+) -> Result<Vec<PluginDescriptor>, String> {
+    let Some(path_str) = bundle_path.to_str() else {
+        return Err("invalid UTF-8 VST3 bundle path".to_owned());
+    };
+    match run_isolated_child(
+        helper_exe,
+        &["--sz-scan-vst3", path_str],
+        Duration::from_secs(5),
+    ) {
+        OutOfProcessOutcome::Passed(stdout) => {
+            serde_json::from_str::<Vec<PluginDescriptor>>(&stdout)
+                .map_err(|e| format!("invalid scanner child JSON: {e}"))
+        }
+        OutOfProcessOutcome::TimedOut => {
+            Err(format!("VST3 scan timed out for {path_str} (blocked)"))
+        }
+        OutOfProcessOutcome::CrashedOrFailed { exit_code, .. } => Err(format!(
+            "VST3 crashed during isolated preflight (exit {exit_code:?}): {path_str}"
+        )),
     }
 }
 

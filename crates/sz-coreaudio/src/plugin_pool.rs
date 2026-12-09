@@ -2,10 +2,11 @@
 //! Thread: Main thread only.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use sz_engine::AudioProcessor;
 use sz_host::safe_mode::SafeLoadGuard;
+use sz_host::scanner::probe_vst3_bundle_out_of_process;
 use sz_host::{HostFormat, HostedPlugin, PluginDescriptor, SharedHostedProcessor};
 use sz_model::{OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
 use sz_protocol::SampleRate;
@@ -17,6 +18,7 @@ pub type SlotKey = (OutputId, usize, String);
 #[derive(Debug, Default)]
 pub struct PluginPool {
     live: HashMap<SlotKey, Arc<HostedPlugin>>,
+    verified_vst3: HashMap<String, Option<Vec<PluginDescriptor>>>,
 }
 
 impl PluginPool {
@@ -38,7 +40,7 @@ impl PluginPool {
             let key = (output_id.clone(), idx, slot.plugin_id.clone());
             let plugin_opt = if let Some(existing) = self.live.get(&key) {
                 Some(Arc::clone(existing))
-            } else if let Some(desc) = descriptor_from_slot(slot) {
+            } else if let Some(desc) = self.resolve_safe_descriptor(slot) {
                 let _guard = SafeLoadGuard::enter(&data_dir, &slot.plugin_id);
                 HostedPlugin::open(&desc, rate, 4096).ok().map(|p| {
                     if let Some(ref hex) = slot.state_b64
@@ -66,6 +68,29 @@ impl PluginPool {
             self.live.insert(k, v);
         }
         chain
+    }
+
+    fn resolve_safe_descriptor(&mut self, slot: &PluginSlot) -> Option<PluginDescriptor> {
+        let desc = descriptor_from_slot(slot)?;
+        if desc.format != HostFormat::Vst3 {
+            return Some(desc);
+        }
+        // Invariant I7: preflight-probe every VST3 bundle in an isolated child process before
+        // calling `dlopen` inside the live host so a crashing static initializer never kills us.
+        let bundle = desc.bundle_path.clone();
+        let scanned = self
+            .verified_vst3
+            .entry(bundle.clone())
+            .or_insert_with(|| {
+                let exe = std::env::current_exe().ok()?;
+                probe_vst3_bundle_out_of_process(&exe, Path::new(&bundle)).ok()
+            })
+            .clone()?;
+        if desc.id.starts_with("vst3:auto:") {
+            scanned.into_iter().next()
+        } else {
+            scanned.into_iter().find(|d| d.id == desc.id).or(Some(desc))
+        }
     }
 
     pub fn clear(&mut self) {

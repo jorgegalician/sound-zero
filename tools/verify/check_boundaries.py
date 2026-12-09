@@ -139,6 +139,13 @@ def check_app_ui_invariants(errors: list[str]) -> None:
             errors.append(
                 "app/Sources/SoundZeroApp/SoundZeroStore.swift: never silently swallow TickPayloadModel decode errors"
             )
+    ffi_file = ROOT / "crates" / "sz-ffi" / "src" / "lib.rs"
+    if ffi_file.exists():
+        text = ffi_file.read_text(encoding="utf-8")
+        if "list_vst3_bundle_paths" in text:
+            errors.append(
+                "crates/sz-ffi/src/lib.rs: never scan all VST3 bundles in-process; use list_vst3_plugins_safe() (I7)"
+            )
 
 
 def main() -> int:

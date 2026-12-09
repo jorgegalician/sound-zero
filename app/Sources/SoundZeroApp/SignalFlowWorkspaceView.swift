@@ -263,9 +263,12 @@ struct SignalFlowWorkspaceView: View {
                     }
                     if maxInPairs > 0 {
                         Picker("Input Pair", selection: $hwInputLeftCh) {
-                            ForEach(0..<min(maxInPairs, 7), id: \.self) { pairIdx in
+                            ForEach(0..<min(maxInPairs, 8), id: \.self) { pairIdx in
                                 let left = UInt16(pairIdx * 2)
-                                Text("In \(left + 1)/\(left + 2)").tag(left)
+                                let label =
+                                    store.activeDevice?.inputPairLabel(leftChannel: left)
+                                    ?? "In \(left + 1)/\(left + 2)"
+                                Text(label).tag(left)
                             }
                         }
                         .labelsHidden()
@@ -274,7 +277,8 @@ struct SignalFlowWorkspaceView: View {
                                 store.setHardwareInput(
                                     enabled: true,
                                     leftChannel: newVal,
-                                    name: "Interface In \(newVal + 1)/\(newVal + 2)"
+                                    name: store.activeDevice?.inputPairLabel(leftChannel: newVal)
+                                        ?? "Interface In \(newVal + 1)/\(newVal + 2)"
                                 )
                             }
                         }
@@ -316,9 +320,12 @@ struct SignalFlowWorkspaceView: View {
                             .controlSize(.mini)
                             .tint(output.bypassed ? .orange : .secondary)
                         }
-                        Text("Outs \(output.channels + 1)/\(output.channels + 2)")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        Text(
+                            store.activeDevice?.outputPairLabel(leftChannel: output.channels)
+                                ?? "Outs \(output.channels + 1)/\(output.channels + 2)"
+                        )
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
                         MeterBarView(
                             peakDb: m?.peak_dbfs ?? -120,
                             lufsShort: m?.lufs_short ?? -120
@@ -347,9 +354,12 @@ struct SignalFlowWorkspaceView: View {
                     }
                     if maxOutPairs > 1 {
                         Picker("Pair", selection: $secondaryLeftCh) {
-                            ForEach(1..<min(maxOutPairs, 7), id: \.self) { pairIdx in
+                            ForEach(1..<min(maxOutPairs, 8), id: \.self) { pairIdx in
                                 let left = UInt16(pairIdx * 2)
-                                Text("Outs \(left + 1)/\(left + 2)").tag(left)
+                                let label =
+                                    store.activeDevice?.outputPairLabel(leftChannel: left)
+                                    ?? "Outs \(left + 1)/\(left + 2)"
+                                Text(label).tag(left)
                             }
                         }
                         .labelsHidden()

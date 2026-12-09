@@ -8,10 +8,28 @@ struct DeviceModel: Codable, Identifiable, Hashable {
     let name: String
     let output_channels: UInt32
     let input_channels: UInt32
+    let output_pair_names: [String]
+    let input_pair_names: [String]
     let nominal_sample_rate: Double
     let is_default_output: Bool
     let is_built_in: Bool
     var id: String { uid }
+
+    func outputPairLabel(leftChannel: UInt16) -> String {
+        let idx = Int(leftChannel / 2)
+        if idx < output_pair_names.count {
+            return output_pair_names[idx]
+        }
+        return "Outs \(leftChannel + 1)/\(leftChannel + 2)"
+    }
+
+    func inputPairLabel(leftChannel: UInt16) -> String {
+        let idx = Int(leftChannel / 2)
+        if idx < input_pair_names.count {
+            return input_pair_names[idx]
+        }
+        return "In \(leftChannel + 1)/\(leftChannel + 2)"
+    }
 }
 
 struct MeterModel: Codable, Identifiable {

@@ -5,7 +5,8 @@
 use std::path::Path;
 use std::time::Duration;
 use sz_host::scanner::{
-    OutOfProcessOutcome, list_au_plugins, probe_plugin_with_tone, run_isolated_child,
+    OutOfProcessOutcome, list_au_plugins, list_vst3_plugins_safe, probe_plugin_with_tone,
+    run_isolated_child,
 };
 use sz_protocol::SampleRate;
 
@@ -71,4 +72,15 @@ fn out_of_process_scanner_isolates_crashing_child_i7() {
         ),
         "expected isolated crash outcome, got {outcome:?}"
     );
+}
+
+#[test]
+fn safe_vst3_discovery_never_dlopens_or_crashes_i7() {
+    // Must complete cleanly even when third-party VST3 bundles with throwing C++ initializers
+    // are installed on the machine (zero dlopen during browse/list).
+    let list = list_vst3_plugins_safe();
+    for item in &list {
+        assert_ne!(item.id, "");
+        assert_ne!(item.bundle_path, "");
+    }
 }

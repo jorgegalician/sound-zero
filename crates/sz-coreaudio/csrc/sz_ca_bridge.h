@@ -141,6 +141,8 @@ void sz_ca_remove_listeners(sz_ca_session_t *s);
 
 /* Public C ABI consumed by `crates/sz-coreaudio/src/lib.rs`. */
 uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count);
+bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_based_channel,
+                            char *out_buf, uint32_t cap);
 int32_t sz_ca_probe_attach(uint32_t *out_owner_uid);
 int32_t sz_ca_session_start(const char *device_uid,
                             uint32_t requested_buffer_frames,

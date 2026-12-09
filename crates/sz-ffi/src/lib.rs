@@ -8,11 +8,12 @@ use crate::commands::{UiCommand, apply_ui_command, load_persisted_state, persist
 use core::ffi::{CStr, c_char};
 use serde::Serialize;
 use std::ffi::CString;
+use std::path::Path;
 use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::list_devices;
 use sz_coreaudio::plugin_pool::app_support_dir;
 use sz_host::safe_mode::take_crashed_plugin_id;
-use sz_host::scanner::{list_au_plugins, list_vst3_bundle_paths, scan_vst3_bundle_in_process};
+use sz_host::scanner::{list_au_plugins, list_vst3_plugins_safe, scan_vst3_bundle_in_process};
 use sz_model::AppState;
 use sz_model::reducer::{Event, reduce};
 
@@ -28,6 +29,8 @@ struct DeviceDto {
     name: String,
     output_channels: u32,
     input_channels: u32,
+    output_pair_names: Vec<String>,
+    input_pair_names: Vec<String>,
     nominal_sample_rate: f64,
     is_default_output: bool,
     is_built_in: bool,
@@ -115,6 +118,8 @@ pub unsafe extern "C" fn sz_app_tick_json(app: *mut SzApp) -> *mut c_char {
             name: d.name,
             output_channels: d.output_channels,
             input_channels: d.input_channels,
+            output_pair_names: d.output_pair_names,
+            input_pair_names: d.input_pair_names,
             nominal_sample_rate: d.nominal_sample_rate,
             is_default_output: d.is_default_output,
             is_built_in: d.is_built_in,
@@ -175,7 +180,8 @@ pub unsafe extern "C" fn sz_app_dispatch_json(app: *mut SzApp, cmd_json: *const 
     }
 }
 
-/// Returns JSON array of installed AU & VST3 effects matching optional `filter`.
+/// Returns JSON array of installed AU & VST3 effects matching optional `filter` WITHOUT
+/// calling `dlopen` on any third-party binary (Invariant I7).
 ///
 /// # Safety
 /// `filter` may be null or a valid NUL-terminated UTF-8 string.
@@ -192,7 +198,10 @@ pub unsafe extern "C" fn sz_app_list_plugins_json(filter: *const c_char) -> *mut
     };
 
     let mut plugins = Vec::new();
-    for d in list_au_plugins() {
+    for d in list_au_plugins()
+        .into_iter()
+        .chain(list_vst3_plugins_safe())
+    {
         let keep = needle.as_ref().is_none_or(|q| {
             d.name.to_lowercase().contains(q) || d.vendor.to_lowercase().contains(q)
         });
@@ -200,26 +209,34 @@ pub unsafe extern "C" fn sz_app_list_plugins_json(filter: *const c_char) -> *mut
             plugins.push(d);
         }
     }
-    for bundle in list_vst3_bundle_paths() {
-        let path_str = bundle.to_string_lossy();
-        if let Some(ref q) = needle
-            && !path_str.to_lowercase().contains(q)
-        {
-            continue;
-        }
-        for d in scan_vst3_bundle_in_process(&bundle) {
-            let keep = needle.as_ref().is_none_or(|q| {
-                d.name.to_lowercase().contains(q) || d.vendor.to_lowercase().contains(q)
-            });
-            if keep {
-                plugins.push(d);
-            }
-        }
-    }
+    plugins.sort_by_key(|a| a.name.to_lowercase());
     let Ok(json) = serde_json::to_string(&plugins) else {
         return core::ptr::null_mut();
     };
     CString::new(json).map_or(core::ptr::null_mut(), CString::into_raw)
+}
+
+/// Runs inside an isolated child process (`SoundZero --sz-scan-vst3 <bundle>`) to safely
+/// probe a single `.vst3` bundle and emit JSON descriptors to stdout (Invariant I7).
+///
+/// # Safety
+/// `bundle_path` must be a valid NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sz_app_run_vst3_scan_child(bundle_path: *const c_char) -> i32 {
+    if bundle_path.is_null() {
+        return 2;
+    }
+    let Ok(path) = (unsafe { CStr::from_ptr(bundle_path) }).to_str() else {
+        return 2;
+    };
+    let found = scan_vst3_bundle_in_process(Path::new(path));
+    match serde_json::to_string(&found) {
+        Ok(json) => {
+            println!("{json}");
+            0
+        }
+        Err(_) => 3,
+    }
 }
 
 /// Frees a C string returned by `sz_app_tick_json` or `sz_app_list_plugins_json`.

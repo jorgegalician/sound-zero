@@ -65,6 +65,24 @@ AudioObjectID sz_ca_find_device_by_uid(const char *uid) {
     return found;
 }
 
+bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_based_channel,
+                            char *out_buf, uint32_t cap) {
+    if (!out_buf || cap == 0 || one_based_channel == 0) return false;
+    out_buf[0] = '\0';
+    AudioObjectPropertyAddress a = {
+        kAudioObjectPropertyElementName,
+        is_input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput,
+        one_based_channel};
+    CFStringRef s = NULL;
+    UInt32 sz = sizeof(s);
+    if (AudioObjectGetPropertyData((AudioObjectID)device_id, &a, 0, NULL, &sz, &s) != noErr || !s) {
+        return false;
+    }
+    const bool ok = CFStringGetCString(s, out_buf, (CFIndex)cap, kCFStringEncodingUTF8);
+    CFRelease(s);
+    return ok && out_buf[0] != '\0';
+}
+
 uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count) {
     AudioObjectPropertyAddress a = {
         kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};

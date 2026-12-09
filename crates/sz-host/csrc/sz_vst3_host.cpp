@@ -266,7 +266,9 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
                                 uint32_t max_frames, sz_vst3_instance_t **out_inst) {
     if (!bundle_path || !tuid_hex || !out_inst || max_frames == 0 || sample_rate <= 0.0) return -1;
     TUID cid{};
-    if (!hex_to_tuid(tuid_hex, cid)) return -2;
+    const bool auto_cid =
+        (tuid_hex[0] == '\0' || std::strncmp(tuid_hex, "auto", 4) == 0);
+    if (!auto_cid && !hex_to_tuid(tuid_hex, cid)) return -2;
 
     auto *inst = new sz_vst3_instance_t();
     inst->sample_rate = sample_rate;
@@ -275,6 +277,23 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
     if (!inst->factory) {
         sz_vst3_close(inst);
         return -3;
+    }
+    if (auto_cid) {
+        bool found = false;
+        const int32 count = inst->factory->countClasses();
+        for (int32 i = 0; i < count; ++i) {
+            PClassInfo ci{};
+            if (inst->factory->getClassInfo(i, &ci) == kResultOk &&
+                std::strcmp(ci.category, kVstAudioEffectClass) == 0) {
+                std::memcpy(cid, ci.cid, sizeof(TUID));
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            sz_vst3_close(inst);
+            return -2;
+        }
     }
     if (inst->factory->createInstance(cid, IComponent::iid,
                                       reinterpret_cast<void **>(&inst->component)) != kResultOk ||
