@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Signs `SoundZero.driver` and `sound-zero-cli` (and writes AppRequirement.txt so
+# Signs `SoundZero.driver` and `sz-engine-cli` (and writes AppRequirement.txt so
 # SoundZero.driver only accepts our signed binary — Invariant I8).
 #
 # Usage:
@@ -11,10 +11,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 "$ROOT/tools/build-driver.sh"
-cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-cli
+cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-engine-cli
 
 DRIVER="$ROOT/driver/build/SoundZero.driver"
-CLI="$ROOT/target/release/sound-zero-cli"
+CLI="$ROOT/target/release/sz-engine-cli"
 REQ="$DRIVER/Contents/Resources/AppRequirement.txt"
 ID="${1:-${SZ_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)}}"
 
@@ -41,7 +41,7 @@ codesign --verify --strict "$CLI"
 # coreaudiod runs as `_coreaudiod`, which cannot traverse a 0750 $HOME directory to inspect
 # the binary's on-disk signature. Stage a world-readable copy in /Users/Shared/SoundZero.
 STAGED_DIR="/Users/Shared/SoundZero"
-STAGED_CLI="$STAGED_DIR/sound-zero-cli"
+STAGED_CLI="$STAGED_DIR/sz-engine-cli"
 mkdir -p "$STAGED_DIR"
 chmod 755 "$STAGED_DIR"
 # Atomic replace with a fresh inode so Apple Silicon AMFI never serves a stale vnode signature hash.

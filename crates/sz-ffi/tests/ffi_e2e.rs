@@ -209,3 +209,80 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
     );
     Ok(())
 }
+
+#[test]
+fn control_server_enforces_0600_permissions_roundtrips_json_and_cleans_up() -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let sock_path = std::env::temp_dir().join(format!("sz-ctl-e2e-{nonce}.sock"));
+    let server = sz_ffi::control_server::ControlServer::start_at(sock_path.clone())
+        .map_err(|e| format!("start_at failed: {e}"))?;
+
+    // Invariant I9: socket MUST be owner-only 0600.
+    let mode = std::fs::metadata(&sock_path)
+        .map_err(|e| e.to_string())?
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "control.sock must have 0600 permissions");
+
+    let client_path = sock_path.clone();
+    let client = std::thread::spawn(move || -> Result<String, String> {
+        let mut s = UnixStream::connect(&client_path).map_err(|e| e.to_string())?;
+        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+        writeln!(s, r#"{{"op":"status"}}"#).map_err(|e| e.to_string())?;
+        s.flush().map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        BufReader::new(s)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        Ok(line)
+    });
+
+    // Simulate Main thread draining the control server inside a tick.
+    let mut handled = 0;
+    for _ in 0..50 {
+        handled += server.drain_with(|raw| {
+            let v: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+            let op = v
+                .get("op")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            serde_json::json!({"ok": true, "data": {"echo_op": op}}).to_string()
+        });
+        if handled > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(handled, 1, "expected exactly one request handled");
+
+    let reply = client
+        .join()
+        .map_err(|_| "client thread panicked".to_owned())??;
+    let parsed: serde_json::Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
+    assert_eq!(
+        parsed.get("ok").and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        parsed
+            .get("data")
+            .and_then(|d| d.get("echo_op"))
+            .and_then(serde_json::Value::as_str),
+        Some("status")
+    );
+
+    drop(server);
+    assert!(
+        !sock_path.exists(),
+        "control.sock must be unlinked cleanly on ControlServer drop"
+    );
+    Ok(())
+}

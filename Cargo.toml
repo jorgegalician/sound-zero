@@ -9,7 +9,8 @@ members = [
     "crates/sz-ffi",
     "crates/sz-coreaudio",
     "crates/sz-host",
-    "crates/sz-cli",
+    "crates/sz-engine-cli",
+    "crates/sz-ctl",
 ]
 
 [workspace.package]

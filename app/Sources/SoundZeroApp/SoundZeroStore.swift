@@ -60,6 +60,10 @@ final class SoundZeroStore {
             if let ev = payload.recovery_events.last {
                 lastStatusNote = ev
             }
+            if payload.quit_requested == true {
+                shutdown()
+                NSApp.terminate(nil)
+            }
         } catch {
             lastError = "State decode error: \(error.localizedDescription)"
         }

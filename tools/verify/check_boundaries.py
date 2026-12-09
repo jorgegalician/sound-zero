@@ -27,11 +27,20 @@ ALLOWED_DEPS: dict[str, set[str]] = {
     "sz-ffi": {"sz-protocol", "sz-model", "sz-engine", "sz-host", "sz-coreaudio"},
     "sz-host": {"sz-protocol", "sz-engine"},
     "sz-coreaudio": {"sz-protocol", "sz-dsp", "sz-engine", "sz-model", "sz-host"},
-    "sz-cli": {"sz-protocol", "sz-model", "sz-engine", "sz-host", "sz-coreaudio"},
+    "sz-engine-cli": {"sz-protocol", "sz-model", "sz-engine", "sz-host", "sz-coreaudio"},
+    "sz-ctl": set(),
 }
 
 NO_STD_CRATES = {"sz-protocol", "sz-dsp"}
-FORBID_UNSAFE_CRATES = {"sz-protocol", "sz-dsp", "sz-model", "sz-engine", "sz-sim", "sz-cli"}
+FORBID_UNSAFE_CRATES = {
+    "sz-protocol",
+    "sz-dsp",
+    "sz-model",
+    "sz-engine",
+    "sz-sim",
+    "sz-engine-cli",
+    "sz-ctl",
+}
 RT_CRATES = {"sz-protocol", "sz-dsp", "sz-engine"}
 
 RT_FORBIDDEN_TOKENS = [

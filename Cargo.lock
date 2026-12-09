@@ -424,18 +424,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sz-cli"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "sz-coreaudio",
- "sz-engine",
- "sz-host",
- "sz-model",
- "sz-protocol",
-]
-
-[[package]]
 name = "sz-coreaudio"
 version = "0.1.0"
 dependencies = [
@@ -445,6 +433,13 @@ dependencies = [
  "sz-host",
  "sz-model",
  "sz-protocol",
+]
+
+[[package]]
+name = "sz-ctl"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -460,6 +455,18 @@ name = "sz-engine"
 version = "0.1.0"
 dependencies = [
  "sz-dsp",
+ "sz-protocol",
+]
+
+[[package]]
+name = "sz-engine-cli"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sz-coreaudio",
+ "sz-engine",
+ "sz-host",
+ "sz-model",
  "sz-protocol",
 ]
 

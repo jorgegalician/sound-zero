@@ -36,3 +36,8 @@ Append-only log. To reverse a decision, add a new entry referencing the old ID.
 - **Status:** Accepted (2026-12-09)
 - **Decision:** Implement `IComponentHandler`, lock-free SPSC `IParameterChanges`/`IParamValueQueue`, `IConnectionPoint`, and `IMessage`/`IAttributeList` in `crates/sz-host`, and enforce automated E2E DSP-action + state-persistence tests in `tools/gate.sh` (asserting real >24 dB AU filtering, real VST3 `performEdit` attenuation on Pro-Q 4/EQuilibrium, and live state survival across pool restarts).
 - **Why:** Pass-through tone tests alone cannot detect broken UI→DSP parameter delivery or silent plug-in load drops.
+
+## D8. Split `szctl` (zero-audio app remote control) from `sz-engine-cli` (headless engine harness)
+- **Status:** Accepted (2026-12-09)
+- **Decision:** Keep two strictly separated CLIs: `szctl` (`crates/sz-ctl`, zero internal workspace deps, `#![forbid(unsafe_code)]`, talks exclusively over owner-only `0600` `~/Library/Application Support/SoundZero/control.sock`) for controlling/restarting/verifying the running `Sound Zero.app`, and `sz-engine-cli` (`crates/sz-engine-cli`) for standalone headless audio-engine and plug-in probe debugging.
+- **Why:** Prevents mixing live GUI app control with headless CoreAudio claim ownership, keeps `szctl` zero-risk (cannot hold the HAL driver or `dlopen` plug-ins), preserves zero network ports (Invariant I9), and enables deterministic post-build verification (`tools/verify/verify_live_app.sh`).

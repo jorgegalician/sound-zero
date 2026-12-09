@@ -45,10 +45,12 @@ struct TelemetryModel: Codable {
     let late_callbacks: UInt64
     let driver_holding: Bool
     let driver_io_running: Bool
+    let is_wireless: Bool?
 
     static let empty = TelemetryModel(
         sample_rate: 48_000, buffer_frames: 64, applied_safety_frames: 96,
-        callbacks: 0, late_callbacks: 0, driver_holding: false, driver_io_running: false
+        callbacks: 0, late_callbacks: 0, driver_holding: false, driver_io_running: false,
+        is_wireless: false
     )
 
     var addedLatencyMs: Double {
@@ -145,6 +147,7 @@ struct TickPayloadModel: Codable {
     let recovery_events: [String]
     let last_error: String?
     let driver_installed: Bool
+    let quit_requested: Bool?
 }
 
 struct PluginCatalogItem: Codable, Identifiable {

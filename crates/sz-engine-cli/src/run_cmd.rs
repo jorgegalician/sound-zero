@@ -122,7 +122,7 @@ fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
         return Err("Secondary channel pair overlaps primary channel pair".to_owned());
     }
     let query = device_query.ok_or_else(|| {
-        "Missing --device <name|uid>. Run `sound-zero-cli devices` first.".to_owned()
+        "Missing --device <name|uid>. Run `sz-engine-cli devices` first.".to_owned()
     })?;
     Ok(RunConfig {
         device_query: query,

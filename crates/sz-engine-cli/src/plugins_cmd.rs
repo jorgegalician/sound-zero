@@ -159,7 +159,7 @@ pub(crate) fn cmd_probe_plugin(args: &[String]) -> ExitCode {
         }
     }
     let Some(q) = query else {
-        eprintln!("Usage: sound-zero-cli probe-plugin --name <query> [--format au|vst3]");
+        eprintln!("Usage: sz-engine-cli probe-plugin --name <query> [--format au|vst3]");
         return ExitCode::from(2);
     };
 

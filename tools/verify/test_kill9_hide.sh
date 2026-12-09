@@ -5,7 +5,7 @@
 # within <= 2.5 seconds.
 set -euo pipefail
 
-CLI="/Users/Shared/SoundZero/sound-zero-cli"
+CLI="/Users/Shared/SoundZero/sz-engine-cli"
 if [[ ! -x "$CLI" ]]; then
     echo "Missing $CLI — run ./tools/sign-dev.sh first." >&2
     exit 1

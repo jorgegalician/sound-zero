@@ -71,7 +71,7 @@ pub fn hardware_input_pairs(state: &AppState) -> Vec<ChannelPair> {
 pub fn format_controller_error(err: &CoreAudioError) -> String {
     match err {
         CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Busy, _) => {
-            "Driver busy: another Sound Zero process (such as sound-zero-cli) is currently attached."
+            "Driver busy: another Sound Zero process (such as sz-engine-cli) is currently attached."
                 .to_owned()
         }
         CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Refused, _) => {

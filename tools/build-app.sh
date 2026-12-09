@@ -7,17 +7,20 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 INSTALL_APPLICATIONS="${SZ_INSTALL_APPLICATIONS:-0}"
+RESTART_APP=0
 SIGN_ARG=""
 for arg in "$@"; do
     if [[ "$arg" == "--install" ]]; then
         INSTALL_APPLICATIONS=1
+    elif [[ "$arg" == "--restart" ]]; then
+        RESTART_APP=1
     elif [[ -z "$SIGN_ARG" ]]; then
         SIGN_ARG="$arg"
     fi
 done
 
 "$ROOT/tools/build-driver.sh"
-cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi
+cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi -p sz-ctl
 rm -f "$ROOT/app/.build/release/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/release/SoundZero"
 (cd "$ROOT/app" && swift build -c release)
 
@@ -25,6 +28,7 @@ APP="$ROOT/build/Sound Zero.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/app/.build/release/SoundZero" "$APP/Contents/MacOS/SoundZero"
+cp "$ROOT/target/release/szctl" "$APP/Contents/MacOS/szctl"
 cp -R "$ROOT/driver/build/SoundZero.driver" "$APP/Contents/Resources/SoundZero.driver"
 
 ICONSET="$ROOT/build/AppIcon.iconset"
@@ -62,11 +66,13 @@ if [[ -n "$ID" && "$ID" != "-" ]]; then
     SHA1="$(security find-certificate -c "$ID" -Z | sed -n 's/^SHA-1 hash: //p' | head -1)"
     printf '(identifier "com.soundzero.app" or identifier "com.soundzero.cli") and certificate leaf = H"%s"\n' "$SHA1" > "$REQ"
     codesign --force --sign "$ID" --identifier "com.soundzero.driver" "$DRIVER"
+    codesign --force --sign "$ID" --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
     codesign --force --sign "$ID" --identifier "com.soundzero.app" "$APP"
     echo "Signed Sound Zero.app with '$ID'"
 elif [[ "${SZ_ALLOW_ADHOC:-0}" == "1" ]]; then
     printf 'identifier "com.soundzero.app" or identifier "com.soundzero.cli"\n' > "$REQ"
     codesign --force --sign - --identifier "com.soundzero.driver" "$DRIVER"
+    codesign --force --sign - --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
     codesign --force --sign - --identifier "com.soundzero.app" "$APP"
     echo "WARNING: Signed Sound Zero.app ad-hoc"
 else
@@ -78,15 +84,36 @@ codesign --verify --strict --deep "$APP"
 
 STAGED_DIR="/Users/Shared/SoundZero"
 STAGED_APP="$STAGED_DIR/Sound Zero.app"
+STAGED_CTL="$STAGED_DIR/szctl"
 mkdir -p "$STAGED_DIR"
 chmod 755 "$STAGED_DIR"
-rm -rf "$STAGED_APP.tmp"
+rm -rf "$STAGED_APP.tmp" "$STAGED_CTL.tmp"
 ditto "$APP" "$STAGED_APP.tmp"
 chmod -R a+rX "$STAGED_APP.tmp"
 rm -rf "$STAGED_APP"
 mv "$STAGED_APP.tmp" "$STAGED_APP"
+cp "$APP/Contents/MacOS/szctl" "$STAGED_CTL.tmp"
+chmod 755 "$STAGED_CTL.tmp"
+mv "$STAGED_CTL.tmp" "$STAGED_CTL"
 codesign --verify --strict --deep "$STAGED_APP"
 echo "Staged Sound Zero.app at: $STAGED_APP"
+echo "Staged szctl at:          $STAGED_CTL"
+
+if [[ -d "/usr/local/bin" && -w "/usr/local/bin" ]]; then
+    ln -sf "$STAGED_CTL" /usr/local/bin/szctl
+    echo "Linked /usr/local/bin/szctl -> $STAGED_CTL"
+elif [[ -d "$HOME/.local/bin" && -w "$HOME/.local/bin" ]]; then
+    ln -sf "$STAGED_CTL" "$HOME/.local/bin/szctl"
+    echo "Linked $HOME/.local/bin/szctl -> $STAGED_CTL"
+fi
+
+if [[ "$RESTART_APP" == "1" ]]; then
+    "$STAGED_CTL" quit >/dev/null 2>&1 || true
+    if pgrep -x SoundZero >/dev/null 2>&1; then
+        osascript -e 'tell application "Sound Zero" to quit' >/dev/null 2>&1 || true
+        sleep 0.5
+    fi
+fi
 
 if [[ "$INSTALL_APPLICATIONS" == "1" ]]; then
     DEST_APP="/Applications/Sound Zero.app"
@@ -97,4 +124,8 @@ if [[ "$INSTALL_APPLICATIONS" == "1" ]]; then
     mv "$DEST_APP.tmp" "$DEST_APP"
     codesign --verify --strict --deep "$DEST_APP"
     echo "Installed Sound Zero.app at: $DEST_APP"
+fi
+
+if [[ "$RESTART_APP" == "1" ]]; then
+    "$STAGED_CTL" restart
 fi

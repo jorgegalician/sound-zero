@@ -3,9 +3,11 @@
 //! Thread: Main thread only.
 
 mod commands;
+pub mod control_server;
 mod schema;
 
 use crate::commands::apply_ui_command;
+use crate::control_server::ControlServer;
 use crate::schema::{UiCommand, load_persisted_state, persist_state};
 use core::ffi::{CStr, c_char};
 use serde::Serialize;
@@ -23,6 +25,8 @@ use sz_model::reducer::{Event, reduce};
 #[derive(Debug)]
 pub struct SzApp {
     controller: LiveController,
+    control_server: Option<ControlServer>,
+    quit_requested: bool,
 }
 
 #[derive(Serialize)]
@@ -55,6 +59,7 @@ struct TelemetryDto {
     late_callbacks: u64,
     driver_holding: bool,
     driver_io_running: bool,
+    is_wireless: bool,
 }
 
 #[derive(Serialize)]
@@ -67,6 +72,7 @@ struct TickPayload<'a> {
     recovery_events: Vec<String>,
     last_error: Option<String>,
     driver_installed: bool,
+    quit_requested: bool,
 }
 
 fn is_driver_installed() -> bool {
@@ -93,7 +99,19 @@ pub extern "C" fn sz_app_new() -> *mut SzApp {
     if claim {
         let _ = controller.tick();
     }
-    Box::into_raw(Box::new(SzApp { controller }))
+    let sock_path = std::env::var("SZ_CONTROL_SOCK")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(
+            || app_support_dir().join("control.sock"),
+            std::path::PathBuf::from,
+        );
+    let control_server = ControlServer::start_at(sock_path).ok();
+    Box::into_raw(Box::new(SzApp {
+        controller,
+        control_server,
+        quit_requested: false,
+    }))
 }
 
 /// # Safety
@@ -108,31 +126,9 @@ pub unsafe extern "C" fn sz_app_free(app: *mut SzApp) {
     }
 }
 
-/// Ticks the live controller and returns a UTF-8 JSON snapshot for `SwiftUI`.
-/// Caller must free the returned string via `sz_string_free`.
-///
-/// # Safety
-/// `app` must be a valid non-null pointer from `sz_app_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sz_app_tick_json(app: *mut SzApp) -> *mut c_char {
-    let Some(a) = (unsafe { app.as_mut() }) else {
-        return core::ptr::null_mut();
-    };
+fn build_tick_json(a: &mut SzApp) -> Option<String> {
     let snap = a.controller.tick();
-    let devices = list_devices()
-        .into_iter()
-        .map(|d| DeviceDto {
-            uid: d.uid,
-            name: d.name,
-            output_channels: d.output_channels,
-            input_channels: d.input_channels,
-            output_pair_names: d.output_pair_names,
-            input_pair_names: d.input_pair_names,
-            nominal_sample_rate: d.nominal_sample_rate,
-            is_default_output: d.is_default_output,
-            is_built_in: d.is_built_in,
-        })
-        .collect();
+    let devices = collect_device_dtos();
     let meters = snap
         .meters
         .into_iter()
@@ -155,13 +151,125 @@ pub unsafe extern "C" fn sz_app_tick_json(app: *mut SzApp) -> *mut c_char {
             late_callbacks: snap.telemetry.late_callbacks,
             driver_holding: snap.telemetry.driver_holding != 0,
             driver_io_running: snap.telemetry.driver_io_running != 0,
+            is_wireless: snap.telemetry.is_wireless != 0,
         },
         meters,
         recovery_events: snap.recovery_events,
         last_error: snap.last_error,
         driver_installed: is_driver_installed(),
+        quit_requested: a.quit_requested,
     };
-    let Ok(json) = serde_json::to_string(&payload) else {
+    serde_json::to_string(&payload).ok()
+}
+
+fn collect_device_dtos() -> Vec<DeviceDto> {
+    list_devices()
+        .into_iter()
+        .map(|d| DeviceDto {
+            uid: d.uid,
+            name: d.name,
+            output_channels: d.output_channels,
+            input_channels: d.input_channels,
+            output_pair_names: d.output_pair_names,
+            input_pair_names: d.input_pair_names,
+            nominal_sample_rate: d.nominal_sample_rate,
+            is_default_output: d.is_default_output,
+            is_built_in: d.is_built_in,
+        })
+        .collect()
+}
+
+fn build_diagnostics_value(a: &mut SzApp) -> serde_json::Value {
+    let snap = a.controller.tick();
+    let live_state = a.controller.snapshot_state_with_live_plugins();
+    serde_json::json!({
+        "product": "Sound Zero",
+        "version": env!("CARGO_PKG_VERSION"),
+        "driver_installed": is_driver_installed(),
+        "driver_path": "/Library/Audio/Plug-Ins/HAL/SoundZero.driver",
+        "active_device_uid": snap.active_device_uid,
+        "last_error": snap.last_error,
+        "telemetry": {
+            "sample_rate": snap.telemetry.sample_rate,
+            "buffer_frames": snap.telemetry.buffer_frames,
+            "applied_safety_frames": snap.telemetry.applied_safety_frames,
+            "callbacks": snap.telemetry.callbacks,
+            "late_callbacks": snap.telemetry.late_callbacks,
+            "driver_holding": snap.telemetry.driver_holding != 0,
+            "driver_io_running": snap.telemetry.driver_io_running != 0,
+            "is_wireless": snap.telemetry.is_wireless != 0,
+        },
+        "devices": collect_device_dtos(),
+        "state": live_state,
+    })
+}
+
+fn drain_control_requests(a: &mut SzApp) {
+    while let Some(req) = a.control_server.as_ref().and_then(ControlServer::try_recv) {
+        let reply = handle_control_json(a, &req.raw_json);
+        let _ = req.reply.send(reply);
+    }
+}
+
+fn handle_control_json(a: &mut SzApp, raw: &str) -> String {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return r#"{"ok":false,"error":"invalid JSON request"}"#.to_owned();
+    };
+    let op = val
+        .get("op")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    match op {
+        "status" => match build_tick_json(a)
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        {
+            Some(data) => serde_json::json!({"ok": true, "data": data}).to_string(),
+            None => r#"{"ok":false,"error":"failed to serialize status"}"#.to_owned(),
+        },
+        "diagnostics" => {
+            let data = build_diagnostics_value(a);
+            serde_json::json!({"ok": true, "data": data}).to_string()
+        }
+        "quit" => {
+            let live = a.controller.snapshot_state_with_live_plugins();
+            persist_state(&live);
+            a.quit_requested = true;
+            r#"{"ok":true,"data":{"quitting":true}}"#.to_owned()
+        }
+        "command" => {
+            let Some(payload) = val.get("payload") else {
+                return r#"{"ok":false,"error":"missing payload"}"#.to_owned();
+            };
+            match serde_json::from_value::<UiCommand>(payload.clone()) {
+                Ok(cmd) => match apply_ui_command(&mut a.controller, cmd) {
+                    Ok(()) => match build_tick_json(a)
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    {
+                        Some(data) => serde_json::json!({"ok": true, "data": data}).to_string(),
+                        None => r#"{"ok":true}"#.to_owned(),
+                    },
+                    Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+                },
+                Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
+            }
+        }
+        _ => r#"{"ok":false,"error":"unknown op (expected status|diagnostics|command|quit)"}"#
+            .to_owned(),
+    }
+}
+
+/// Ticks the live controller, drains local `control.sock` requests on the Main thread (I6),
+/// and returns a UTF-8 JSON snapshot for `SwiftUI`. Caller frees via `sz_string_free`.
+///
+/// # Safety
+/// `app` must be a valid non-null pointer from `sz_app_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sz_app_tick_json(app: *mut SzApp) -> *mut c_char {
+    let Some(a) = (unsafe { app.as_mut() }) else {
+        return core::ptr::null_mut();
+    };
+    drain_control_requests(a);
+    let Some(json) = build_tick_json(a) else {
         return core::ptr::null_mut();
     };
     CString::new(json).map_or(core::ptr::null_mut(), CString::into_raw)
@@ -235,41 +343,7 @@ pub unsafe extern "C" fn sz_app_diagnostics_json(app: *mut SzApp) -> *mut c_char
     let Some(a) = (unsafe { app.as_mut() }) else {
         return core::ptr::null_mut();
     };
-    let snap = a.controller.tick();
-    let live_state = a.controller.snapshot_state_with_live_plugins();
-    let devices: Vec<DeviceDto> = list_devices()
-        .into_iter()
-        .map(|d| DeviceDto {
-            uid: d.uid,
-            name: d.name,
-            output_channels: d.output_channels,
-            input_channels: d.input_channels,
-            output_pair_names: d.output_pair_names,
-            input_pair_names: d.input_pair_names,
-            nominal_sample_rate: d.nominal_sample_rate,
-            is_default_output: d.is_default_output,
-            is_built_in: d.is_built_in,
-        })
-        .collect();
-    let report = serde_json::json!({
-        "product": "Sound Zero",
-        "version": env!("CARGO_PKG_VERSION"),
-        "driver_installed": is_driver_installed(),
-        "driver_path": "/Library/Audio/Plug-Ins/HAL/SoundZero.driver",
-        "active_device_uid": snap.active_device_uid,
-        "last_error": snap.last_error,
-        "telemetry": {
-            "sample_rate": snap.telemetry.sample_rate,
-            "buffer_frames": snap.telemetry.buffer_frames,
-            "applied_safety_frames": snap.telemetry.applied_safety_frames,
-            "callbacks": snap.telemetry.callbacks,
-            "late_callbacks": snap.telemetry.late_callbacks,
-            "driver_holding": snap.telemetry.driver_holding != 0,
-            "driver_io_running": snap.telemetry.driver_io_running != 0,
-        },
-        "devices": devices,
-        "state": live_state,
-    });
+    let report = build_diagnostics_value(a);
     let Ok(json) = serde_json::to_string_pretty(&report) else {
         return core::ptr::null_mut();
     };

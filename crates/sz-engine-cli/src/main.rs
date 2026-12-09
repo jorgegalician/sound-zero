@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use sz_coreaudio::{list_devices, probe_driver_attach};
 
 fn print_usage() {
-    println!("sound-zero-cli — Stage 3 CoreAudio & AU/VST3 runner");
+    println!("sz-engine-cli — Headless CoreAudio & AU/VST3 engine/probe harness");
     println!();
     println!("Commands:");
     println!("  devices                                         List real macOS audio devices");
@@ -78,7 +78,7 @@ pub(crate) fn print_attach_error(err: &sz_coreaudio::CoreAudioError) {
             "Hint: coreaudiod runs as `_coreaudiod` and cannot read binaries inside a 0750 $HOME."
         );
         eprintln!(
-            "Run the staged copy instead: /Users/Shared/SoundZero/sound-zero-cli (built by ./tools/sign-dev.sh)."
+            "Run the staged copy instead: /Users/Shared/SoundZero/sz-engine-cli (built by ./tools/sign-dev.sh)."
         );
     }
 }
