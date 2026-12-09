@@ -15,8 +15,9 @@ Low-latency macOS system & hardware audio routing through AU and VST3 plug-in ch
 Every change must pass the single deterministic gate:
 
 ```sh
-./tools/gate.sh          # Fast loop: fmt, clippy, boundaries, C ABI, unit/proptest/snapshot/diff/sim, Z3, TLA+, Swift build
-./tools/gate.sh --full   # Adds mutation testing (cargo-mutants) and extended simulation seeds
+./tools/gate.sh          # Fast loop: fmt, clippy, boundaries, C ABI, unit/proptest/snapshot/diff/E2E/sim, Z3, TLA+, Swift build
+./tools/gate.sh --full   # Adds mutation testing (cargo-mutants)
+./tools/build-app.sh --install   # Builds, signs, generates AppIcon, and installs /Applications/Sound Zero.app
 ```
 
 ## Layout

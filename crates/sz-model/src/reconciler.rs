@@ -139,6 +139,23 @@ mod tests {
                 connected_devices: vec![uid],
             };
             assert_eq!(reconcile(&desired, &observed), Vec::new());
+
+            // Changing ONLY sample rate or ONLY buffer size must trigger OpenHardwareDevice.
+            let mut rate_mismatch = observed.clone();
+            rate_mismatch.active_sample_rate = Some(SampleRate::HZ_96000);
+            assert!(
+                reconcile(&desired, &rate_mismatch)
+                    .iter()
+                    .any(|a| matches!(a, ReconcileAction::OpenHardwareDevice { .. }))
+            );
+
+            let mut buf_mismatch = observed;
+            buf_mismatch.active_buffer_frames = Some(BufferFrames::F128);
+            assert!(
+                reconcile(&desired, &buf_mismatch)
+                    .iter()
+                    .any(|a| matches!(a, ReconcileAction::OpenHardwareDevice { .. }))
+            );
         }
     }
 }

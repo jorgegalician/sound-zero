@@ -1,113 +1,43 @@
 //! Typed UI command dispatch for `sz-ffi` bridging `SwiftUI` actions to `sz-model` + `LiveController`.
 //! Thread: Main thread only.
 
-use serde::Deserialize;
-use std::fs;
-use std::path::PathBuf;
+use crate::schema::{UiCommand, persist_state};
 use sz_coreaudio::controller::LiveController;
-use sz_coreaudio::plugin_pool::app_support_dir;
 use sz_model::reducer::{Event, reduce};
-use sz_model::storage::{deserialize_and_migrate, serialize_state};
-use sz_model::{
-    AppState, ChainPreset, DeviceUid, InputId, OutputId, PluginFormat, PluginSlot, PluginSlotStatus,
-};
+use sz_model::{ChainPreset, DeviceUid, InputId, OutputId, PluginSlot, PluginSlotStatus};
 use sz_protocol::{BufferFrames, ChannelPair};
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "cmd")]
-pub(crate) enum UiCommand {
-    GrantConsentAndStart {
-        device_uid: String,
-        claim_system_output: bool,
-    },
-    SelectDevice {
-        device_uid: String,
-    },
-    SetBufferFrames {
-        frames: u32,
-    },
-    SetGlobalBypass {
-        bypassed: bool,
-    },
-    SetOutputBypass {
-        output_id: String,
-        bypassed: bool,
-    },
-    SetSecondaryOutput {
-        enabled: bool,
-        left_channel: u16,
-        name: String,
-    },
-    SetHardwareInput {
-        enabled: bool,
-        left_channel: u16,
-        name: String,
-    },
-    AddPluginSlot {
-        output_id: String,
-        plugin_id: String,
-        display_name: String,
-        format: PluginFormat,
-        bundle_path: Option<String>,
-    },
-    RemovePluginSlot {
-        output_id: String,
-        slot_index: usize,
-    },
-    TogglePluginSlotBypass {
-        output_id: String,
-        slot_index: usize,
-    },
-    MovePluginSlot {
-        output_id: String,
-        from_index: usize,
-        to_index: usize,
-    },
-    OpenPluginEditor {
-        output_id: String,
-        slot_index: usize,
-    },
-    SaveChainPreset {
-        name: String,
-        output_id: String,
-    },
-    ApplyChainPreset {
-        name: String,
-        output_id: String,
-    },
-    DeleteChainPreset {
-        name: String,
-    },
-}
-
-pub(crate) fn state_file_path() -> PathBuf {
-    app_support_dir().join("state.json")
-}
-
-pub(crate) fn load_persisted_state() -> AppState {
-    let path = state_file_path();
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return AppState::initial();
-    };
-    deserialize_and_migrate(&raw).unwrap_or_else(|_| AppState::initial())
-}
-
-pub(crate) fn persist_state(state: &AppState) {
-    let dir = app_support_dir();
-    let _ = fs::create_dir_all(&dir);
-    let Ok(json) = serialize_state(state) else {
-        return;
-    };
-    let tmp = dir.join("state.json.tmp");
-    let dst = state_file_path();
-    if fs::write(&tmp, json).is_ok() {
-        let _ = fs::rename(&tmp, &dst);
-    }
-}
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Result<(), String> {
-    let mut state = ctrl.state().clone();
+    match cmd {
+        UiCommand::HandleSleep => {
+            persist_state(&ctrl.snapshot_state_with_live_plugins());
+            ctrl.handle_sleep();
+            return Ok(());
+        }
+        UiCommand::HandleWake => {
+            ctrl.handle_wake();
+            return Ok(());
+        }
+        UiCommand::PersistLiveState => {
+            persist_state(&ctrl.snapshot_state_with_live_plugins());
+            return Ok(());
+        }
+        UiCommand::OpenPluginEditor {
+            output_id,
+            slot_index,
+        } => {
+            let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
+            return if ctrl.open_plugin_editor(&oid, slot_index) {
+                Ok(())
+            } else {
+                Err("could not open plug-in editor".to_owned())
+            };
+        }
+        _ => {}
+    }
+
+    let mut state = ctrl.snapshot_state_with_live_plugins();
     let mut claim_override: Option<bool> = None;
 
     match cmd {
@@ -171,6 +101,61 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
                 )
                 .map_err(|e| format!("{e:?}"))?;
             }
+        }
+        UiCommand::AddSecondaryOutput {
+            id,
+            left_channel,
+            name,
+        } => {
+            let oid = OutputId::new(id).map_err(|e| format!("{e:?}"))?;
+            let channels = ChannelPair::new(left_channel).map_err(|e| format!("{e:?}"))?;
+            (state, _) = reduce(
+                &state,
+                Event::AddSecondaryOutput {
+                    id: oid,
+                    name,
+                    channels,
+                    sources: vec![InputId::system()],
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        }
+        UiCommand::RemoveSecondaryOutput { id } => {
+            let oid = OutputId::new(id).map_err(|e| format!("{e:?}"))?;
+            (state, _) = reduce(&state, Event::RemoveSecondaryOutput { id: oid })
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        UiCommand::SetOutputChannels {
+            output_id,
+            left_channel,
+        } => {
+            let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
+            let channels = ChannelPair::new(left_channel).map_err(|e| format!("{e:?}"))?;
+            (state, _) = reduce(
+                &state,
+                Event::SetOutputChannels {
+                    output_id: oid,
+                    channels,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        }
+        UiCommand::SetOutputSource {
+            output_id,
+            input_id,
+            enabled,
+        } => {
+            let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
+            let iid = InputId::new(input_id).map_err(|e| format!("{e:?}"))?;
+            (state, _) = reduce(
+                &state,
+                Event::SetOutputSource {
+                    output_id: oid,
+                    input_id: iid,
+                    enabled,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::SetHardwareInput {
             enabled,
@@ -270,16 +255,6 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
                 out.chain.insert(to_index, item);
             }
         }
-        UiCommand::OpenPluginEditor {
-            output_id,
-            slot_index,
-        } => {
-            let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
-            if ctrl.open_plugin_editor(&oid, slot_index) {
-                return Ok(());
-            }
-            return Err("could not open plug-in editor".to_owned());
-        }
         UiCommand::SaveChainPreset { name, output_id } => {
             let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
             let slots = ctrl
@@ -287,6 +262,19 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
                 .ok_or_else(|| "unknown output".to_owned())?;
             (state, _) = reduce(&state, Event::SavePreset(ChainPreset { name, slots }))
                 .map_err(|e| format!("{e:?}"))?;
+        }
+        UiCommand::DuplicateChainPreset {
+            source_name,
+            new_name,
+        } => {
+            (state, _) = reduce(
+                &state,
+                Event::DuplicatePreset {
+                    source_name,
+                    new_name,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::ApplyChainPreset { name, output_id } => {
             let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
@@ -302,6 +290,14 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         UiCommand::DeleteChainPreset { name } => {
             state.presets.retain(|p| p.name != name);
         }
+        UiCommand::UnblockPlugin { plugin_id } => {
+            (state, _) =
+                reduce(&state, Event::UnblockPlugin { plugin_id }).map_err(|e| format!("{e:?}"))?;
+        }
+        UiCommand::OpenPluginEditor { .. }
+        | UiCommand::HandleSleep
+        | UiCommand::HandleWake
+        | UiCommand::PersistLiveState => return Ok(()),
     }
 
     state.validate().map_err(|e| format!("{e:?}"))?;

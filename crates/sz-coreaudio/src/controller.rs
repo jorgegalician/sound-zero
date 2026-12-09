@@ -3,6 +3,7 @@
 //! `PluginPool` (live AU/VST3 instances & editor windows), and `AudioSession`.
 //! Thread: Main thread only (single writer of state, Invariant I6).
 
+use crate::graph_compiler::{format_controller_error, hardware_input_pairs};
 use crate::plugin_pool::PluginPool;
 use crate::{
     AudioSession, CoreAudioError, SessionTelemetry, WORLD_EVT_DEVICE_DIED,
@@ -10,12 +11,12 @@ use crate::{
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sz_dsp::{SafetyOffsetTuner, StereoMeterState};
+use sz_dsp::SafetyOffsetTuner;
+use sz_engine::CompiledGraph;
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
-use sz_engine::{CompiledGraph, CompiledOutput};
 use sz_model::reconciler::{ObservedWorld, ReconcileAction, reconcile};
 use sz_model::reducer::{Event, reduce};
-use sz_model::{AppState, DeviceUid, InputId, InputKind, OutputId};
+use sz_model::{AppState, DeviceUid, OutputId};
 use sz_protocol::{ChannelPair, SafetyOffsetFrames, SampleRate};
 
 #[derive(Debug, Clone)]
@@ -41,6 +42,7 @@ pub struct LiveController {
     last_late: u64,
     last_error: Option<String>,
     last_reconcile_attempt: Option<Instant>,
+    sleeping: bool,
 }
 
 impl LiveController {
@@ -59,11 +61,40 @@ impl LiveController {
             last_late: 0,
             last_error: None,
             last_reconcile_attempt: None,
+            sleeping: false,
         }
     }
 
     pub fn state(&self) -> &AppState {
         &self.state
+    }
+
+    /// Captures live AU/VST3 hex state blobs across all outputs so restarts restore exact settings.
+    pub fn snapshot_state_with_live_plugins(&self) -> AppState {
+        let mut cloned = self.state.clone();
+        for out in &mut cloned.outputs {
+            for (idx, slot) in out.chain.iter_mut().enumerate() {
+                if let Some(hex) = self.plugins.capture_state_hex(&out.id, idx) {
+                    slot.state_b64 = Some(hex);
+                }
+            }
+        }
+        cloned
+    }
+
+    /// Pauses hardware I/O and restores system output cleanly before macOS enters sleep.
+    pub fn handle_sleep(&mut self) {
+        self.sleeping = true;
+        self.session = None;
+        self.active_uid = None;
+        self.last_error = None;
+    }
+
+    /// Resumes hardware reconciliation immediately when macOS wakes from sleep.
+    pub fn handle_wake(&mut self) {
+        self.sleeping = false;
+        self.last_reconcile_attempt = None;
+        let _ = self.reconcile_now();
     }
 
     /// Replaces desired `AppState` and either hot-swaps the RT `CompiledGraph` wait-free
@@ -138,43 +169,7 @@ impl LiveController {
         pool: &mut PluginPool,
         rate: SampleRate,
     ) -> (CompiledGraph, Vec<ChannelPair>, Vec<Arc<AtomicOutputMeter>>) {
-        let mut hw_pairs = Vec::new();
-        let mut hw_id_to_idx: Vec<(InputId, usize)> = Vec::new();
-        for inp in &state.inputs {
-            if let InputKind::Hardware { channels } = inp.kind {
-                let idx = hw_pairs.len();
-                hw_pairs.push(channels);
-                hw_id_to_idx.push((inp.id.clone(), idx));
-            }
-        }
-
-        let mut outputs = Vec::with_capacity(state.outputs.len());
-        let mut meters = Vec::with_capacity(state.outputs.len());
-
-        for out in &state.outputs {
-            let reads_system = out.sources.iter().any(|s| *s == InputId::system());
-            let mut hw_indices = Vec::new();
-            for src in &out.sources {
-                if let Some((_, idx)) = hw_id_to_idx.iter().find(|(id, _)| id == src) {
-                    hw_indices.push(*idx);
-                }
-            }
-            let chain = pool.build_chain(&out.id, &out.chain, &state.blocked_plugin_ids, rate);
-            let atomic_meter = Arc::new(AtomicOutputMeter::new(out.channels));
-            meters.push(Arc::clone(&atomic_meter));
-            outputs.push(CompiledOutput {
-                channels: out.channels,
-                bypassed: out.bypassed,
-                reads_system,
-                hardware_input_indices: hw_indices,
-                chain,
-                meter: StereoMeterState::new(rate),
-                atomic_meter: Some(atomic_meter),
-            });
-        }
-
-        let graph = CompiledGraph::new(rate, 4096, state.global_bypass, outputs);
-        (graph, hw_pairs, meters)
+        crate::graph_compiler::compile_graph(state, pool, rate)
     }
 
     /// Starts or reconciles the live session once against current hardware.
@@ -219,6 +214,17 @@ impl LiveController {
                         let _ = reduce(&self.state, Event::SetSampleRate(actual_sr))
                             .map(|(next, _)| self.state = next);
                     }
+                    let min_safety = buffer_frames.frames().saturating_add(16);
+                    let seeded = self
+                        .state
+                        .learned_safety_offsets
+                        .get(device_uid.as_str())
+                        .copied()
+                        .unwrap_or_else(|| buffer_frames.frames().saturating_add(32))
+                        .max(min_safety);
+                    let initial_safety = SafetyOffsetFrames::clamp(seeded);
+                    self.tuner = SafetyOffsetTuner::new(initial_safety, min_safety);
+                    sess.set_requested_safety(initial_safety.frames());
                     self.active_uid = Some(device_uid.clone());
                     self.last_callbacks = 0;
                     self.last_late = 0;
@@ -257,7 +263,8 @@ impl LiveController {
         let retry_due = self
             .last_reconcile_attempt
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
-        let mut needs_reconcile = self.session.is_none()
+        let mut needs_reconcile = !self.sleeping
+            && self.session.is_none()
             && self.state.consent == sz_model::ConsentState::Granted
             && retry_due;
 
@@ -297,25 +304,30 @@ impl LiveController {
                 self.last_callbacks = t.callbacks;
 
                 let prev_safety = self.tuner.current();
-                if delta_late > 0 {
-                    let next = self.tuner.on_underrun();
-                    if next != prev_safety {
-                        sess.set_requested_safety(next.frames());
-                        events_log
-                            .push(format!("safety offset raised to {} frames", next.frames()));
-                    }
+                let next_safety = if delta_late > 0 {
+                    self.tuner.on_underrun()
                 } else {
                     for _ in 0..delta_cb.min(256) {
                         let _ = self.tuner.on_clean_callback();
                     }
-                    let next = self.tuner.current();
-                    if next != prev_safety {
-                        sess.set_requested_safety(next.frames());
-                        events_log.push(format!(
-                            "safety offset tightened to {} frames",
-                            next.frames()
-                        ));
+                    self.tuner.current()
+                };
+                if next_safety != prev_safety {
+                    sess.set_requested_safety(next_safety.frames());
+                    if let Some(ref uid) = self.active_uid {
+                        let _ = reduce(
+                            &self.state,
+                            Event::RecordLearnedSafetyOffset {
+                                device_uid: uid.clone(),
+                                safety_frames: next_safety.frames(),
+                            },
+                        )
+                        .map(|(n, _)| self.state = n);
                     }
+                    events_log.push(format!(
+                        "safety offset adjusted to {} frames",
+                        next_safety.frames()
+                    ));
                 }
             }
         }
@@ -367,34 +379,5 @@ impl LiveController {
             active_buffer_frames: t.map(|x| sz_protocol::BufferFrames::clamp_pow2(x.buffer_frames)),
             connected_devices,
         }
-    }
-}
-
-fn hardware_input_pairs(state: &AppState) -> Vec<ChannelPair> {
-    state
-        .inputs
-        .iter()
-        .filter_map(|i| match i.kind {
-            InputKind::Hardware { channels } => Some(channels),
-            InputKind::System => None,
-        })
-        .collect()
-}
-
-fn format_controller_error(err: &CoreAudioError) -> String {
-    match err {
-        CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Busy, _) => {
-            "Driver busy: another Sound Zero process (such as sound-zero-cli) is currently attached."
-                .to_owned()
-        }
-        CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Refused, _) => {
-            "Driver refused attach: app signature or path is not readable by _coreaudiod."
-                .to_owned()
-        }
-        CoreAudioError::DriverNotInstalled => {
-            "SoundZero.driver is not installed or loaded in coreaudiod.".to_owned()
-        }
-        CoreAudioError::DeviceNotFound => "Selected audio device is not connected.".to_owned(),
-        other => format!("Audio session error: {other:?}"),
     }
 }

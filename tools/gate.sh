@@ -25,7 +25,11 @@ step "Layer 2: Architecture, DAG, RT-ban & file-size/driver-budget checks"
 python3 tools/verify/check_boundaries.py
 
 step "Layer 2: Dependency, license & ban audit (cargo-deny)"
-cargo deny check
+if [[ "${CI:-}" == "true" || ! -d "$HOME/.cargo/advisory-dbs" ]]; then
+    cargo deny check
+else
+    cargo deny --offline check
+fi
 
 step "Layer 2 & 3: C11 ABI parity, SoundZero.driver build & driver logic C tests"
 clang -std=c11 -Wall -Wextra -Werror \

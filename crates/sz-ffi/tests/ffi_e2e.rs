@@ -69,6 +69,7 @@ fn run_graph_sine(graph: &mut CompiledGraph, freq_hz: f64, blocks: usize) -> (f3
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() -> Result<(), String>
 {
     // 1. Exercise the exact C FFI plugin listing endpoint used by SwiftUI's "Add Plug-in" popover.
@@ -174,6 +175,37 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
     assert!(
         (s_unity - 0.1).abs() < 0.005,
         "Secondary 5/6 must remain 0.10, got {s_unity}"
+    );
+
+    // 6. Restart simulation: re-enable slot, capture live AU state hex, persist/reload JSON,
+    //    drop the old PluginPool completely, and prove the 200 Hz lowpass curve survives restart!
+    if let Some(slot) = state.outputs.first_mut().and_then(|o| o.chain.first_mut()) {
+        slot.status = PluginSlotStatus::Healthy;
+        slot.state_b64 = pool.capture_state_hex(&OutputId::primary(), 0);
+        assert!(
+            slot.state_b64.as_ref().is_some_and(|h| !h.is_empty()),
+            "must capture non-empty hex state from live plug-in"
+        );
+    }
+    let saved_json = sz_model::storage::serialize_state(&state).map_err(|e| format!("{e:?}"))?;
+    drop(pool);
+    drop(graph);
+    drop(graph_bypassed);
+
+    let reloaded =
+        sz_model::storage::deserialize_and_migrate(&saved_json).map_err(|e| format!("{e:?}"))?;
+    let mut fresh_pool = PluginPool::default();
+    let (mut fresh_graph, _, _) =
+        LiveController::compile_graph(&reloaded, &mut fresh_pool, SampleRate::HZ_48000);
+    assert_eq!(fresh_pool.last_load_error(), None);
+    let (p_restored, _, s_restored) = run_graph_sine(&mut fresh_graph, 4_000.0, 64);
+    assert!(
+        p_restored < 0.006,
+        "Restored Primary 1/2 MUST keep 200 Hz lowpass state across restart, got {p_restored}"
+    );
+    assert!(
+        (s_restored - 0.1).abs() < 0.01,
+        "Restored Secondary 5/6 must stay unity 0.10, got {s_restored}"
     );
     Ok(())
 }

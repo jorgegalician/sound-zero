@@ -9,6 +9,7 @@ pub mod reducer;
 pub mod storage;
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use sz_protocol::{BufferFrames, ChannelPair, SampleRate};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -154,6 +155,9 @@ pub struct AppState {
     pub outputs: Vec<OutputNode>,
     pub presets: Vec<ChainPreset>,
     pub blocked_plugin_ids: Vec<String>,
+    /// Learned tightest glitch-free safety offset (frames) keyed by hardware `device_uid`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub learned_safety_offsets: BTreeMap<String, u32>,
 }
 
 impl AppState {
@@ -184,6 +188,7 @@ impl AppState {
             }],
             presets: Vec::new(),
             blocked_plugin_ids: Vec::new(),
+            learned_safety_offsets: BTreeMap::new(),
         }
     }
 

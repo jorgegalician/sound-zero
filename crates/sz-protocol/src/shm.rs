@@ -207,8 +207,76 @@ impl SanitizedAppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChannelPair, MAX_SAFETY_OFFSET_FRAMES};
+    use crate::{
+        BufferFrames, ChannelPair, MAX_SAFETY_OFFSET_FRAMES, RingCapacityFrames,
+        SafetyOffsetFrames, SampleRate,
+    };
     use proptest::prelude::*;
+
+    #[test]
+    fn protocol_types_attach_status_and_visibility_exact_contracts() {
+        assert_eq!(SHARED_MAGIC, u32::from_le_bytes(*b"SZRO"));
+        assert_eq!(RATE_SCALAR_NOMINAL_Q32, 4_294_967_296);
+        assert_eq!(AttachStatus::from_u32(0), AttachStatus::Ok);
+        assert_eq!(AttachStatus::from_u32(1), AttachStatus::Refused);
+        assert_eq!(AttachStatus::from_u32(2), AttachStatus::Busy);
+        assert_eq!(AttachStatus::from_u32(3), AttachStatus::BadVersion);
+        assert_eq!(AttachStatus::from_u32(4), AttachStatus::BadMessage);
+        assert_eq!(AttachStatus::from_u32(99), AttachStatus::BadMessage);
+
+        assert_eq!(SampleRate::clamp(1_000).hz(), 8_000);
+        assert_eq!(SampleRate::clamp(48_000).hz(), 48_000);
+        assert_eq!(SampleRate::clamp(500_000).hz(), 192_000);
+
+        assert_eq!(BufferFrames::clamp_pow2(8).frames(), 16);
+        assert_eq!(BufferFrames::clamp_pow2(64).frames(), 64);
+        assert_eq!(BufferFrames::clamp_pow2(9_000).frames(), 4_096);
+
+        assert_eq!(ChannelPair::PAIR_5_6.left(), 4);
+        assert_eq!(ChannelPair::PAIR_5_6.right(), 5);
+        assert!(!ChannelPair::PAIR_1_2.overlaps(ChannelPair::PAIR_5_6));
+        assert!(ChannelPair::PAIR_1_2.overlaps(ChannelPair::PAIR_1_2));
+
+        assert_eq!(RingCapacityFrames::DEFAULT.frames(), 32_768);
+        assert_eq!(RingCapacityFrames::DEFAULT.mask(), 32_767);
+        assert_eq!(
+            SafetyOffsetFrames::clamp(5_000).frames(),
+            MAX_SAFETY_OFFSET_FRAMES
+        );
+        assert_eq!(SafetyOffsetFrames::clamp(80).frames(), 80);
+
+        let mut raw = RawSharedBlockHeader {
+            header: RawSharedHeader::new_default(),
+            app: RawAppState::zeroed(),
+            driver: RawDriverState::zeroed(),
+        };
+        raw.app.clean_detach = 0;
+        raw.app.anchor_sample_bits = 128.0_f64.to_bits();
+        raw.app.ticks_per_frame_bits = 500.0_f64.to_bits();
+        let san = SanitizedAppState::decode_untrusted(&raw, 500.0);
+        assert!(san.is_ok());
+        if let Ok(s) = san {
+            assert!(!s.clean_detach);
+            assert_eq!(s.ticks_per_frame, Some(500.0));
+            assert!(s.should_device_be_visible(1_000, 500));
+            assert!(s.should_device_be_visible(500 + HEARTBEAT_TIMEOUT_MS, 500));
+            assert!(!s.should_device_be_visible(501 + HEARTBEAT_TIMEOUT_MS, 500));
+            assert!(!s.should_device_be_visible(1_000, 0));
+        }
+
+        raw.app.clean_detach = 1;
+        raw.app.ticks_per_frame_bits = 600.0_f64.to_bits(); // > 500 * 1.1
+        if let Ok(s) = SanitizedAppState::decode_untrusted(&raw, 500.0) {
+            assert!(s.clean_detach);
+            assert_eq!(s.ticks_per_frame, None);
+            assert!(!s.should_device_be_visible(1_000, 500));
+        }
+
+        raw.app.ticks_per_frame_bits = 400.0_f64.to_bits(); // < 500 * 0.9
+        if let Ok(s) = SanitizedAppState::decode_untrusted(&raw, 500.0) {
+            assert_eq!(s.ticks_per_frame, None);
+        }
+    }
 
     proptest! {
         #[test]

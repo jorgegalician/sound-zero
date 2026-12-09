@@ -3,159 +3,6 @@ import CSoundZeroFFI
 import Foundation
 import Observation
 
-struct DeviceModel: Codable, Identifiable, Hashable {
-    let uid: String
-    let name: String
-    let output_channels: UInt32
-    let input_channels: UInt32
-    let output_pair_names: [String]
-    let input_pair_names: [String]
-    let nominal_sample_rate: Double
-    let is_default_output: Bool
-    let is_built_in: Bool
-    var id: String { uid }
-
-    func outputPairLabel(leftChannel: UInt16) -> String {
-        let idx = Int(leftChannel / 2)
-        if idx < output_pair_names.count {
-            return output_pair_names[idx]
-        }
-        return "Outs \(leftChannel + 1)/\(leftChannel + 2)"
-    }
-
-    func inputPairLabel(leftChannel: UInt16) -> String {
-        let idx = Int(leftChannel / 2)
-        if idx < input_pair_names.count {
-            return input_pair_names[idx]
-        }
-        return "In \(leftChannel + 1)/\(leftChannel + 2)"
-    }
-}
-
-struct MeterModel: Codable, Identifiable {
-    let left_channel: UInt16
-    let right_channel: UInt16
-    let peak_dbfs: Float
-    let lufs_short: Float
-    var id: UInt16 { left_channel }
-}
-
-struct TelemetryModel: Codable {
-    let sample_rate: Double
-    let buffer_frames: UInt32
-    let applied_safety_frames: UInt32
-    let callbacks: UInt64
-    let late_callbacks: UInt64
-    let driver_holding: Bool
-    let driver_io_running: Bool
-
-    static let empty = TelemetryModel(
-        sample_rate: 48_000, buffer_frames: 64, applied_safety_frames: 96,
-        callbacks: 0, late_callbacks: 0, driver_holding: false, driver_io_running: false
-    )
-
-    var addedLatencyMs: Double {
-        guard sample_rate > 0 else { return 0 }
-        return Double(buffer_frames + applied_safety_frames) * 1000.0 / sample_rate
-    }
-}
-
-struct PluginSlotModel: Codable, Identifiable {
-    let plugin_id: String
-    let display_name: String
-    let format: String
-    let status: String
-    let bundle_path: String?
-    let state_b64: String?
-    var id: String { "\(plugin_id)-\(display_name)" }
-}
-
-struct InputNodeModel: Codable, Identifiable {
-    let id: String
-    let name: String
-    let kind: InputKindModel
-    let chain: [PluginSlotModel]
-}
-
-enum InputKindModel: Codable {
-    case system
-    case hardware(channels: UInt16)
-
-    enum CodingKeys: String, CodingKey { case Hardware }
-    enum HwKeys: String, CodingKey { case channels }
-
-    init(from decoder: Decoder) throws {
-        if let single = try? decoder.singleValueContainer(),
-           let str = try? single.decode(String.self), str == "System" {
-            self = .system
-            return
-        }
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let hw = try container.nestedContainer(keyedBy: HwKeys.self, forKey: .Hardware)
-        self = .hardware(channels: try hw.decode(UInt16.self, forKey: .channels))
-    }
-
-    func encode(to encoder: Encoder) throws {
-        switch self {
-        case .system:
-            var c = encoder.singleValueContainer()
-            try c.encode("System")
-        case .hardware(let channels):
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            var hw = c.nestedContainer(keyedBy: HwKeys.self, forKey: .Hardware)
-            try hw.encode(channels, forKey: .channels)
-        }
-    }
-}
-
-struct OutputNodeModel: Codable, Identifiable {
-    let id: String
-    let name: String
-    let channels: UInt16
-    let is_primary: Bool
-    let bypassed: Bool
-    let sources: [String]
-    let chain: [PluginSlotModel]
-}
-
-struct ChainPresetModel: Codable, Identifiable {
-    let name: String
-    let slots: [PluginSlotModel]
-    var id: String { name }
-}
-
-struct AppStateModel: Codable {
-    let schema_version: UInt32
-    let consent: String
-    let selected_device_uid: String?
-    let fallback_device_uid: String?
-    let sample_rate: UInt32
-    let buffer_frames: UInt32
-    let global_bypass: Bool
-    let inputs: [InputNodeModel]
-    let outputs: [OutputNodeModel]
-    let presets: [ChainPresetModel]
-    let blocked_plugin_ids: [String]
-}
-
-struct TickPayloadModel: Codable {
-    let state: AppStateModel
-    let active_device_uid: String?
-    let devices: [DeviceModel]
-    let telemetry: TelemetryModel
-    let meters: [MeterModel]
-    let recovery_events: [String]
-    let last_error: String?
-}
-
-struct PluginCatalogItem: Codable, Identifiable {
-    let id: String
-    let name: String
-    let vendor: String
-    let format: String
-    let bundle_path: String
-}
-
 @MainActor
 @Observable
 final class SoundZeroStore {
@@ -169,9 +16,12 @@ final class SoundZeroStore {
     var pluginCatalog: [PluginCatalogItem] = []
     var lastStatusNote: String?
     var lastError: String?
+    var driverInstalled: Bool = true
+    var peakHoldDb: [UInt16: Float] = [:]
 
     private var handle: OpaquePointer?
     private var timer: Timer?
+    private var peakHoldTimestamps: [UInt16: Date] = [:]
 
     private init() {
         handle = sz_app_new()
@@ -205,6 +55,8 @@ final class SoundZeroStore {
             telemetry = payload.telemetry
             meters = payload.meters
             lastError = payload.last_error
+            driverInstalled = payload.driver_installed
+            updatePeakHolds(payload.meters)
             if let ev = payload.recovery_events.last {
                 lastStatusNote = ev
             }
@@ -340,5 +192,84 @@ final class SoundZeroStore {
 
     func deletePreset(name: String) {
         dispatch(["cmd": "DeleteChainPreset", "name": name])
+    }
+
+    func duplicatePreset(sourceName: String, newName: String) {
+        dispatch([
+            "cmd": "DuplicateChainPreset",
+            "source_name": sourceName,
+            "new_name": newName,
+        ])
+    }
+
+    func setOutputChannels(outputId: String, leftChannel: UInt16) {
+        dispatch([
+            "cmd": "SetOutputChannels",
+            "output_id": outputId,
+            "left_channel": leftChannel,
+        ])
+    }
+
+    func addSecondaryOutput(id: String, leftChannel: UInt16, name: String) {
+        dispatch([
+            "cmd": "AddSecondaryOutput",
+            "id": id,
+            "left_channel": leftChannel,
+            "name": name,
+        ])
+    }
+
+    func removeSecondaryOutput(id: String) {
+        dispatch(["cmd": "RemoveSecondaryOutput", "id": id])
+    }
+
+    func setOutputSource(outputId: String, inputId: String, enabled: Bool) {
+        dispatch([
+            "cmd": "SetOutputSource",
+            "output_id": outputId,
+            "input_id": inputId,
+            "enabled": enabled,
+        ])
+    }
+
+    func unblockPlugin(_ pluginId: String) {
+        dispatch(["cmd": "UnblockPlugin", "plugin_id": pluginId])
+    }
+
+    func handleSleep() {
+        dispatch(["cmd": "HandleSleep"])
+    }
+
+    func handleWake() {
+        dispatch(["cmd": "HandleWake"])
+    }
+
+    func persistLiveState() {
+        dispatch(["cmd": "PersistLiveState"])
+    }
+
+    func exportDiagnosticsJson() -> String? {
+        guard let h = handle, let ptr = sz_app_diagnostics_json(h) else { return nil }
+        defer { sz_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    func resetPeakHold(leftChannel: UInt16) {
+        peakHoldDb[leftChannel] = -120
+        peakHoldTimestamps[leftChannel] = Date()
+    }
+
+    private func updatePeakHolds(_ readings: [MeterModel]) {
+        let now = Date()
+        for m in readings {
+            let cur = peakHoldDb[m.left_channel] ?? -120
+            let ts = peakHoldTimestamps[m.left_channel] ?? .distantPast
+            if m.peak_dbfs >= cur {
+                peakHoldDb[m.left_channel] = m.peak_dbfs
+                peakHoldTimestamps[m.left_channel] = now
+            } else if now.timeIntervalSince(ts) > 2.0 {
+                peakHoldDb[m.left_channel] = max(m.peak_dbfs, cur - 0.8)
+            }
+        }
     }
 }

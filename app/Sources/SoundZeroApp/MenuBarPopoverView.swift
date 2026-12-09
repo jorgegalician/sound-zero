@@ -39,7 +39,13 @@ struct MenuBarPopoverView: View {
 
             if let primary = store.state?.outputs.first {
                 let m = store.meter(forLeftChannel: primary.channels)
-                MeterBarView(peakDb: m?.peak_dbfs ?? -120, lufsShort: m?.lufs_short ?? -120)
+                let hold = store.peakHoldDb[primary.channels] ?? -120
+                MeterBarView(
+                    peakDb: m?.peak_dbfs ?? -120,
+                    peakHoldDb: hold,
+                    lufsShort: m?.lufs_short ?? -120,
+                    onResetHold: { store.resetPeakHold(leftChannel: primary.channels) }
+                )
             }
 
             Toggle(

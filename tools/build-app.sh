@@ -6,6 +6,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
+INSTALL_APPLICATIONS="${SZ_INSTALL_APPLICATIONS:-0}"
+SIGN_ARG=""
+for arg in "$@"; do
+    if [[ "$arg" == "--install" ]]; then
+        INSTALL_APPLICATIONS=1
+    elif [[ -z "$SIGN_ARG" ]]; then
+        SIGN_ARG="$arg"
+    fi
+done
+
 "$ROOT/tools/build-driver.sh"
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi
 rm -f "$ROOT/app/.build/release/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/release/SoundZero"
@@ -17,6 +27,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/app/.build/release/SoundZero" "$APP/Contents/MacOS/SoundZero"
 cp -R "$ROOT/driver/build/SoundZero.driver" "$APP/Contents/Resources/SoundZero.driver"
 
+ICONSET="$ROOT/build/AppIcon.iconset"
+rm -rf "$ICONSET"
+swift "$ROOT/tools/gen-icon.swift" "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$ICONSET"
+
 cat > "$APP/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,6 +40,7 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>SoundZero</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>com.soundzero.app</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Sound Zero</string>
@@ -37,7 +54,7 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-ID="${1:-${SZ_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)}}"
+ID="${SIGN_ARG:-${SZ_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)}}"
 DRIVER="$APP/Contents/Resources/SoundZero.driver"
 REQ="$DRIVER/Contents/Resources/AppRequirement.txt"
 
@@ -70,3 +87,14 @@ rm -rf "$STAGED_APP"
 mv "$STAGED_APP.tmp" "$STAGED_APP"
 codesign --verify --strict --deep "$STAGED_APP"
 echo "Staged Sound Zero.app at: $STAGED_APP"
+
+if [[ "$INSTALL_APPLICATIONS" == "1" ]]; then
+    DEST_APP="/Applications/Sound Zero.app"
+    rm -rf "$DEST_APP.tmp"
+    ditto "$APP" "$DEST_APP.tmp"
+    chmod -R a+rX "$DEST_APP.tmp"
+    rm -rf "$DEST_APP"
+    mv "$DEST_APP.tmp" "$DEST_APP"
+    codesign --verify --strict --deep "$DEST_APP"
+    echo "Installed Sound Zero.app at: $DEST_APP"
+fi

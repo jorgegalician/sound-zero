@@ -248,10 +248,74 @@ mod tests {
             SampleRate::HZ_48000,
             BufferFrames::F64,
             SafetyOffsetFrames::clamp(16),
+            4_096,
+        );
+        assert_eq!(lb.total_frames(), 4_176);
+        let expected_ms = 4_176.0 * 1_000.0 / 48_000.0;
+        assert!((lb.total_ms() - expected_ms).abs() < 1e-9);
+
+        let zero_plugin = LatencyBreakdown::new(
+            SampleRate::HZ_48000,
+            BufferFrames::F64,
+            SafetyOffsetFrames::clamp(16),
             0,
         );
         // 80 frames @ 48 kHz = 1.666... ms <= 2.0 ms (Invariant I4)
-        assert!(lb.total_ms() <= 2.0);
+        assert!((zero_plugin.total_ms() - (80_000.0 / 48_000.0)).abs() < 1e-9);
+        assert!(zero_plugin.total_ms() <= 2.0);
+    }
+
+    #[test]
+    fn ring_inspect_safety_tuner_and_meter_exact_boundaries() {
+        let cap = RingCapacityFrames::DEFAULT;
+        // Underrun: consumer ahead of producer (wraparound negative distance)
+        assert_eq!(
+            inspect_ring(100, 120, 64, cap),
+            RingReadStatus::Underrun { missing: 20 }
+        );
+        // Underrun: producer ahead but fewer than needed frames
+        assert_eq!(
+            inspect_ring(130, 100, 64, cap),
+            RingReadStatus::Underrun { missing: 34 }
+        );
+        // Ready: exact needed frames
+        assert_eq!(
+            inspect_ring(164, 100, 64, cap),
+            RingReadStatus::Ready { available: 64 }
+        );
+        // Overrun: producer lapped ring capacity
+        assert_eq!(
+            inspect_ring(40_000, 0, 64, cap),
+            RingReadStatus::Overrun {
+                dropped: 40_000 - u64::from(cap.frames())
+            }
+        );
+
+        // SafetyOffsetTuner: step up on underrun, tighten only after STABLE_CALLBACKS_BEFORE_TIGHTEN
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), 80);
+        assert_eq!(tuner.on_underrun().frames(), 96);
+        for _ in 0..(SafetyOffsetTuner::STABLE_CALLBACKS_BEFORE_TIGHTEN - 1) {
+            assert_eq!(tuner.on_clean_callback().frames(), 96);
+        }
+        assert_eq!(tuner.on_clean_callback().frames(), 92);
+        // Never drops below min_frames
+        let mut at_min = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(82), 80);
+        for _ in 0..SafetyOffsetTuner::STABLE_CALLBACKS_BEFORE_TIGHTEN {
+            let _ = at_min.on_clean_callback();
+        }
+        assert_eq!(at_min.current().frames(), 80);
+
+        // StereoMeterState: reset_peaks clears peaks and silence decays EMA downward
+        let mut meter = StereoMeterState::new(SampleRate::HZ_48000);
+        meter.process_block(&[0.5; 64], &[0.25; 64]);
+        assert!((meter.peak_left() - 0.5).abs() < 1e-6);
+        assert!((meter.peak_right() - 0.25).abs() < 1e-6);
+        let ema_hot = meter.mean_square();
+        meter.reset_peaks();
+        assert_eq!(meter.peak_left(), 0.0);
+        assert_eq!(meter.peak_right(), 0.0);
+        meter.process_block(&[0.0; 256], &[0.0; 256]);
+        assert!(meter.mean_square() < ema_hot);
     }
 
     proptest! {

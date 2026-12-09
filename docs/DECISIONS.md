@@ -26,3 +26,13 @@ Append-only log. To reverse a decision, add a new entry referencing the old ID.
 - **Status:** Accepted (2026-12-08)
 - **Decision:** Push judgment into deterministic tooling (types, `#![no_std]`, lints, boundary checks, property/differential/snapshot/mutation tests, TLA+/Z3 formal proofs, seeded deterministic simulation, single CI gate) before writing driver or UI code. Reserve `AGENTS.md` strictly for non-mechanizable judgment and back it with an eval harness.
 - **Why:** Guarantees architectural discipline and audio safety as the codebase grows, minimizing regressions and wasted agent tokens.
+
+## D6. Zero-`dlopen` VST3 discovery + isolated `--sz-scan-vst3` preflight (Invariant I7)
+- **Status:** Accepted (2026-12-09)
+- **Decision:** Never call `dlopen` on third-party `.vst3` bundles while listing plug-ins in the app (`list_vst3_plugins_safe` reads `moduleinfo.json` or bundle names only). Before loading any VST3 into the live host, run a disposable child process (`SoundZero --sz-scan-vst3 <bundle>`) and enforce the ban in `tools/verify/check_boundaries.py`.
+- **Why:** Real-world third-party VST3 bundles can throw uncaught C++ exceptions (`SIGABRT`) inside Mach-O static initializers during `dlopen`, which would crash the live audio host.
+
+## D7. Spec-compliant VST3 parameter/message plumbing + E2E DSP-action gate tests
+- **Status:** Accepted (2026-12-09)
+- **Decision:** Implement `IComponentHandler`, lock-free SPSC `IParameterChanges`/`IParamValueQueue`, `IConnectionPoint`, and `IMessage`/`IAttributeList` in `crates/sz-host`, and enforce automated E2E DSP-action + state-persistence tests in `tools/gate.sh` (asserting real >24 dB AU filtering, real VST3 `performEdit` attenuation on Pro-Q 4/EQuilibrium, and live state survival across pool restarts).
+- **Why:** Pass-through tone tests alone cannot detect broken UI→DSP parameter delivery or silent plug-in load drops.

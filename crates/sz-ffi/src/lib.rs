@@ -3,8 +3,10 @@
 //! Thread: Main thread only.
 
 mod commands;
+mod schema;
 
-use crate::commands::{UiCommand, apply_ui_command, load_persisted_state, persist_state};
+use crate::commands::apply_ui_command;
+use crate::schema::{UiCommand, load_persisted_state, persist_state};
 use core::ffi::{CStr, c_char};
 use serde::Serialize;
 use std::ffi::CString;
@@ -64,6 +66,11 @@ struct TickPayload<'a> {
     meters: Vec<MeterDto>,
     recovery_events: Vec<String>,
     last_error: Option<String>,
+    driver_installed: bool,
+}
+
+fn is_driver_installed() -> bool {
+    Path::new("/Library/Audio/Plug-Ins/HAL/SoundZero.driver").exists()
 }
 
 #[unsafe(no_mangle)]
@@ -95,7 +102,8 @@ pub extern "C" fn sz_app_new() -> *mut SzApp {
 pub unsafe extern "C" fn sz_app_free(app: *mut SzApp) {
     if !app.is_null() {
         let boxed = unsafe { Box::from_raw(app) };
-        persist_state(boxed.controller.state());
+        let live_snapshot = boxed.controller.snapshot_state_with_live_plugins();
+        persist_state(&live_snapshot);
         drop(boxed);
     }
 }
@@ -151,6 +159,7 @@ pub unsafe extern "C" fn sz_app_tick_json(app: *mut SzApp) -> *mut c_char {
         meters,
         recovery_events: snap.recovery_events,
         last_error: snap.last_error,
+        driver_installed: is_driver_installed(),
     };
     let Ok(json) = serde_json::to_string(&payload) else {
         return core::ptr::null_mut();
@@ -211,6 +220,57 @@ pub unsafe extern "C" fn sz_app_list_plugins_json(filter: *const c_char) -> *mut
     }
     plugins.sort_by_key(|a| a.name.to_lowercase());
     let Ok(json) = serde_json::to_string(&plugins) else {
+        return core::ptr::null_mut();
+    };
+    CString::new(json).map_or(core::ptr::null_mut(), CString::into_raw)
+}
+
+/// Returns a pretty-printed JSON diagnostics report (telemetry, active graph, driver status,
+/// connected devices, safe-mode blocklist) for user export. Caller frees via `sz_string_free`.
+///
+/// # Safety
+/// `app` must be a valid non-null pointer from `sz_app_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sz_app_diagnostics_json(app: *mut SzApp) -> *mut c_char {
+    let Some(a) = (unsafe { app.as_mut() }) else {
+        return core::ptr::null_mut();
+    };
+    let snap = a.controller.tick();
+    let live_state = a.controller.snapshot_state_with_live_plugins();
+    let devices: Vec<DeviceDto> = list_devices()
+        .into_iter()
+        .map(|d| DeviceDto {
+            uid: d.uid,
+            name: d.name,
+            output_channels: d.output_channels,
+            input_channels: d.input_channels,
+            output_pair_names: d.output_pair_names,
+            input_pair_names: d.input_pair_names,
+            nominal_sample_rate: d.nominal_sample_rate,
+            is_default_output: d.is_default_output,
+            is_built_in: d.is_built_in,
+        })
+        .collect();
+    let report = serde_json::json!({
+        "product": "Sound Zero",
+        "version": env!("CARGO_PKG_VERSION"),
+        "driver_installed": is_driver_installed(),
+        "driver_path": "/Library/Audio/Plug-Ins/HAL/SoundZero.driver",
+        "active_device_uid": snap.active_device_uid,
+        "last_error": snap.last_error,
+        "telemetry": {
+            "sample_rate": snap.telemetry.sample_rate,
+            "buffer_frames": snap.telemetry.buffer_frames,
+            "applied_safety_frames": snap.telemetry.applied_safety_frames,
+            "callbacks": snap.telemetry.callbacks,
+            "late_callbacks": snap.telemetry.late_callbacks,
+            "driver_holding": snap.telemetry.driver_holding != 0,
+            "driver_io_running": snap.telemetry.driver_io_running != 0,
+        },
+        "devices": devices,
+        "state": live_state,
+    });
+    let Ok(json) = serde_json::to_string_pretty(&report) else {
         return core::ptr::null_mut();
     };
     CString::new(json).map_or(core::ptr::null_mut(), CString::into_raw)

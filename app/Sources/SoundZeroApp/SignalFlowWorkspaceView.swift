@@ -7,14 +7,16 @@ struct SignalFlowWorkspaceView: View {
     @State private var pluginPickerOutputId: String?
     @State private var pluginSearchQuery = ""
     @State private var showingSavePreset = false
-    @State private var secondaryLeftCh: UInt16 = 4
     @State private var hwInputLeftCh: UInt16 = 0
 
     var body: some View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if !store.isConsentGranted {
+            if !store.driverInstalled {
+                driverMissingBanner
+                Divider()
+            } else if !store.isConsentGranted {
                 firstRunConsentBanner
                 Divider()
             } else if let err = store.lastError {
@@ -37,8 +39,8 @@ struct SignalFlowWorkspaceView: View {
                     Image(systemName: "chevron.right")
                         .foregroundStyle(.tertiary)
                         .padding(.top, 44)
-                    outputsColumn
-                        .frame(width: 230)
+                    OutputsColumnView(store: store)
+                        .frame(width: 250)
                 }
                 .padding(20)
             }
@@ -84,6 +86,24 @@ struct SignalFlowWorkspaceView: View {
                     ForEach(presets) { preset in
                         Button(preset.name) {
                             store.applyPreset(name: preset.name, outputId: "primary")
+                        }
+                    }
+                    Divider()
+                    Menu("Duplicate Preset") {
+                        ForEach(presets) { preset in
+                            Button(preset.name) {
+                                store.duplicatePreset(
+                                    sourceName: preset.name,
+                                    newName: "\(preset.name) Copy"
+                                )
+                            }
+                        }
+                    }
+                    Menu("Delete Preset") {
+                        ForEach(presets) { preset in
+                            Button(preset.name, role: .destructive) {
+                                store.deletePreset(name: preset.name)
+                            }
                         }
                     }
                     Divider()
@@ -133,15 +153,23 @@ struct SignalFlowWorkspaceView: View {
 
             Spacer()
 
-            Text(
-                String(
-                    format: "%.0f kHz · %.1f ms",
-                    store.telemetry.sample_rate / 1000.0,
-                    store.telemetry.addedLatencyMs
+            HStack(spacing: 8) {
+                Text(
+                    String(
+                        format: "%.0f kHz · %.1f ms",
+                        store.telemetry.sample_rate / 1000.0,
+                        store.telemetry.addedLatencyMs
+                    )
                 )
-            )
-            .font(.system(.callout, design: .monospaced))
-            .foregroundStyle(.secondary)
+                .font(.system(.callout, design: .monospaced))
+                .foregroundStyle(.secondary)
+
+                if store.telemetry.late_callbacks > 0 {
+                    Label("\(store.telemetry.late_callbacks) drops", systemImage: "exclamationmark.circle")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.orange)
+                }
+            }
 
             Toggle(
                 isOn: Binding(
@@ -156,6 +184,13 @@ struct SignalFlowWorkspaceView: View {
             }
             .toggleStyle(.button)
             .tint(store.globalBypass ? .orange : .accentColor)
+
+            SettingsLink {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(.borderless)
+            .help("Settings (⌘,)")
+            .accessibilityLabel("Open Sound Zero Settings")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -182,6 +217,24 @@ struct SignalFlowWorkspaceView: View {
         return Label(label, systemImage: icon)
             .font(.callout.weight(.medium))
             .foregroundStyle(color)
+    }
+
+    private var driverMissingBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wrench.and.screwdriver.fill")
+                .foregroundStyle(.orange)
+            Text("SoundZero.driver is not installed in /Library/Audio/Plug-Ins/HAL.")
+                .font(.callout)
+            Spacer()
+            SettingsLink {
+                Text("Open Driver Installer…")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(.orange.opacity(0.12))
     }
 
     private func driverErrorBanner(_ message: String) -> some View {
@@ -285,95 +338,6 @@ struct SignalFlowWorkspaceView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(4)
-            }
-        }
-    }
-
-    private var outputsColumn: some View {
-        let secondary = store.state?.outputs.first(where: { !$0.is_primary })
-        let maxOutPairs = max(1, Int((store.activeDevice?.output_channels ?? 2) / 2))
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("OUTPUTS")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            ForEach(store.state?.outputs ?? []) { output in
-                let m = store.meter(forLeftChannel: output.channels)
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Label(
-                                output.name,
-                                systemImage: output.is_primary ? "hifispeaker.2" : "waveform.path.ecg"
-                            )
-                            .font(.callout.weight(.medium))
-                            Spacer()
-                            Toggle(
-                                "Bypass",
-                                isOn: Binding(
-                                    get: { output.bypassed },
-                                    set: { store.setOutputBypass(outputId: output.id, bypassed: $0) }
-                                )
-                            )
-                            .toggleStyle(.button)
-                            .controlSize(.mini)
-                            .tint(output.bypassed ? .orange : .secondary)
-                        }
-                        Text(
-                            store.activeDevice?.outputPairLabel(leftChannel: output.channels)
-                                ?? "Outs \(output.channels + 1)/\(output.channels + 2)"
-                        )
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        MeterBarView(
-                            peakDb: m?.peak_dbfs ?? -120,
-                            lufsShort: m?.lufs_short ?? -120
-                        )
-                    }
-                    .padding(4)
-                }
-            }
-
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle(
-                        isOn: Binding(
-                            get: { secondary != nil },
-                            set: { enabled in
-                                store.setSecondaryOutput(
-                                    enabled: enabled,
-                                    leftChannel: secondaryLeftCh,
-                                    name: "Secondary \(secondaryLeftCh + 1)/\(secondaryLeftCh + 2)"
-                                )
-                            }
-                        )
-                    ) {
-                        Text("Secondary Output")
-                            .font(.callout.weight(.medium))
-                    }
-                    if maxOutPairs > 1 {
-                        Picker("Pair", selection: $secondaryLeftCh) {
-                            ForEach(1..<min(maxOutPairs, 8), id: \.self) { pairIdx in
-                                let left = UInt16(pairIdx * 2)
-                                let label =
-                                    store.activeDevice?.outputPairLabel(leftChannel: left)
-                                    ?? "Outs \(left + 1)/\(left + 2)"
-                                Text(label).tag(left)
-                            }
-                        }
-                        .labelsHidden()
-                        .onChange(of: secondaryLeftCh) { _, newVal in
-                            if secondary != nil {
-                                store.setSecondaryOutput(
-                                    enabled: true,
-                                    leftChannel: newVal,
-                                    name: "Secondary \(newVal + 1)/\(newVal + 2)"
-                                )
-                            }
-                        }
-                    }
-                }
                 .padding(4)
             }
         }

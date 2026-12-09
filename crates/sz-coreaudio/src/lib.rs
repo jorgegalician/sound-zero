@@ -4,6 +4,7 @@
 //! Thread: Control/Main thread for API calls; `rt_process_trampoline` runs on Audio thread.
 
 pub mod controller;
+pub mod graph_compiler;
 pub mod handoff;
 pub mod plugin_pool;
 
