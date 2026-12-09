@@ -66,6 +66,7 @@ typedef struct sz_ca_telemetry {
     uint32_t driver_io_running;
     uint32_t input_channel_count;
     uint32_t output_channel_count;
+    uint32_t is_wireless;
 } sz_ca_telemetry_t;
 
 typedef struct sz_chan_map {
@@ -88,6 +89,8 @@ typedef struct sz_ca_session {
     AudioObjectID previous_default_output;
     bool claimed_default_output;
     bool listeners_installed;
+    bool is_wireless;
+    void *audio_workgroup;
     double sample_rate;
     uint32_t buffer_frames;
     double ticks_per_sec;
@@ -157,6 +160,7 @@ void sz_ca_session_restore_system_output(sz_ca_session_t *session);
 void sz_ca_session_set_requested_safety(sz_ca_session_t *session, uint32_t safety_frames);
 uint32_t sz_ca_session_take_world_events(sz_ca_session_t *session);
 void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *session, sz_ca_telemetry_t *out);
+void *sz_ca_session_workgroup(const sz_ca_session_t *session);
 void sz_ca_install_stop_signals(void);
 bool sz_ca_stop_requested(void);
 

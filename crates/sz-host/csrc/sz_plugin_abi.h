@@ -47,6 +47,7 @@ uint32_t sz_au_latency_frames(const sz_au_instance_t *inst);
 bool sz_au_get_state(sz_au_instance_t *inst, uint8_t **out_data, size_t *out_len);
 bool sz_au_set_state(sz_au_instance_t *inst, const uint8_t *data, size_t len);
 bool sz_au_set_param(sz_au_instance_t *inst, uint32_t param_id, float value);
+bool sz_au_set_workgroup(sz_au_instance_t *inst, void *os_workgroup);
 bool sz_au_open_editor(sz_au_instance_t *inst, const char *title);
 void sz_au_close_editor(sz_au_instance_t *inst);
 void sz_au_close(sz_au_instance_t *inst);

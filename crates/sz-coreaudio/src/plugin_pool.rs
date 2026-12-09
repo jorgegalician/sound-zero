@@ -1,6 +1,7 @@
 //! Live AU/VST3 instance pool and hex state serialization for `LiveController`.
 //! Thread: Main thread only.
 
+use core::ffi::c_void;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -134,6 +135,19 @@ impl PluginPool {
 
     pub fn clear(&mut self) {
         self.live.clear();
+    }
+
+    /// Forwards the active `CoreAudio` real-time `os_workgroup_t` to all hosted AU plug-ins.
+    ///
+    /// # Safety
+    /// `workgroup` must be null or a valid `os_workgroup_t` pointer for the active session.
+    pub unsafe fn apply_workgroup(&self, workgroup: *mut c_void) {
+        if workgroup.is_null() {
+            return;
+        }
+        for plugin in self.live.values() {
+            let _ = unsafe { plugin.set_audio_workgroup(workgroup) };
+        }
     }
 
     pub fn open_editor(&self, output_id: &OutputId, slot_index: usize, title: &str) -> bool {

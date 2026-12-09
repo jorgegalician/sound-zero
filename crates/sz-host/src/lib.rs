@@ -2,10 +2,20 @@
 //! plug-in host (zero JUCE). Implements `sz_engine::AudioProcessor` for RT execution.
 //! Thread: Load/scan/state/drop on Main or Worker thread; `process_rt` on Audio thread.
 
+mod ffi;
 pub mod safe_mode;
 pub mod scanner;
 
-use core::ffi::{CStr, c_char};
+use crate::ffi::{
+    RawAuInstance, RawPluginDesc, RawVst3Instance, sz_au_close, sz_au_close_editor,
+    sz_au_count_plugins, sz_au_free_bytes, sz_au_get_state, sz_au_latency_frames,
+    sz_au_list_plugins, sz_au_open, sz_au_open_editor, sz_au_process_rt, sz_au_set_param,
+    sz_au_set_state, sz_au_set_workgroup, sz_vst3_close, sz_vst3_close_editor, sz_vst3_free_bytes,
+    sz_vst3_get_state, sz_vst3_latency_frames, sz_vst3_open, sz_vst3_open_editor,
+    sz_vst3_param_count, sz_vst3_param_info, sz_vst3_perform_edit, sz_vst3_process_rt,
+    sz_vst3_scan_bundle, sz_vst3_set_state,
+};
+use core::ffi::{CStr, c_char, c_void};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use sz_engine::AudioProcessor;
@@ -35,88 +45,6 @@ pub enum HostError {
     InvalidBundlePath,
     OpenFailed { format: HostFormat, code: i32 },
     BlockedBySafeMode(String),
-}
-
-#[repr(C)]
-pub(crate) struct RawPluginDesc {
-    pub format: u32,
-    pub au_type: u32,
-    pub au_subtype: u32,
-    pub au_manufacturer: u32,
-    pub id: [c_char; 256],
-    pub name: [c_char; 256],
-    pub vendor: [c_char; 256],
-    pub bundle_path: [c_char; 512],
-}
-
-#[repr(C)]
-struct RawAuInstance {
-    _private: [u8; 0],
-}
-
-#[repr(C)]
-struct RawVst3Instance {
-    _private: [u8; 0],
-}
-
-unsafe extern "C" {
-    pub(crate) fn sz_au_count_plugins() -> u32;
-    pub(crate) fn sz_au_list_plugins(out_list: *mut RawPluginDesc, max_count: u32) -> u32;
-    fn sz_au_open(
-        au_type: u32,
-        au_subtype: u32,
-        au_manufacturer: u32,
-        sample_rate: f64,
-        max_frames: u32,
-        out_inst: *mut *mut RawAuInstance,
-    ) -> i32;
-    fn sz_au_process_rt(inst: *mut RawAuInstance, left: *mut f32, right: *mut f32, frames: u32);
-    fn sz_au_latency_frames(inst: *const RawAuInstance) -> u32;
-    fn sz_au_get_state(
-        inst: *mut RawAuInstance,
-        out_data: *mut *mut u8,
-        out_len: *mut usize,
-    ) -> bool;
-    fn sz_au_set_state(inst: *mut RawAuInstance, data: *const u8, len: usize) -> bool;
-    fn sz_au_set_param(inst: *mut RawAuInstance, param_id: u32, value: f32) -> bool;
-    fn sz_au_open_editor(inst: *mut RawAuInstance, title: *const c_char) -> bool;
-    fn sz_au_close_editor(inst: *mut RawAuInstance);
-    fn sz_au_close(inst: *mut RawAuInstance);
-    fn sz_au_free_bytes(ptr: *mut u8);
-
-    pub(crate) fn sz_vst3_scan_bundle(
-        bundle_path: *const c_char,
-        out_list: *mut RawPluginDesc,
-        max_count: u32,
-    ) -> u32;
-    fn sz_vst3_open(
-        bundle_path: *const c_char,
-        tuid_hex: *const c_char,
-        sample_rate: f64,
-        max_frames: u32,
-        out_inst: *mut *mut RawVst3Instance,
-    ) -> i32;
-    fn sz_vst3_process_rt(inst: *mut RawVst3Instance, left: *mut f32, right: *mut f32, frames: u32);
-    fn sz_vst3_latency_frames(inst: *const RawVst3Instance) -> u32;
-    fn sz_vst3_get_state(
-        inst: *mut RawVst3Instance,
-        out_data: *mut *mut u8,
-        out_len: *mut usize,
-    ) -> bool;
-    fn sz_vst3_set_state(inst: *mut RawVst3Instance, data: *const u8, len: usize) -> bool;
-    fn sz_vst3_param_count(inst: *const RawVst3Instance) -> u32;
-    fn sz_vst3_param_info(
-        inst: *const RawVst3Instance,
-        index: u32,
-        out_id: *mut u32,
-        out_title: *mut c_char,
-        title_cap: usize,
-    ) -> bool;
-    fn sz_vst3_perform_edit(inst: *mut RawVst3Instance, param_id: u32, value: f64) -> bool;
-    fn sz_vst3_open_editor(inst: *mut RawVst3Instance, title: *const c_char) -> bool;
-    fn sz_vst3_close_editor(inst: *mut RawVst3Instance);
-    fn sz_vst3_close(inst: *mut RawVst3Instance);
-    fn sz_vst3_free_bytes(ptr: *mut u8);
 }
 
 pub(crate) fn c_str(buf: &[c_char]) -> String {
@@ -283,6 +211,21 @@ impl HostedPlugin {
     pub fn set_au_param(&self, param_id: u32, value: f32) -> bool {
         match self.handle {
             BackendHandle::Au(inst) => unsafe { sz_au_set_param(inst, param_id, value) },
+            BackendHandle::Vst3(_) => false,
+        }
+    }
+
+    /// Forwards the active `CoreAudio` real-time `os_workgroup_t` to AU plug-ins so internal
+    /// helper threads join the audio thread's real-time scheduling deadline under CPU spikes.
+    ///
+    /// # Safety
+    /// `os_workgroup` must be null or a valid retained `os_workgroup_t` pointer.
+    pub unsafe fn set_audio_workgroup(&self, os_workgroup: *mut c_void) -> bool {
+        if os_workgroup.is_null() {
+            return false;
+        }
+        match self.handle {
+            BackendHandle::Au(inst) => unsafe { sz_au_set_workgroup(inst, os_workgroup) },
             BackendHandle::Vst3(_) => false,
         }
     }

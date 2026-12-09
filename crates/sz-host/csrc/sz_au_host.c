@@ -9,6 +9,7 @@
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <os/workgroup.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -253,6 +254,13 @@ bool sz_au_set_param(sz_au_instance_t *inst, uint32_t param_id, float value) {
     if (!inst || !inst->unit) return false;
     return AudioUnitSetParameter(inst->unit, (AudioUnitParameterID)param_id,
                                  kAudioUnitScope_Global, 0, value, 0) == noErr;
+}
+
+bool sz_au_set_workgroup(sz_au_instance_t *inst, void *os_workgroup) {
+    if (!inst || !inst->unit || !os_workgroup) return false;
+    os_workgroup_t wg = (os_workgroup_t)os_workgroup;
+    return AudioUnitSetProperty(inst->unit, kAudioOutputUnitProperty_OSWorkgroup,
+                                kAudioUnitScope_Global, 0, &wg, sizeof(wg)) == noErr;
 }
 
 bool sz_au_open_editor(sz_au_instance_t *inst, const char *title) {

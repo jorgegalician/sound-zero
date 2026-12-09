@@ -62,6 +62,7 @@ pub struct SessionTelemetry {
     pub driver_io_running: u32,
     pub input_channel_count: u32,
     pub output_channel_count: u32,
+    pub is_wireless: u32,
 }
 
 #[repr(C)]
@@ -94,6 +95,7 @@ unsafe extern "C" {
     fn sz_ca_session_set_requested_safety(session: *mut RawSession, safety_frames: u32);
     fn sz_ca_session_take_world_events(session: *mut RawSession) -> u32;
     fn sz_ca_session_snapshot_telemetry(session: *const RawSession, out: *mut SessionTelemetry);
+    fn sz_ca_session_workgroup(session: *const RawSession) -> *mut c_void;
     fn sz_ca_install_stop_signals();
     fn sz_ca_stop_requested() -> bool;
 }
@@ -353,6 +355,11 @@ impl AudioSession {
         let mut out = SessionTelemetry::default();
         unsafe { sz_ca_session_snapshot_telemetry(self.raw, &raw mut out) }
         out
+    }
+
+    /// Returns the active `CoreAudio` `os_workgroup_t` pointer (or null if unavailable).
+    pub fn workgroup(&self) -> *mut c_void {
+        unsafe { sz_ca_session_workgroup(self.raw) }
     }
 }
 

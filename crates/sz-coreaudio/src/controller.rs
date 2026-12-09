@@ -11,7 +11,7 @@ use crate::{
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sz_dsp::SafetyOffsetTuner;
+use sz_dsp::{SafetyOffsetTuner, compute_safety_floor};
 use sz_engine::CompiledGraph;
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
 use sz_model::reconciler::{ObservedWorld, ReconcileAction, reconcile};
@@ -124,6 +124,7 @@ impl LiveController {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let rate = SampleRate::clamp(t.sample_rate as u32);
             let (graph, _, meters) = Self::compile_graph(&self.state, &mut self.plugins, rate);
+            unsafe { self.plugins.apply_workgroup(sess.workgroup()) };
             sess.publish_graph(graph);
             self.meters = meters;
         }
@@ -214,17 +215,20 @@ impl LiveController {
                         let _ = reduce(&self.state, Event::SetSampleRate(actual_sr))
                             .map(|(next, _)| self.state = next);
                     }
-                    let min_safety = buffer_frames.frames().saturating_add(16);
+                    let is_wireless = actual_t.is_wireless != 0;
+                    let (default_init, min_safety) =
+                        compute_safety_floor(actual_t.buffer_frames, is_wireless);
                     let seeded = self
                         .state
                         .learned_safety_offsets
                         .get(device_uid.as_str())
                         .copied()
-                        .unwrap_or_else(|| buffer_frames.frames().saturating_add(32))
+                        .unwrap_or_else(|| default_init.frames())
                         .max(min_safety);
                     let initial_safety = SafetyOffsetFrames::clamp(seeded);
                     self.tuner = SafetyOffsetTuner::new(initial_safety, min_safety);
                     sess.set_requested_safety(initial_safety.frames());
+                    unsafe { self.plugins.apply_workgroup(sess.workgroup()) };
                     self.active_uid = Some(device_uid.clone());
                     self.last_callbacks = 0;
                     self.last_late = 0;
@@ -376,7 +380,14 @@ impl LiveController {
             system_output_is_sound_zero: self.claim_output && self.session.is_some(),
             active_device_uid: self.active_uid.clone(),
             active_sample_rate: active_rate,
-            active_buffer_frames: t.map(|x| sz_protocol::BufferFrames::clamp_pow2(x.buffer_frames)),
+            active_buffer_frames: t.map(|x| {
+                if x.is_wireless != 0 {
+                    // Wireless devices (AirPods/Bluetooth/AirPlay) own their native buffer size.
+                    self.state.buffer_frames
+                } else {
+                    sz_protocol::BufferFrames::clamp_pow2(x.buffer_frames)
+                }
+            }),
             connected_devices,
         }
     }

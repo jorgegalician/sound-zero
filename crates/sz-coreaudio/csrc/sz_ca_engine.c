@@ -7,6 +7,7 @@
 
 #include <mach/mach_time.h>
 #include <math.h>
+#include <os/workgroup.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -222,6 +223,7 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
     const bool keep_own_buf = (transport == kAudioDeviceTransportTypeBluetooth ||
                                transport == kAudioDeviceTransportTypeBluetoothLE ||
                                transport == kAudioDeviceTransportTypeAirPlay);
+    s->is_wireless = keep_own_buf;
     if (!keep_own_buf && requested_buffer_frames >= SZ_MIN_BUFFER_FRAMES &&
         requested_buffer_frames <= SZ_MAX_BUFFER_FRAMES) {
         AudioObjectPropertyAddress ba = {
@@ -240,6 +242,13 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
     s->sample_rate = rate > 0.0 ? rate : 48000.0;
     s->buffer_frames = actual_buf > 0 ? actual_buf : 64u;
 
+    os_workgroup_t wg = NULL;
+    if (sz_ca_get_prop(dev, kAudioDevicePropertyIOThreadOSWorkgroup,
+                       kAudioObjectPropertyScopeGlobal, &wg, sizeof(wg)) &&
+        wg) {
+        s->audio_workgroup = (void *)wg;
+    }
+
     const AudioObjectID drv_dev = sz_ca_find_device_by_uid(SZ_DEVICE_UID);
     if (drv_dev != kAudioObjectUnknown) {
         AudioObjectPropertyAddress ra = {
@@ -248,8 +257,10 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
         Float64 want_r = s->sample_rate;
         (void)AudioObjectSetPropertyData(drv_dev, &ra, 0, NULL, sizeof(want_r), &want_r);
     }
+    uint32_t init_safety = s->buffer_frames + (keep_own_buf ? 384u : 32u);
+    if (init_safety > SZ_MAX_SAFETY_OFFSET_FRAMES) init_safety = SZ_MAX_SAFETY_OFFSET_FRAMES;
     atomic_store_explicit((_Atomic uint32_t *)&s->block->app.requested_safety_frames,
-                          s->buffer_frames + 32u, memory_order_release);
+                          init_safety, memory_order_release);
 
     mach_timebase_info_data_t tb = {0};
     mach_timebase_info(&tb);
@@ -284,8 +295,16 @@ void sz_ca_session_stop(sz_ca_session_t *s) {
         (void)AudioDeviceDestroyIOProcID(s->device_id, s->io_proc_id);
         s->io_proc_id = NULL;
     }
+    if (s->audio_workgroup) {
+        os_release((os_workgroup_t)s->audio_workgroup);
+        s->audio_workgroup = NULL;
+    }
     sz_link_detach_block(s);
     free(s);
+}
+
+void *sz_ca_session_workgroup(const sz_ca_session_t *s) {
+    return s ? s->audio_workgroup : NULL;
 }
 
 void sz_ca_session_set_requested_safety(sz_ca_session_t *s, uint32_t safety_frames) {
@@ -310,6 +329,7 @@ void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *s, sz_ca_telemetry_
     out->buffer_frames = s->buffer_frames;
     out->input_channel_count = s->in_map_count;
     out->output_channel_count = s->out_map_count;
+    out->is_wireless = s->is_wireless ? 1u : 0u;
     if (s->block) {
         out->applied_safety_frames = atomic_load_explicit(
             (const _Atomic uint32_t *)&s->block->driver.applied_safety_frames, memory_order_acquire);
