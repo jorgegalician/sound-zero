@@ -97,6 +97,10 @@ pub(crate) enum UiCommand {
     UnblockPlugin {
         plugin_id: String,
     },
+    /// Moves the output device's own hardware volume (never a digital gain).
+    SetDeviceVolume {
+        scalar: f32,
+    },
     HandleSleep,
     HandleWake,
     PersistLiveState,

@@ -1,5 +1,6 @@
 use super::*;
 use proptest::prelude::*;
+use sz_protocol::BufferFrames;
 
 /// High-precision f64 reference implementation for differential testing (Layer 3).
 fn reference_meter_f64(left: &[f32], right: &[f32], sample_rate: SampleRate) -> (f64, f64, f64) {
@@ -28,25 +29,26 @@ fn reference_meter_f64(left: &[f32], right: &[f32], sample_rate: SampleRate) -> 
 
 #[test]
 fn latency_at_64_frames_48khz_meets_i4_budget() {
-    let lb = LatencyBreakdown::new(
-        SampleRate::HZ_48000,
-        BufferFrames::F64,
-        SafetyOffsetFrames::clamp(16),
-        4_096,
+    // Real reachable values: wired 64-frame floor (buf+16) and initial (buf+32) safety offsets.
+    let (initial, floor) = compute_safety_floor(BufferFrames::F64.frames(), false);
+    assert_eq!((initial.frames(), floor), (96, 80));
+    for safety in [floor, initial.frames()] {
+        let lb = LatencyBreakdown::new(SampleRate::HZ_48000, SafetyOffsetFrames::clamp(safety), 0);
+        // The safety offset already includes the 64-frame IO hop; it must not be added twice.
+        assert_eq!(lb.total_frames(), u64::from(safety));
+        assert!(
+            lb.total_ms() <= 2.0,
+            "{safety} frames = {} ms",
+            lb.total_ms()
+        );
+    }
+    assert!(
+        (LatencyBreakdown::new(SampleRate::HZ_48000, initial, 0).total_ms() - 2.0).abs() < 1e-9
     );
-    assert_eq!(lb.total_frames(), 4_176);
-    let expected_ms = 4_176.0 * 1_000.0 / 48_000.0;
-    assert!((lb.total_ms() - expected_ms).abs() < 1e-9);
 
-    let zero_plugin = LatencyBreakdown::new(
-        SampleRate::HZ_48000,
-        BufferFrames::F64,
-        SafetyOffsetFrames::clamp(16),
-        0,
-    );
-    // 80 frames @ 48 kHz = 1.666... ms <= 2.0 ms (Invariant I4)
-    assert!((zero_plugin.total_ms() - (80_000.0 / 48_000.0)).abs() < 1e-9);
-    assert!(zero_plugin.total_ms() <= 2.0);
+    let with_plugin = LatencyBreakdown::new(SampleRate::HZ_48000, initial, 4_096);
+    assert_eq!(with_plugin.total_frames(), 4_192);
+    assert!((with_plugin.total_ms() - 4_192.0 * 1_000.0 / 48_000.0).abs() < 1e-9);
 }
 
 #[test]

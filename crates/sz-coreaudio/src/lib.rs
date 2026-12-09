@@ -7,6 +7,7 @@ pub mod controller;
 pub mod graph_compiler;
 pub mod handoff;
 pub mod plugin_pool;
+pub mod volume;
 
 use crate::handoff::TripleBuffer;
 use core::ffi::{CStr, c_char, c_void};
@@ -19,6 +20,7 @@ pub const WORLD_EVT_DEVICES_CHANGED: u32 = 1 << 0;
 pub const WORLD_EVT_DEVICE_DIED: u32 = 1 << 1;
 pub const WORLD_EVT_RATE_CHANGED: u32 = 1 << 2;
 pub const WORLD_EVT_DEFAULT_CHANGED: u32 = 1 << 3;
+pub const WORLD_EVT_STREAM_CONFIG_CHANGED: u32 = 1 << 4;
 
 const MAX_HW_INPUTS: usize = 4;
 const MAX_OUT_CHANNELS: usize = 16;
@@ -72,6 +74,7 @@ struct RawSession {
 
 unsafe extern "C" {
     fn sz_ca_list_devices(out_list: *mut RawDeviceInfo, max_count: u32) -> u32;
+    fn sz_ca_device_list_generation() -> u64;
     fn sz_ca_get_channel_name(
         device_id: u32,
         is_input: bool,
@@ -122,6 +125,8 @@ pub struct AudioDeviceInfo {
     pub nominal_sample_rate: f64,
     pub is_default_output: bool,
     pub is_built_in: bool,
+    /// `Some` when the device has its own volume the UI may drive (see `volume::HardwareVolume`).
+    pub hardware_volume: Option<volume::HardwareVolume>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +171,12 @@ fn query_pair_names(device_id: u32, is_input: bool, channel_count: u32) -> Vec<S
     out
 }
 
+/// Monotonic counter bumped by `CoreAudio` whenever the device list or default output changes.
+/// Callers cache `list_devices()` and re-enumerate only when this value moves.
+pub fn device_list_generation() -> u64 {
+    unsafe { sz_ca_device_list_generation() }
+}
+
 /// Lists all real macOS audio devices (excludes `Sound Zero`).
 pub fn list_devices() -> Vec<AudioDeviceInfo> {
     const MAX_DEVICES: usize = 64;
@@ -197,6 +208,7 @@ pub fn list_devices() -> Vec<AudioDeviceInfo> {
             nominal_sample_rate: d.nominal_sample_rate,
             is_default_output: d.is_default_output != 0,
             is_built_in: d.is_built_in != 0,
+            hardware_volume: volume::probe(d.device_id, d.output_channels),
         })
         .collect()
 }

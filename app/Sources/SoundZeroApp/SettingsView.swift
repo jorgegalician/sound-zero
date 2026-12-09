@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Bindable var store: SoundZeroStore
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var actionMessage: String?
+    @State private var driverActionRunning = false
 
     var body: some View {
         Form {
@@ -37,7 +38,7 @@ struct SettingsView: View {
                     .foregroundStyle(store.driverInstalled ? .green : .orange)
                 }
                 LabeledContent("Location") {
-                    Text("/Library/Audio/Plug-Ins/HAL/SoundZero.driver")
+                    Text(DriverInstaller.installedPath)
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -51,7 +52,11 @@ struct SettingsView: View {
                             runDriverScript(install: false)
                         }
                     }
+                    if driverActionRunning {
+                        ProgressView().controlSize(.small)
+                    }
                 }
+                .disabled(driverActionRunning)
             }
 
             Section("Safe Mode Blocklist") {
@@ -118,29 +123,24 @@ struct SettingsView: View {
     }
 
     private func runDriverScript(install: Bool) {
-        let dst = "/Library/Audio/Plug-Ins/HAL/SoundZero.driver"
-        let shellCmd: String
+        var bundled: String?
         if install {
-            guard let bundled = Bundle.main.resourceURL?
+            guard let path = Bundle.main.resourceURL?
                 .appendingPathComponent("SoundZero.driver").path,
-                FileManager.default.fileExists(atPath: bundled)
+                FileManager.default.fileExists(atPath: path)
             else {
                 actionMessage = "Embedded SoundZero.driver not found in app bundle."
                 return
             }
-            let escaped = bundled.replacingOccurrences(of: "'", with: "'\\''")
-            shellCmd =
-                "rm -rf '\(dst)' && cp -R '\(escaped)' '\(dst)' && chown -R root:wheel '\(dst)' && chmod -R a+rX '\(dst)' && killall coreaudiod"
-        } else {
-            shellCmd = "rm -rf '\(dst)' && killall coreaudiod"
+            bundled = path
         }
-        let appleScript =
-            "do shell script \"\(shellCmd.replacingOccurrences(of: "\"", with: "\\\""))\" with administrator privileges"
-        var errDict: NSDictionary?
-        if let script = NSAppleScript(source: appleScript) {
-            script.executeAndReturnError(&errDict)
-            if let err = errDict {
-                actionMessage = "Driver action cancelled or failed: \(err)"
+        driverActionRunning = true
+        actionMessage = install ? "Installing SoundZero.driver…" : "Uninstalling SoundZero.driver…"
+        Task {
+            let failure = await DriverInstaller.run(bundledDriver: bundled)
+            driverActionRunning = false
+            if let failure {
+                actionMessage = "Driver action cancelled or failed: \(failure)"
             } else {
                 actionMessage = install
                     ? "SoundZero.driver installed and coreaudiod restarted."

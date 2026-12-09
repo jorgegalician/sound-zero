@@ -114,11 +114,14 @@ static OSStatus get_device_prop(const AudioObjectPropertyAddress *a, sz_prop_out
         if (a->mScope == kAudioObjectPropertyScopeInput) {
             return out_array(out, NULL, sizeof(AudioObjectID), 0);
         }
-        AudioObjectID s = SZ_OBJ_STREAM;
-        return out_array(out, &s, sizeof(s), 1);
+        const AudioObjectID owned[2] = {SZ_OBJ_STREAM, SZ_OBJ_VOLUME};
+        return out_array(out, owned, sizeof(AudioObjectID),
+                         a->mSelector == kAudioObjectPropertyOwnedObjects ? 2u : 1u);
     }
-    case kAudioObjectPropertyControlList:
-        return out_array(out, NULL, sizeof(AudioObjectID), 0);
+    case kAudioObjectPropertyControlList: {
+        AudioObjectID c = SZ_OBJ_VOLUME;
+        return out_array(out, &c, sizeof(c), 1);
+    }
     case kAudioDevicePropertyDeviceUID: {
         CFStringRef s = CFSTR(SZ_DEVICE_UID);
         return out_bytes(out, &s, sizeof(s));
@@ -233,10 +236,60 @@ static OSStatus get_stream_prop(AudioObjectPropertySelector sel, sz_prop_out_t o
     }
 }
 
+/* The volume keys' control. It mirrors the output device's own volume; never applied to audio. */
+static OSStatus get_volume_prop(AudioObjectPropertySelector sel, sz_prop_out_t out) {
+    const Float32 v = sz_volume_from_bits(atomic_load(&g_volume_bits));
+    switch (sel) {
+    case kAudioObjectPropertyBaseClass: {
+        AudioClassID c = kAudioLevelControlClassID;
+        return out_bytes(out, &c, sizeof(c));
+    }
+    case kAudioObjectPropertyClass: {
+        AudioClassID c = kAudioVolumeControlClassID;
+        return out_bytes(out, &c, sizeof(c));
+    }
+    case kAudioObjectPropertyOwner: {
+        AudioObjectID o = SZ_OBJ_DEVICE;
+        return out_bytes(out, &o, sizeof(o));
+    }
+    case kAudioObjectPropertyOwnedObjects:
+        return out_array(out, NULL, sizeof(AudioObjectID), 0);
+    case kAudioControlPropertyScope: {
+        AudioObjectPropertyScope s = kAudioObjectPropertyScopeOutput;
+        return out_bytes(out, &s, sizeof(s));
+    }
+    case kAudioControlPropertyElement: {
+        AudioObjectPropertyElement e = kAudioObjectPropertyElementMain;
+        return out_bytes(out, &e, sizeof(e));
+    }
+    case kAudioLevelControlPropertyScalarValue:
+        return out_bytes(out, &v, sizeof(v));
+    case kAudioLevelControlPropertyDecibelValue: {
+        const Float32 db = sz_volume_scalar_to_db(v);
+        return out_bytes(out, &db, sizeof(db));
+    }
+    case kAudioLevelControlPropertyDecibelRange: {
+        AudioValueRange r = {SZ_VOLUME_MIN_DB, 0.0};
+        return out_bytes(out, &r, sizeof(r));
+    }
+    case kAudioLevelControlPropertyConvertScalarToDecibels:
+    case kAudioLevelControlPropertyConvertDecibelsToScalar: {
+        Float32 x = 0.0f; /* in/out: the HAL passes the value to convert in the data buffer */
+        if (out.data && out.capacity >= sizeof(x)) memcpy(&x, out.data, sizeof(x));
+        x = sel == kAudioLevelControlPropertyConvertScalarToDecibels ? sz_volume_scalar_to_db(x)
+                                                                     : sz_volume_db_to_scalar(x);
+        return out_bytes(out, &x, sizeof(x));
+    }
+    default:
+        return kAudioHardwareUnknownPropertyError;
+    }
+}
+
 OSStatus sz_get_property(AudioObjectID obj, const AudioObjectPropertyAddress *a, UInt32 qual_size,
                          const void *qual, sz_prop_out_t out) {
     if (obj == SZ_OBJ_PLUGIN) return get_plugin_prop(a->mSelector, qual_size, qual, out);
     if (obj == SZ_OBJ_DEVICE) return get_device_prop(a, out);
     if (obj == SZ_OBJ_STREAM) return get_stream_prop(a->mSelector, out);
+    if (obj == SZ_OBJ_VOLUME) return get_volume_prop(a->mSelector, out);
     return kAudioHardwareBadObjectError;
 }

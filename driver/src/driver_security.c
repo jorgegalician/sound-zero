@@ -122,9 +122,7 @@ static void remember_refusal(const audit_token_t *t) {
 }
 
 static void send_reply(const mach_msg_header_t *in, sz_attach_status_t st, uint32_t owner_uid) {
-    if (in->msgh_remote_port == MACH_PORT_NULL) {
-        return;
-    }
+    if (in->msgh_remote_port == MACH_PORT_NULL) return;
     sz_attach_reply_t r = {0};
     r.header.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(in->msgh_bits), 0);
     r.header.msgh_size = sizeof(r);
@@ -134,45 +132,33 @@ static void send_reply(const mach_msg_header_t *in, sz_attach_status_t st, uint3
     r.status = (uint32_t)st;
     r.driver_version = SZ_PROTOCOL_VERSION;
     r.owner_uid = owner_uid;
-    if (mach_msg(&r.header,
-                 MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-                 sizeof(r),
-                 0,
-                 MACH_PORT_NULL,
-                 200,
+    if (mach_msg(&r.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(r), 0, MACH_PORT_NULL, 200,
                  MACH_PORT_NULL) != KERN_SUCCESS) {
         mach_msg_destroy(&r.header);
     }
 }
 
 void sz_update_visibility(void) {
-    const sz_shared_block_t *blk = atomic_load_explicit(&g_block, memory_order_acquire);
+    uint32_t slot = 0;
+    const sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
     const uint64_t attach_t = atomic_load_explicit(&g_attach_tick, memory_order_acquire);
     const bool alive = sz_app_is_alive(blk, mach_absolute_time(), attach_t, g_ticks_per_sec);
-    const bool was_hidden = atomic_load_explicit(&g_hidden, memory_order_acquire);
-    if (was_hidden != alive) {
-        return;
-    }
-    atomic_store_explicit(&g_hidden, !alive, memory_order_release);
+    if (blk) sz_block_release(&g_blocks, slot);
+    bool expect_hidden = alive; /* CAS: attach & watch threads race; only one may announce a flip */
+    if (!atomic_compare_exchange_strong(&g_hidden, &expect_hidden, !alive)) return;
     os_log(g_log, "Sound Zero device %{public}s", alive ? "visible" : "hidden");
     if (g_host) {
         const AudioObjectPropertyAddress changed = {
-            kAudioDevicePropertyIsHidden,
-            kAudioObjectPropertyScopeGlobal,
-            kAudioObjectPropertyElementMain,
-        };
+            kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         g_host->PropertiesChanged(g_host, SZ_OBJ_DEVICE, 1, &changed);
     }
 }
 
-static void finish_msg(const sz_attach_receive_t *m,
-                       bool has_mem,
-                       sz_attach_status_t st,
-                       uint32_t owner_uid) {
-    if (has_mem) {
-        mach_port_deallocate(mach_task_self(), m->msg.memory.name);
-    }
+/* Replies (consuming the send-once right), then destroys every right/descriptor still in the message. */
+static void finish_msg(sz_attach_receive_t *m, sz_attach_status_t st, uint32_t owner_uid) {
     send_reply(&m->msg.header, st, owner_uid);
+    m->msg.header.msgh_remote_port = MACH_PORT_NULL;
+    mach_msg_destroy(&m->msg.header);
 }
 
 void *sz_attach_thread(void *arg) {
@@ -199,40 +185,42 @@ void *sz_attach_thread(void *arg) {
             continue;
         }
 
-        const bool complex = (m.msg.header.msgh_bits & MACH_MSGH_BITS_COMPLEX) != 0;
-        const bool has_mem = complex && m.msg.body.msgh_descriptor_count == 1 &&
-                             m.msg.memory.name != MACH_PORT_NULL;
+        const bool shape_ok = (m.msg.header.msgh_bits & MACH_MSGH_BITS_COMPLEX) &&
+                              m.msg.header.msgh_size == sizeof(m.msg) && m.msg.body.msgh_descriptor_count == 1 &&
+                              m.msg.memory.type == MACH_MSG_PORT_DESCRIPTOR;
+        const bool has_mem = shape_ok && m.msg.memory.name != MACH_PORT_NULL &&
+                             m.msg.memory.disposition == MACH_MSG_TYPE_PORT_SEND;
         const bool trailer_ok = m.trailer.msgh_trailer_type == MACH_MSG_TRAILER_FORMAT_0 &&
                                 m.trailer.msgh_trailer_size >= sizeof(mach_msg_audit_trailer_t);
-        if (!trailer_ok || m.msg.magic != SZ_SHARED_MAGIC) {
-            finish_msg(&m, has_mem, SZ_ATTACH_BAD_MESSAGE, 0);
+        if (!shape_ok || !trailer_ok || m.msg.magic != SZ_SHARED_MAGIC) {
+            finish_msg(&m, SZ_ATTACH_BAD_MESSAGE, 0);
             continue;
         }
 
         const audit_token_t token = m.trailer.msgh_audit;
         if (MACH_MSGH_BITS_REMOTE(m.msg.header.msgh_bits) != MACH_MSG_TYPE_PORT_SEND_ONCE ||
             recently_refused(&token)) {
-            finish_msg(&m, has_mem, SZ_ATTACH_REFUSED, 0);
+            finish_msg(&m, SZ_ATTACH_REFUSED, 0);
             continue;
         }
         if (!sender_meets_requirement(&token)) {
             remember_refusal(&token);
-            finish_msg(&m, has_mem, SZ_ATTACH_REFUSED, 0);
+            finish_msg(&m, SZ_ATTACH_REFUSED, 0);
             continue;
         }
 
         const pid_t sender_pid = (pid_t)token.val[5];
         const uid_t sender_uid = (uid_t)token.val[1];
-        sz_shared_block_t *cur = atomic_load_explicit(&g_block, memory_order_acquire);
+        uint32_t cur_slot = 0;
+        sz_shared_block_t *cur = sz_block_acquire(&g_blocks, &cur_slot);
         const pid_t owner = atomic_load_explicit(&g_owner_pid, memory_order_acquire);
         const bool owner_gone =
             !cur || owner == 0 || (kill(owner, 0) != 0 && errno == ESRCH) ||
-            !sz_app_is_alive(cur,
-                             mach_absolute_time(),
-                             atomic_load_explicit(&g_attach_tick, memory_order_acquire),
-                             g_ticks_per_sec);
+            !sz_app_is_alive(cur, mach_absolute_time(),
+                             atomic_load_explicit(&g_attach_tick, memory_order_acquire), g_ticks_per_sec);
+        if (cur) sz_block_release(&g_blocks, cur_slot);
         if (cur && !owner_gone && owner != sender_pid) {
-            finish_msg(&m, has_mem, SZ_ATTACH_BUSY, atomic_load(&g_owner_uid));
+            finish_msg(&m, SZ_ATTACH_BUSY, atomic_load(&g_owner_uid));
             continue;
         }
 
@@ -241,66 +229,39 @@ void *sz_attach_thread(void *arg) {
         if (!is_detach) {
             const mach_vm_size_t expected_sz = mach_vm_round_page(sizeof(sz_shared_block_t));
             if (!has_mem || m.msg.app_version != SZ_PROTOCOL_VERSION || m.msg.size != expected_sz) {
-                finish_msg(&m,
-                           has_mem,
-                           m.msg.app_version != SZ_PROTOCOL_VERSION ? SZ_ATTACH_BAD_VERSION
-                                                                    : SZ_ATTACH_BAD_MESSAGE,
-                           0);
+                finish_msg(&m, m.msg.app_version != SZ_PROTOCOL_VERSION ? SZ_ATTACH_BAD_VERSION : SZ_ATTACH_BAD_MESSAGE, 0);
                 continue;
             }
             mach_vm_address_t addr = 0;
-            const kern_return_t mkr = mach_vm_map(mach_task_self(),
-                                                  &addr,
-                                                  m.msg.size,
-                                                  0,
-                                                  VM_FLAGS_ANYWHERE,
-                                                  m.msg.memory.name,
-                                                  0,
-                                                  FALSE,
-                                                  VM_PROT_READ | VM_PROT_WRITE,
-                                                  VM_PROT_READ | VM_PROT_WRITE,
-                                                  VM_INHERIT_NONE);
+            const kern_return_t mkr = mach_vm_map(
+                mach_task_self(), &addr, m.msg.size, 0, VM_FLAGS_ANYWHERE, m.msg.memory.name, 0, FALSE,
+                VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
             if (mkr != KERN_SUCCESS) {
-                finish_msg(&m, has_mem, SZ_ATTACH_BAD_MESSAGE, 0);
+                finish_msg(&m, SZ_ATTACH_BAD_MESSAGE, 0);
                 continue;
             }
             sz_shared_block_t *cand = (sz_shared_block_t *)addr;
-            if (cand->header.magic == SZ_SHARED_MAGIC &&
-                cand->header.version == SZ_PROTOCOL_VERSION &&
-                cand->header.ring_frames == SZ_RING_FRAMES &&
-                cand->header.channels == SZ_CHANNELS) {
+            if (cand->header.magic == SZ_SHARED_MAGIC && cand->header.version == SZ_PROTOCOL_VERSION &&
+                cand->header.ring_frames == SZ_RING_FRAMES && cand->header.channels == SZ_CHANNELS) {
                 fresh = cand;
             } else {
                 mach_vm_deallocate(mach_task_self(), addr, m.msg.size);
-                finish_msg(&m, has_mem, SZ_ATTACH_BAD_VERSION, 0);
+                finish_msg(&m, SZ_ATTACH_BAD_VERSION, 0);
                 continue;
             }
         }
-        if (has_mem) {
-            mach_port_deallocate(mach_task_self(), m.msg.memory.name);
-        }
-
-        sz_shared_block_t *old = atomic_exchange_explicit(&g_block, fresh, memory_order_acq_rel);
-        const mach_vm_size_t old_size = current_size;
-        current_size = fresh ? (mach_vm_size_t)m.msg.size : 0;
-
         if (fresh) {
+            const double rate = atomic_load_explicit(&g_rate, memory_order_acquire);
+            atomic_store_explicit((_Atomic uint64_t *)&fresh->driver.sample_rate_bits,
+                                  sz_f64_to_u64(rate), memory_order_relaxed);
+            atomic_store_explicit((_Atomic uint32_t *)&fresh->driver.applied_safety_frames,
+                                  atomic_load(&g_safety), memory_order_relaxed);
+            atomic_store_explicit((_Atomic uint64_t *)&fresh->driver.driver_pulse_ticks,
+                                  mach_absolute_time(), memory_order_relaxed);
+            atomic_store_explicit((_Atomic uint32_t *)&fresh->driver.driver_attached, 1u, memory_order_release);
             atomic_store(&g_owner_pid, sender_pid);
             atomic_store(&g_owner_uid, sender_uid);
             atomic_store_explicit(&g_attach_tick, mach_absolute_time(), memory_order_release);
-            const double rate = atomic_load_explicit(&g_rate, memory_order_acquire);
-            atomic_store_explicit((_Atomic uint64_t *)&fresh->driver.sample_rate_bits,
-                                  sz_f64_to_u64(rate),
-                                  memory_order_relaxed);
-            atomic_store_explicit((_Atomic uint32_t *)&fresh->driver.applied_safety_frames,
-                                  atomic_load(&g_safety),
-                                  memory_order_relaxed);
-            atomic_store_explicit((_Atomic uint64_t *)&fresh->driver.driver_pulse_ticks,
-                                  mach_absolute_time(),
-                                  memory_order_relaxed);
-            atomic_store_explicit((_Atomic uint32_t *)&fresh->driver.driver_attached,
-                                  1u,
-                                  memory_order_release);
             os_log(g_log, "Sound Zero attached: pid %d uid %u", (int)sender_pid, (unsigned)sender_uid);
         } else {
             atomic_store(&g_owner_pid, 0);
@@ -309,12 +270,19 @@ void *sz_attach_thread(void *arg) {
             os_log(g_log, "Sound Zero detached by pid %d", (int)sender_pid);
         }
 
+        atomic_store(&g_app_volume_seq, 0u); /* adopt the new session's volume on its first publish */
+        atomic_store(&g_volume_settable, false);
+        uint32_t old_slot = 0;
+        sz_shared_block_t *old = sz_block_swap_begin(&g_blocks, fresh, &old_slot);
+        const mach_vm_size_t old_size = current_size;
+        current_size = fresh ? (mach_vm_size_t)m.msg.size : 0;
+
         sz_update_visibility();
         dispatch_semaphore_signal(g_watch_wake);
-        send_reply(&m.msg.header, SZ_ATTACH_OK, 0);
+        finish_msg(&m, SZ_ATTACH_OK, 0);
 
         if (old) {
-            usleep(100000);
+            while (!sz_block_slot_drained(&g_blocks, old_slot)) usleep(1000);
             mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)old, old_size);
         }
     }
@@ -324,29 +292,31 @@ void *sz_attach_thread(void *arg) {
 void *sz_watch_thread(void *arg) {
     (void)arg;
     for (;;) {
-        sz_shared_block_t *peek = atomic_load_explicit(&g_block, memory_order_acquire);
+        uint32_t slot = 0;
+        sz_shared_block_t *peek = sz_block_acquire(&g_blocks, &slot);
+        if (peek) sz_block_release(&g_blocks, slot);
         if (!peek) {
             dispatch_semaphore_wait(g_watch_wake, DISPATCH_TIME_FOREVER);
         } else if (atomic_load_explicit(&g_hidden, memory_order_acquire)) {
             dispatch_semaphore_wait(g_watch_wake, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
         } else {
-            usleep(250000);
+            usleep(150000);
         }
 
-        sz_shared_block_t *blk = atomic_load_explicit(&g_block, memory_order_acquire);
+        uint32_t req = 0;
+        sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
+        const bool has_blk = (blk != NULL);
         if (blk) {
             atomic_store_explicit((_Atomic uint64_t *)&blk->driver.driver_pulse_ticks,
-                                  mach_absolute_time(),
-                                  memory_order_release);
+                                  mach_absolute_time(), memory_order_release);
+            req = atomic_load_explicit(
+                (const _Atomic uint32_t *)&blk->app.requested_safety_frames, memory_order_acquire);
+            sz_volume_poll_app(blk);
+            sz_block_release(&g_blocks, slot);
         }
         sz_update_visibility();
-        if (!blk || !g_host) {
-            continue;
-        }
-        const uint32_t req = atomic_load_explicit(
-            (const _Atomic uint32_t *)&blk->app.requested_safety_frames, memory_order_acquire);
-        if (req >= SZ_MIN_SAFETY_OFFSET_FRAMES && req <= SZ_MAX_SAFETY_OFFSET_FRAMES &&
-            req != atomic_load(&g_safety)) {
+        if (has_blk && g_host && req >= SZ_MIN_SAFETY_OFFSET_FRAMES &&
+            req <= SZ_MAX_SAFETY_OFFSET_FRAMES && req != atomic_load(&g_safety)) {
             g_host->RequestDeviceConfigurationChange(g_host, SZ_OBJ_DEVICE, SZ_CHANGE_SAFETY, NULL);
         }
     }

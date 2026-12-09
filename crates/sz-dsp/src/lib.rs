@@ -5,7 +5,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use sz_protocol::{BufferFrames, RingCapacityFrames, SafetyOffsetFrames, SampleRate};
+use sz_protocol::{RingCapacityFrames, SafetyOffsetFrames, SampleRate};
 
 /// Maps a monotonic 64-bit sample position into a power-of-two ring buffer slot index.
 pub const fn ring_slot(sample_pos: u64, capacity: RingCapacityFrames) -> usize {
@@ -57,10 +57,13 @@ pub const fn inspect_ring(
     }
 }
 
-/// End-to-end latency breakdown for an output path (Invariant I4).
+/// Added latency of the system-audio path versus playing directly on the interface (Invariant I4).
+///
+/// The virtual device's safety offset already *contains* the hardware buffer: the app's extra
+/// IO hop (read ring -> hardware) is exactly what `compute_safety_floor` reserves as
+/// `buffer + headroom`. Adding the buffer again would double-count it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LatencyBreakdown {
-    pub buffer_frames: u32,
     pub safety_offset_frames: u32,
     pub plugin_latency_frames: u32,
     pub sample_rate_hz: u32,
@@ -69,12 +72,10 @@ pub struct LatencyBreakdown {
 impl LatencyBreakdown {
     pub const fn new(
         sample_rate: SampleRate,
-        buffer: BufferFrames,
         safety_offset: SafetyOffsetFrames,
         plugin_latency_frames: u32,
     ) -> Self {
         Self {
-            buffer_frames: buffer.frames(),
             safety_offset_frames: safety_offset.frames(),
             plugin_latency_frames,
             sample_rate_hz: sample_rate.hz(),
@@ -82,9 +83,7 @@ impl LatencyBreakdown {
     }
 
     pub const fn total_frames(&self) -> u64 {
-        (self.buffer_frames as u64)
-            + (self.safety_offset_frames as u64)
-            + (self.plugin_latency_frames as u64)
+        (self.safety_offset_frames as u64) + (self.plugin_latency_frames as u64)
     }
 
     /// Added latency in milliseconds (excluding external hardware DAC latency).

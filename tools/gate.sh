@@ -52,10 +52,17 @@ step "Layer 3 & 5: Rust tests (integration, proptest, differential, snapshot, RT
 cargo test --workspace
 
 step "Layer 4: Z3 SMT formal invariant proofs"
-Z3_OUT="$(z3 formal/smt/verify_invariants.smt2)"
+SMT_FILE="formal/smt/verify_invariants.smt2"
+Z3_EXPECTED="$(grep -c '^(check-sat)' "$SMT_FILE" || true)"
+if ! Z3_OUT="$(z3 "$SMT_FILE" 2>&1)"; then
+    printf "%s\n" "$Z3_OUT"
+    echo "ERROR: z3 exited with an error!" >&2
+    exit 1
+fi
 printf "%s\n" "$Z3_OUT"
-if echo "$Z3_OUT" | grep -qv "^unsat$"; then
-    echo "ERROR: Z3 found a counterexample or error!" >&2
+Z3_UNSAT="$(printf "%s\n" "$Z3_OUT" | grep -cx 'unsat' || true)"
+if [[ "$Z3_EXPECTED" -lt 1 || "$Z3_UNSAT" -ne "$Z3_EXPECTED" ]] || printf "%s\n" "$Z3_OUT" | grep -qvx 'unsat'; then
+    echo "ERROR: Z3 expected $Z3_EXPECTED x unsat, got $Z3_UNSAT (counterexample, error, or missing output)!" >&2
     exit 1
 fi
 

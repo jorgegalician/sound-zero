@@ -17,8 +17,18 @@ static uint64_t f64_to_bits(double v) {
     return b;
 }
 
+/* Process-wide epoch source: distinct per session/device switch, and (via the host-clock seed)
+ * across app restarts, so the driver bumps its zero-timestamp seed on every new timeline. */
+static _Atomic(uint32_t) g_epoch_counter = 0;
+
 static void publish_clock_if_due(sz_ca_session_t *s, const AudioTimeStamp *out_time) {
+    if (s->have_first_clock && out_time->mSampleTime < s->first_sample) {
+        s->have_first_clock = false; /* device sample timeline went backwards (reset/overload) */
+    }
     if (!s->have_first_clock) {
+        uint32_t e = (uint32_t)(mach_absolute_time() >> 16) +
+                     atomic_fetch_add_explicit(&g_epoch_counter, 1u, memory_order_relaxed);
+        s->clock_epoch = (e == 0u || e == s->clock_epoch) ? e + 1u : e;
         s->have_first_clock = true;
         s->first_sample = out_time->mSampleTime;
         s->first_host = out_time->mHostTime;
@@ -35,6 +45,7 @@ static void publish_clock_if_due(sz_ca_session_t *s, const AudioTimeStamp *out_t
     const uint32_t seq = atomic_load_explicit(seq_p, memory_order_relaxed);
     atomic_store_explicit(seq_p, seq + 1u, memory_order_relaxed);
     atomic_thread_fence(memory_order_release);
+    atomic_store_explicit((_Atomic uint32_t *)&b->app.epoch, s->clock_epoch, memory_order_relaxed);
     atomic_store_explicit((_Atomic uint64_t *)&b->app.anchor_sample_bits,
                           f64_to_bits(out_time->mSampleTime), memory_order_relaxed);
     atomic_store_explicit((_Atomic uint64_t *)&b->app.anchor_host_ticks, out_time->mHostTime,
@@ -115,7 +126,10 @@ static void capture_hardware_inputs(sz_ca_session_t *s, const AudioBufferList *i
         const uint32_t ch_l = s->hw_in_lefts[i];
         if (ch_l < s->in_map_count) {
             const sz_chan_map_t m = s->in_map[ch_l];
-            if (m.buffer_idx < in->mNumberBuffers && in->mBuffers[m.buffer_idx].mData) {
+            if (m.buffer_idx < in->mNumberBuffers && m.stride > 0 && m.channel_in_buf < m.stride &&
+                in->mBuffers[m.buffer_idx].mData &&
+                (uint64_t)in->mBuffers[m.buffer_idx].mDataByteSize >=
+                    (uint64_t)frames * (uint64_t)m.stride * sizeof(float)) {
                 const float *src = (const float *)in->mBuffers[m.buffer_idx].mData;
                 for (uint32_t f = 0; f < frames; ++f) s->hw_l[i][f] = src[f * m.stride + m.channel_in_buf];
             }
@@ -123,7 +137,10 @@ static void capture_hardware_inputs(sz_ca_session_t *s, const AudioBufferList *i
         const uint32_t ch_r = ch_l + 1u;
         if (ch_r < s->in_map_count) {
             const sz_chan_map_t m = s->in_map[ch_r];
-            if (m.buffer_idx < in->mNumberBuffers && in->mBuffers[m.buffer_idx].mData) {
+            if (m.buffer_idx < in->mNumberBuffers && m.stride > 0 && m.channel_in_buf < m.stride &&
+                in->mBuffers[m.buffer_idx].mData &&
+                (uint64_t)in->mBuffers[m.buffer_idx].mDataByteSize >=
+                    (uint64_t)frames * (uint64_t)m.stride * sizeof(float)) {
                 const float *src = (const float *)in->mBuffers[m.buffer_idx].mData;
                 for (uint32_t f = 0; f < frames; ++f) s->hw_r[i][f] = src[f * m.stride + m.channel_in_buf];
             }
@@ -136,15 +153,21 @@ static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
                            const AudioTimeStamp *out_time, void *ctx) {
     (void)dev; (void)now; (void)in_time;
     sz_ca_session_t *s = (sz_ca_session_t *)ctx;
+    if (!s || !out) return noErr;
     for (UInt32 i = 0; i < out->mNumberBuffers; ++i) {
         if (out->mBuffers[i].mData) memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
     }
-    if (!s->block || s->out_map_count < 2 || !out_time) return noErr;
+    if (!s->block || s->out_map_count < 2 || !out_time || !isfinite(out_time->mSampleTime) ||
+        out_time->mSampleTime < -4.5e15 || out_time->mSampleTime > 4.5e15) {
+        return noErr;
+    }
 
     publish_clock_if_due(s, out_time);
 
     const sz_chan_map_t m0 = s->out_map[0];
+    if (m0.buffer_idx >= out->mNumberBuffers || m0.stride == 0) return noErr;
     uint32_t frames = out->mBuffers[m0.buffer_idx].mDataByteSize / ((uint32_t)sizeof(float) * m0.stride);
+    if (frames == 0) return noErr;
     if (frames > SZ_MAX_BLOCK_FRAMES) frames = SZ_MAX_BLOCK_FRAMES;
 
     read_system_ring(s, (int64_t)out_time->mSampleTime, frames);
@@ -171,7 +194,10 @@ static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
 
     for (uint32_t c = 0; c < s->out_map_count; ++c) {
         const sz_chan_map_t m = s->out_map[c];
-        if (m.buffer_idx < out->mNumberBuffers && out->mBuffers[m.buffer_idx].mData) {
+        if (m.buffer_idx < out->mNumberBuffers && m.stride > 0 && m.channel_in_buf < m.stride &&
+            out->mBuffers[m.buffer_idx].mData &&
+            (uint64_t)out->mBuffers[m.buffer_idx].mDataByteSize >=
+                (uint64_t)frames * (uint64_t)m.stride * sizeof(float)) {
             float *dst = (float *)out->mBuffers[m.buffer_idx].mData;
             for (uint32_t f = 0; f < frames; ++f) {
                 dst[f * m.stride + m.channel_in_buf] = s->out_planar[c][f];

@@ -10,6 +10,8 @@ struct DeviceModel: Codable, Identifiable, Hashable {
     let nominal_sample_rate: Double
     let is_default_output: Bool
     let is_built_in: Bool
+    /// `false` for audio interfaces: their level lives on the hardware, so the slider is disabled.
+    let has_volume: Bool
     var id: String { uid }
 
     func outputPairLabel(leftChannel: UInt16) -> String {
@@ -53,9 +55,11 @@ struct TelemetryModel: Codable {
         is_wireless: false
     )
 
+    /// Invariant I4: the safety offset already includes the hardware buffer (the app's IO hop),
+    /// so it alone is the added latency; adding `buffer_frames` would double-count it.
     var addedLatencyMs: Double {
         guard sample_rate > 0 else { return 0 }
-        return Double(buffer_frames + applied_safety_frames) * 1000.0 / sample_rate
+        return Double(applied_safety_frames) * 1000.0 / sample_rate
     }
 }
 
@@ -138,10 +142,14 @@ struct AppStateModel: Codable {
     let learned_safety_offsets: [String: UInt32]?
 }
 
+/// `state` and `devices` are `nil` when unchanged since the previous tick (delta encoding in
+/// `sz-ffi/src/tick.rs`); keep the last received value.
 struct TickPayloadModel: Codable {
-    let state: AppStateModel
+    let state: AppStateModel?
     let active_device_uid: String?
-    let devices: [DeviceModel]
+    let devices: [DeviceModel]?
+    /// The active device's own volume (0...1); `nil` when it has none.
+    let device_volume: Float?
     let telemetry: TelemetryModel
     let meters: [MeterModel]
     let recovery_events: [String]

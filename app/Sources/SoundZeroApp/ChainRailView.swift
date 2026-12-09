@@ -25,7 +25,7 @@ struct ChainRailView: View {
                             Spacer()
                             Button {
                                 pluginSearchQuery = ""
-                                store.searchPlugins(filter: "")
+                                store.refreshPluginCatalog()
                                 pluginPickerOutputId = output.id
                             } label: {
                                 Label("Add Plug-in", systemImage: "plus")

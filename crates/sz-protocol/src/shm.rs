@@ -73,7 +73,10 @@ pub struct RawAppState {
     pub app_pulse_ticks: u64,
     pub requested_safety_frames: u32,
     pub clean_detach: u32,
-    pub pad: [u8; 72],
+    pub volume_seq: u32,
+    pub volume_scalar_bits: u32,
+    pub volume_settable: u32,
+    pub pad: [u8; 60],
 }
 
 impl RawAppState {
@@ -88,7 +91,10 @@ impl RawAppState {
             app_pulse_ticks: 0,
             requested_safety_frames: 0,
             clean_detach: 0,
-            pad: [0; 72],
+            volume_seq: 0,
+            volume_scalar_bits: 0,
+            volume_settable: 0,
+            pad: [0; 60],
         }
     }
 }
@@ -106,7 +112,9 @@ pub struct RawDriverState {
     pub driver_attached: u32,
     pub last_cycle_frames: u32,
     pub applied_safety_frames: u32,
-    pub pad: [u8; 80],
+    pub volume_seq: u32,
+    pub volume_scalar_bits: u32,
+    pub pad: [u8; 72],
 }
 
 impl RawDriverState {
@@ -120,7 +128,9 @@ impl RawDriverState {
             driver_attached: 0,
             last_cycle_frames: 0,
             applied_safety_frames: 0,
-            pad: [0; 80],
+            volume_seq: 0,
+            volume_scalar_bits: 0,
+            pad: [0; 72],
         }
     }
 }

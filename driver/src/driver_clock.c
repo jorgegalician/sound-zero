@@ -1,5 +1,5 @@
 /*
- * Sound Zero — Pure, RT-safe driver clock-following, visibility, and ring-write logic.
+ * Sound Zero — Pure, RT-safe driver clock-following, visibility, ring-write, and volume logic.
  * Thread: Audio IO thread (`sz_clock_compute_zero_timestamp`, `sz_ring_write_mix`)
  *         and Watch thread (`sz_app_is_alive`). Zero allocations, zero locks.
  */
@@ -22,17 +22,41 @@ uint64_t sz_f64_to_u64(double val) {
     return b;
 }
 
+/* Volume control math: every value read from HAL clients or shared memory passes through here. */
+float sz_volume_sanitize(float v) {
+    return (v >= 0.0f) ? (v <= 1.0f ? v : 1.0f) : 0.0f; /* NaN and negatives -> 0 */
+}
+
+float sz_volume_from_bits(uint32_t bits) {
+    float v = 0.0f;
+    memcpy(&v, &bits, sizeof(v));
+    return sz_volume_sanitize(v);
+}
+
+uint32_t sz_volume_to_bits(float v) {
+    const float s = sz_volume_sanitize(v);
+    uint32_t b = 0;
+    memcpy(&b, &s, sizeof(b));
+    return b;
+}
+
+float sz_volume_scalar_to_db(float v) {
+    return SZ_VOLUME_MIN_DB * (1.0f - sqrtf(sz_volume_sanitize(v)));
+}
+
+float sz_volume_db_to_scalar(float db) {
+    if (!(db > SZ_VOLUME_MIN_DB)) return 0.0f; /* NaN and below range -> 0 */
+    const float x = db >= 0.0f ? 1.0f : 1.0f - db / SZ_VOLUME_MIN_DB;
+    return x * x;
+}
+
 uint32_t sz_zero_period_for_rate(double rate) {
     return rate < 32000.0 ? 1024u : 4096u;
 }
 
 uint32_t sz_clamp_safety_frames(uint32_t requested) {
-    if (requested < SZ_MIN_SAFETY_OFFSET_FRAMES) {
-        return SZ_MIN_SAFETY_OFFSET_FRAMES;
-    }
-    if (requested > SZ_MAX_SAFETY_OFFSET_FRAMES) {
-        return SZ_MAX_SAFETY_OFFSET_FRAMES;
-    }
+    if (requested < SZ_MIN_SAFETY_OFFSET_FRAMES) return SZ_MIN_SAFETY_OFFSET_FRAMES;
+    if (requested > SZ_MAX_SAFETY_OFFSET_FRAMES) return SZ_MAX_SAFETY_OFFSET_FRAMES;
     return requested;
 }
 
@@ -52,8 +76,14 @@ bool sz_app_is_alive(const sz_shared_block_t *block,
         (uint64_t)((double)SZ_HEARTBEAT_TIMEOUT_MS * 1e-3 * ticks_per_sec);
     const _Atomic uint64_t *pulse_ptr = (const _Atomic uint64_t *)&block->app.app_pulse_ticks;
     const uint64_t pulse = atomic_load_explicit(pulse_ptr, memory_order_acquire);
-    if (pulse != 0 && now_ticks >= pulse && (now_ticks - pulse) <= timeout_ticks) {
-        return true;
+    if (pulse != 0) {
+        if (now_ticks < pulse || (now_ticks - pulse) > timeout_ticks) {
+            return false;
+        }
+        const _Atomic uint64_t *hb_ptr =
+            (const _Atomic uint64_t *)&block->app.clock_heartbeat_ticks;
+        const uint64_t hb = atomic_load_explicit(hb_ptr, memory_order_acquire);
+        return hb == 0 || (now_ticks >= hb && (now_ticks - hb) <= timeout_ticks);
     }
 
     const uint64_t grace_ticks = (uint64_t)((double)SZ_ATTACH_GRACE_MS * 1e-3 * ticks_per_sec);
@@ -126,12 +156,6 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
         }
     }
 
-    if (slaved != st->was_slaved || (slaved && epoch != st->last_epoch)) {
-        st->seed += 1;
-        st->was_slaved = slaved;
-        st->last_epoch = epoch;
-    }
-
     if (slaved) {
         const double now_sample = a_sample + ((double)now_ticks - (double)a_host) / tpf;
         const double k = floor(now_sample / (double)period);
@@ -159,8 +183,20 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
         out.slaved = false;
     }
 
+    /* Decide discontinuity only after the host_d fallback so `was_slaved` reflects the output. */
+    if (slaved != st->was_slaved || (slaved && epoch != st->last_epoch)) {
+        st->seed += 1;
+        st->was_slaved = slaved;
+        st->last_epoch = epoch;
+    }
     out.seed = st->seed;
     return out;
+}
+
+void sz_clock_reanchor(sz_clock_state_t *st, uint64_t now_ticks) {
+    st->free_anchor_host = now_ticks;
+    st->free_zero_count = 0;
+    st->seed += 1;
 }
 
 void sz_ring_write_mix(sz_shared_block_t *block,
@@ -200,4 +236,36 @@ void sz_ring_write_mix(sz_shared_block_t *block,
     atomic_fetch_add_explicit(cycles, 1ull, memory_order_relaxed);
     atomic_store_explicit(write_end, start + (int64_t)count, memory_order_release);
     atomic_store_explicit(io_running, 1u, memory_order_release);
+}
+
+sz_shared_block_t *sz_block_acquire(sz_block_table_t *tbl, uint32_t *out_slot) {
+    for (int tries = 0; tries < 2; ++tries) {
+        const uint32_t idx = atomic_load_explicit(&tbl->active, memory_order_acquire) & 1u;
+        atomic_fetch_add_explicit(&tbl->slots[idx].refs, 1u, memory_order_seq_cst);
+        sz_shared_block_t *blk = atomic_load_explicit(&tbl->slots[idx].ptr, memory_order_seq_cst);
+        if (blk) {
+            *out_slot = idx;
+            return blk;
+        }
+        atomic_fetch_sub_explicit(&tbl->slots[idx].refs, 1u, memory_order_release);
+        if ((atomic_load_explicit(&tbl->active, memory_order_acquire) & 1u) == idx) return NULL;
+    }
+    return NULL;
+}
+
+void sz_block_release(sz_block_table_t *tbl, uint32_t slot) {
+    atomic_fetch_sub_explicit(&tbl->slots[slot & 1u].refs, 1u, memory_order_release);
+}
+
+sz_shared_block_t *sz_block_swap_begin(sz_block_table_t *tbl, sz_shared_block_t *fresh, uint32_t *out_old_slot) {
+    const uint32_t cur = atomic_load_explicit(&tbl->active, memory_order_relaxed) & 1u;
+    const uint32_t next = cur ^ 1u;
+    atomic_store_explicit(&tbl->slots[next].ptr, fresh, memory_order_release);
+    atomic_store_explicit(&tbl->active, next, memory_order_release);
+    *out_old_slot = cur;
+    return atomic_exchange_explicit(&tbl->slots[cur].ptr, NULL, memory_order_seq_cst);
+}
+
+bool sz_block_slot_drained(const sz_block_table_t *tbl, uint32_t slot) {
+    return atomic_load_explicit(&tbl->slots[slot & 1u].refs, memory_order_seq_cst) == 0u;
 }

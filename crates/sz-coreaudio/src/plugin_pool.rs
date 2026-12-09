@@ -14,11 +14,17 @@ use sz_protocol::SampleRate;
 
 pub type SlotKey = (OutputId, usize, String);
 
+#[derive(Debug)]
+struct LiveSlot {
+    plugin: Arc<HostedPlugin>,
+    last_applied_state: Option<String>,
+}
+
 /// Retains live `Arc<HostedPlugin>` instances across wait-free graph rebuilds so open
 /// native editor windows stay alive and glitch-free while routing/bypass/order changes.
 #[derive(Debug, Default)]
 pub struct PluginPool {
-    live: HashMap<SlotKey, Arc<HostedPlugin>>,
+    live: HashMap<SlotKey, LiveSlot>,
     verified_vst3: HashMap<String, Option<Vec<PluginDescriptor>>>,
     last_load_error: Option<String>,
 }
@@ -32,7 +38,7 @@ impl PluginPool {
         rate: SampleRate,
     ) -> Vec<Box<dyn AudioProcessor>> {
         let data_dir = app_support_dir();
-        let mut next_keys = Vec::new();
+        let mut next_entries = Vec::new();
         let mut chain: Vec<Box<dyn AudioProcessor>> = Vec::new();
         self.last_load_error = None;
 
@@ -41,8 +47,20 @@ impl PluginPool {
                 continue;
             }
             let key = (output_id.clone(), idx, slot.plugin_id.clone());
-            let plugin_opt = if let Some(existing) = self.live.get(&key) {
-                Some(Arc::clone(existing))
+            let entry_opt = if let Some(existing) = self.live.get(&key) {
+                let mut applied = existing.last_applied_state.clone();
+                if slot.state_b64.is_some()
+                    && slot.state_b64 != existing.last_applied_state
+                    && let Some(ref hex) = slot.state_b64
+                    && let Some(bytes) = decode_hex(hex)
+                {
+                    let _ = existing.plugin.set_state_bytes(&bytes);
+                    applied.clone_from(&slot.state_b64);
+                }
+                Some(LiveSlot {
+                    plugin: Arc::clone(&existing.plugin),
+                    last_applied_state: applied,
+                })
             } else {
                 match self.resolve_safe_descriptor(slot) {
                     Ok(desc) => {
@@ -54,7 +72,10 @@ impl PluginPool {
                                 {
                                     let _ = p.set_state_bytes(&bytes);
                                 }
-                                Some(Arc::new(p))
+                                Some(LiveSlot {
+                                    plugin: Arc::new(p),
+                                    last_applied_state: slot.state_b64.clone(),
+                                })
                             }
                             Err(e) => {
                                 self.last_load_error =
@@ -70,17 +91,17 @@ impl PluginPool {
                 }
             };
 
-            if let Some(arc) = plugin_opt {
-                next_keys.push((key.clone(), Arc::clone(&arc)));
+            if let Some(entry) = entry_opt {
                 if slot.status == PluginSlotStatus::Healthy {
-                    chain.push(Box::new(SharedHostedProcessor(arc)));
+                    chain.push(Box::new(SharedHostedProcessor(Arc::clone(&entry.plugin))));
                 }
+                next_entries.push((key, entry));
             }
         }
 
         // Replace entries for this output only (drop removed plug-ins cleanly on Main thread).
         self.live.retain(|(oid, _, _), _| oid != output_id);
-        for (k, v) in next_keys {
+        for (k, v) in next_entries {
             self.live.insert(k, v);
         }
         chain
@@ -94,7 +115,7 @@ impl PluginPool {
         self.live
             .iter()
             .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)
-            .map(|(_, p)| Arc::clone(p))
+            .map(|(_, entry)| Arc::clone(&entry.plugin))
     }
 
     fn resolve_safe_descriptor(&mut self, slot: &PluginSlot) -> Result<PluginDescriptor, String> {
@@ -145,8 +166,8 @@ impl PluginPool {
         if workgroup.is_null() {
             return;
         }
-        for plugin in self.live.values() {
-            let _ = unsafe { plugin.set_audio_workgroup(workgroup) };
+        for entry in self.live.values() {
+            let _ = unsafe { entry.plugin.set_audio_workgroup(workgroup) };
         }
     }
 
@@ -154,15 +175,29 @@ impl PluginPool {
         self.live
             .iter()
             .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)
-            .is_some_and(|(_, p)| p.open_editor(title))
+            .is_some_and(|(_, entry)| entry.plugin.open_editor(title))
     }
 
     pub fn capture_state_hex(&self, output_id: &OutputId, slot_index: usize) -> Option<String> {
-        let (_, plugin) = self
+        let (_, entry) = self
             .live
             .iter()
             .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)?;
-        plugin.get_state_bytes().map(|b| encode_hex(&b))
+        entry.plugin.get_state_bytes().map(|b| encode_hex(&b))
+    }
+
+    pub fn capture_and_sync_state_hex(
+        &mut self,
+        output_id: &OutputId,
+        slot_index: usize,
+    ) -> Option<String> {
+        let (_, entry) = self
+            .live
+            .iter_mut()
+            .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)?;
+        let hex = entry.plugin.get_state_bytes().map(|b| encode_hex(&b))?;
+        entry.last_applied_state = Some(hex.clone());
+        Some(hex)
     }
 }
 

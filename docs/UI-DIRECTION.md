@@ -4,7 +4,7 @@ Status: **Direction locked (2026-12-08)** — to be refined into interactive pro
 
 ## 1. What we are leaving behind
 
-`zero-hijack` used a dark-only, custom-drawn JUCE console of vertical channel strips plus a slide-over detail drawer. It looked like a miniature mixing board, required bespoke drawing code for every widget, and grew into a 3,400-line UI file.
+The previous design was a dark-only, custom-drawn JUCE console of vertical channel strips plus a slide-over detail drawer. It looked like a miniature mixing board, required bespoke drawing code for every widget, and grew into a 3,400-line UI file.
 
 ## 2. The new direction
 
@@ -19,7 +19,7 @@ Instead of vertical mixer strips, the main window reads left-to-right the exact 
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  ● Sound Zero  │  Preset: Studio Monitors ▾  │  48 kHz · 64 smp · 1.5ms │  [Bypass]  [⚙]
+│  ● Sound Zero  │  Preset: Studio Monitors ▾  │  48 kHz · 64 smp · 2.0ms │  [Bypass]  [⚙]
 ├─────────────────────────────────────────────────────────────────────────┤
 │  INPUTS                 SIGNAL CHAINS                   OUTPUTS         │
 │                                                                         │

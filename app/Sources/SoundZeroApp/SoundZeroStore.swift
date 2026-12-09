@@ -11,6 +11,7 @@ final class SoundZeroStore {
     var state: AppStateModel?
     var activeDeviceUid: String?
     var devices: [DeviceModel] = []
+    var deviceVolume: Float?
     var telemetry: TelemetryModel = .empty
     var meters: [MeterModel] = []
     var pluginCatalog: [PluginCatalogItem] = []
@@ -22,6 +23,10 @@ final class SoundZeroStore {
     private var handle: OpaquePointer?
     private var timer: Timer?
     private var peakHoldTimestamps: [UInt16: Date] = [:]
+    private var fullPluginCatalog: [PluginCatalogItem] = []
+    private var pluginQuery = ""
+    private var catalogLoad: Task<Void, Never>?
+    private var searchDebounce: Task<Void, Never>?
 
     private init() {
         handle = sz_app_new()
@@ -49,15 +54,17 @@ final class SoundZeroStore {
         guard let data = json.data(using: .utf8) else { return }
         do {
             let payload = try JSONDecoder().decode(TickPayloadModel.self, from: data)
-            state = payload.state
-            activeDeviceUid = payload.active_device_uid
-            devices = payload.devices
+            // Only assign what changed: every @Observable write invalidates dependent views.
+            if let newState = payload.state { state = newState }
+            if let newDevices = payload.devices { devices = newDevices }
+            if deviceVolume != payload.device_volume { deviceVolume = payload.device_volume }
+            if activeDeviceUid != payload.active_device_uid { activeDeviceUid = payload.active_device_uid }
+            if lastError != payload.last_error { lastError = payload.last_error }
+            if driverInstalled != payload.driver_installed { driverInstalled = payload.driver_installed }
             telemetry = payload.telemetry
             meters = payload.meters
-            lastError = payload.last_error
-            driverInstalled = payload.driver_installed
             updatePeakHolds(payload.meters)
-            if let ev = payload.recovery_events.last {
+            if let ev = payload.recovery_events.last, ev != lastStatusNote {
                 lastStatusNote = ev
             }
             if payload.quit_requested == true {
@@ -81,15 +88,48 @@ final class SoundZeroStore {
         return rc == 0
     }
 
+    /// Scans installed AU/VST3 plug-ins once per picker opening, off the Main thread.
+    func refreshPluginCatalog() {
+        pluginQuery = ""
+        catalogLoad?.cancel()
+        catalogLoad = Task { [weak self] in
+            let items = await Task.detached(priority: .userInitiated) {
+                Self.loadPluginCatalog()
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.fullPluginCatalog = items
+            self.applyPluginFilter()
+        }
+    }
+
+    /// Debounced in-memory filter over the cached catalog (no disk scan per keystroke).
     func searchPlugins(filter: String) {
-        let ptr = filter.withCString { sz_app_list_plugins_json($0) }
-        guard let ptr else { return }
+        pluginQuery = filter
+        searchDebounce?.cancel()
+        searchDebounce = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            self?.applyPluginFilter()
+        }
+    }
+
+    private func applyPluginFilter() {
+        let q = pluginQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        pluginCatalog = q.isEmpty
+            ? fullPluginCatalog
+            : fullPluginCatalog.filter {
+                $0.name.lowercased().contains(q) || $0.vendor.lowercased().contains(q)
+            }
+    }
+
+    private nonisolated static func loadPluginCatalog() -> [PluginCatalogItem] {
+        guard let ptr = sz_app_list_plugins_json(nil) else { return [] }
         defer { sz_string_free(ptr) }
         let json = String(cString: ptr)
-        if let data = json.data(using: .utf8),
-           let items = try? JSONDecoder().decode([PluginCatalogItem].self, from: data) {
-            pluginCatalog = items
-        }
+        guard let data = json.data(using: .utf8),
+              let items = try? JSONDecoder().decode([PluginCatalogItem].self, from: data)
+        else { return [] }
+        return items
     }
 
     func meter(forLeftChannel left: UInt16) -> MeterModel? {
@@ -126,6 +166,10 @@ final class SoundZeroStore {
 
     func setBufferFrames(_ frames: UInt32) {
         dispatch(["cmd": "SetBufferFrames", "frames": frames])
+    }
+
+    func setDeviceVolume(_ scalar: Float) {
+        dispatch(["cmd": "SetDeviceVolume", "scalar": min(max(scalar, 0), 1)])
     }
 
     func setGlobalBypass(_ bypassed: Bool) {

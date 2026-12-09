@@ -38,5 +38,5 @@ pub const DEFAULT_RING_CAPACITY_FRAMES: u32 = 32_768;
 pub const RING_CHANNELS: u32 = 2;
 
 /// Heartbeat deadline enforced by the HAL driver (Invariant I1: <= 2 seconds).
-pub const HEARTBEAT_TIMEOUT_MS: u64 = 1_500;
+pub const HEARTBEAT_TIMEOUT_MS: u64 = 1_200;
 pub const MAX_SILENCE_RECOVERY_MS: u64 = 2_000;

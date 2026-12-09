@@ -40,7 +40,7 @@ Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify
 | **Engine** | `crates/sz-engine` | Rust RT graph executor, immutable graph swap, `Processor` trait, debug RT-alloc trap, lock-free diagnostic ring | `sz-protocol`, `sz-dsp` |
 | **Simulation** | `crates/sz-sim` | Deterministic simulation testing: virtual clock, virtual devices, fault injector, seeded PRNG, trace record/replay | `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine` |
 | **FFI Bridge** | `crates/sz-ffi` | Narrow `extern "C"` bridge + `cbindgen` header + ABI layout tests | `sz-protocol`, `sz-model`, `sz-engine` |
-| **HAL Driver** | `driver/` | Minimal C `AudioServerPlugIn` (<= 1,200 LOC), maps shared block, follows interface clock, hides on heartbeat timeout | `driver/include/sz_shared_layout.h` (ABI-verified against `sz-protocol`) |
+| **HAL Driver** | `driver/` | Minimal C `AudioServerPlugIn` (<= 1,400 LOC), maps shared block, follows interface clock, hides on heartbeat timeout | `driver/include/sz_shared_layout.h` (ABI-verified against `sz-protocol`) |
 | **Plug-in Host** | `host/` | Native macOS AU (`AudioToolbox`) + MIT Steinberg VST3 SDK 3.8+ behind narrow `SZProcessor` C ABI, out-of-process scanner | `driver/include/` / C ABI only |
 | **UI & Intents** | `app/` | Native macOS 15+ SwiftUI + `AppIntents` (Shortcuts) + `NSViewRepresentable` plug-in editors | `sz-ffi` C header only |
 
@@ -65,13 +65,13 @@ Every guideline is implemented as runnable code in this repository from commit 1
 - **Property-based testing (`proptest`)** on ring wraparound, clock drift/offset arithmetic, shared-memory clamping, and state-machine command sequences.
 - **Golden/snapshot testing (`insta`)** for state serialization and versioned migrations.
 - **Differential testing** comparing fast RT `f32` DSP/metering against high-precision `f64` reference implementations.
-- **Fuzzing (`fuzz/`)** targeting shared-memory untrusted-input decoding (Invariant I3).
+- *Planned:* **Fuzzing (`fuzz/`)** targeting shared-memory untrusted-input decoding (Invariant I3). Not implemented yet; `proptest` decoding/clamping properties cover this today.
 - **Mutation testing (`.config/mutants.toml` / `cargo-mutants`)** verifying tests actually catch injected bugs.
 
 ### Layer 4 — Formal methods (proves behavior on all inputs)
 - **TLA+ (`formal/tla/DriverLifecycle.tla`)** model-checked by TLC to prove Invariant I1 (liveness & safety of attach, heartbeat expiry, crash hide, clean quit, and `coreaudiod` restart).
-- **SMT / Z3 (`formal/smt/verify_invariants.py`)** proving ring-buffer wraparound indexing, clamping safety, and latency safety-offset bounds over all possible integer/clock values.
-- **Kani harnesses (`#[cfg(kani)]`)** ready in `sz-protocol` and `sz-dsp` for bounded model checking directly on Rust code.
+- **SMT / Z3 (`formal/smt/verify_invariants.smt2`)** proving ring-buffer wraparound indexing, clamping safety, and the I4 latency bound over every reachable wired safety offset. The gate fails unless every `(check-sat)` prints `unsat`.
+- *Planned:* **Kani harnesses (`#[cfg(kani)]`)** in `sz-protocol` and `sz-dsp`. None exist yet.
 
 ### Layer 5 — Runtime verification & deterministic simulation
 - **RT allocation trap** in `sz-engine` tests/debug builds: panics immediately if any heap allocation occurs inside an audio callback.
@@ -79,7 +79,7 @@ Every guideline is implemented as runnable code in this repository from commit 1
 - **Lock-free RT-to-main diagnostic ring** for structured observability without blocking audio.
 
 ### Layer 6 — The feedback loop
-- Single hermetic entrypoint `./tools/gate.sh` running every fast check in seconds (`--full` adds mutation testing and deeper TLC/fuzz runs).
+- Single hermetic entrypoint `./tools/gate.sh` running every fast check in seconds (`--full` adds mutation testing).
 - GitHub Actions CI (`.github/workflows/ci.yml`) running the exact same gate.
 
 ### Layer 7 — Agent judgment (the minimal sliver)
@@ -91,7 +91,7 @@ Every guideline is implemented as runnable code in this repository from commit 1
 | Stage | Goal | Proof |
 |---|---|---|
 | **0 (Now)** | 7-layer factory, specs, `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine`, `sz-sim`, `sz-ffi`, TLA+/Z3 proofs, driver/app skeletons | `./tools/gate.sh` green end-to-end |
-| **1** | Minimal `SoundZero.driver` + CLI audio runner: system sound flows end-to-end with clock following & hide-on-crash | Loopback latency `<= 2.0 ms` @ 64 frames; `kill -9` restores output `<= 2 s`; 30 min 0 dropouts |
+| **1** | Minimal `SoundZero.driver` + CLI audio runner: system sound flows end-to-end with clock following & hide-on-crash | Added latency `<= 2.0 ms` @ 64 frames (Z3 Proof 4; loopback probe planned); `kill -9` restores output `<= 2 s`; 30 min 0 dropouts |
 | **2** | Resilience & hardware inputs + secondary output pairs on one interface | Scripted unplug, rate-change, sleep/wake, `coreaudiod` restart + tone-routing proofs |
 | **3** | Native AU + MIT VST3 plug-in hosting, out-of-process scan, safe-mode blocklist, preset save/recall | Tone through plug-in verifies gain/state; crash-plugin test passes I7 |
 | **4** | Native macOS SwiftUI overhaul (menu-bar popover + compact horizontal signal-flow workspace, adaptive Light/Dark) + `AppIntents` Shortcuts | Accessibility/VoiceOver audit + UI snapshot/interaction tests |

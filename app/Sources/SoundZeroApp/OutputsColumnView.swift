@@ -134,6 +134,10 @@ struct OutputsColumnView: View {
                     }
                 }
 
+                if output.is_primary {
+                    DeviceVolumeView(store: store)
+                }
+
                 MeterBarView(
                     peakDb: m?.peak_dbfs ?? -120,
                     peakHoldDb: hold,

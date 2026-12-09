@@ -11,6 +11,7 @@
 
 #include "sz_shared_layout.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -25,6 +26,7 @@ enum {
     SZ_OBJ_PLUGIN = 1,
     SZ_OBJ_DEVICE = 2,
     SZ_OBJ_STREAM = 3,
+    SZ_OBJ_VOLUME = 4,
     SZ_CHANGE_RATE = 0,
     SZ_CHANGE_SAFETY = 1,
 };
@@ -44,23 +46,38 @@ typedef struct sz_zero_timestamp {
     bool slaved;
 } sz_zero_timestamp_t;
 
+typedef struct sz_block_slot {
+    _Atomic(sz_shared_block_t *) ptr;
+    _Atomic(uint32_t) refs;
+} sz_block_slot_t;
+
+typedef struct sz_block_table {
+    sz_block_slot_t slots[2];
+    _Atomic(uint32_t) active;
+} sz_block_table_t;
+
+sz_shared_block_t *sz_block_acquire(sz_block_table_t *tbl, uint32_t *out_slot);
+void sz_block_release(sz_block_table_t *tbl, uint32_t slot);
+sz_shared_block_t *sz_block_swap_begin(sz_block_table_t *tbl, sz_shared_block_t *fresh, uint32_t *out_old_slot);
+bool sz_block_slot_drained(const sz_block_table_t *tbl, uint32_t slot);
+
 /* Pure, testable driver clock & ring functions (`driver_clock.c`). */
 uint32_t sz_zero_period_for_rate(double rate);
 uint32_t sz_clamp_safety_frames(uint32_t requested);
-bool sz_app_is_alive(const sz_shared_block_t *block,
-                     uint64_t now_ticks,
-                     uint64_t attach_ticks,
-                     double ticks_per_sec);
-sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *block,
-                                                    sz_clock_state_t *clock_state,
-                                                    uint64_t now_ticks,
-                                                    double rate,
-                                                    uint32_t period,
+bool sz_app_is_alive(const sz_shared_block_t *block, uint64_t now_ticks, uint64_t attach_ticks, double ticks_per_sec);
+sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *block, sz_clock_state_t *clock_state,
+                                                    uint64_t now_ticks, double rate, uint32_t period,
                                                     double ticks_per_sec);
-void sz_ring_write_mix(sz_shared_block_t *block,
-                       int64_t start_sample,
-                       const float *interleaved_stereo,
-                       uint32_t frames);
+void sz_clock_reanchor(sz_clock_state_t *clock_state, uint64_t now_ticks);
+void sz_ring_write_mix(sz_shared_block_t *block, int64_t start_sample, const float *interleaved_stereo, uint32_t frames);
+
+/* Volume control: scalar 0..1 <-> dB on a square-root taper over -64..0 dB. Never applied to audio. */
+#define SZ_VOLUME_MIN_DB (-64.0f)
+float sz_volume_sanitize(float v);
+float sz_volume_from_bits(uint32_t bits);
+uint32_t sz_volume_to_bits(float v);
+float sz_volume_scalar_to_db(float v);
+float sz_volume_db_to_scalar(float db);
 
 /* Bit-casting helpers for atomic double storage. */
 double sz_u64_to_f64(uint64_t bits);
@@ -72,7 +89,7 @@ extern os_log_t g_log;
 extern AudioServerPlugInHostRef g_host;
 extern pthread_mutex_t g_mutex;
 extern double g_ticks_per_sec;
-extern _Atomic(sz_shared_block_t *) g_block;
+extern sz_block_table_t g_blocks;
 extern _Atomic(double) g_rate;
 extern _Atomic(uint32_t) g_safety;
 extern _Atomic(bool) g_hidden;
@@ -98,6 +115,13 @@ void sz_load_app_requirement(void);
 void sz_update_visibility(void);
 void *sz_attach_thread(void *arg);
 void *sz_watch_thread(void *arg);
+
+/* Volume control object (`driver_volume.c`). */
+extern _Atomic(uint32_t) g_volume_bits;
+extern _Atomic(bool) g_volume_settable;
+extern _Atomic(uint32_t) g_app_volume_seq;
+OSStatus sz_volume_set_prop(const AudioObjectPropertyAddress *a, UInt32 size, const void *data);
+void sz_volume_poll_app(const sz_shared_block_t *blk);
 #endif
 
 #endif /* SOUND_ZERO_DRIVER_INTERNAL_H */

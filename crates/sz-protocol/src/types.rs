@@ -126,14 +126,13 @@ impl ChannelPair {
     pub const PAIR_5_6: Self = Self { left: 4 };
 
     pub const fn new(left_zero_based: u16) -> Result<Self, ProtocolError> {
-        if left_zero_based + 1 < MAX_DEVICE_CHANNELS {
-            Ok(Self {
+        match left_zero_based.checked_add(1) {
+            Some(r) if r < MAX_DEVICE_CHANNELS => Ok(Self {
                 left: left_zero_based,
-            })
-        } else {
-            Err(ProtocolError::ChannelPairInvalid {
+            }),
+            _ => Err(ProtocolError::ChannelPairInvalid {
                 left: left_zero_based,
-            })
+            }),
         }
     }
 
@@ -228,5 +227,21 @@ impl TryFrom<u32> for SafetyOffsetFrames {
 impl From<SafetyOffsetFrames> for u32 {
     fn from(value: SafetyOffsetFrames) -> Self {
         value.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_pair_rejects_u16_max_without_overflow() {
+        assert_eq!(
+            ChannelPair::new(u16::MAX),
+            Err(ProtocolError::ChannelPairInvalid { left: u16::MAX })
+        );
+        assert!(serde_json::from_str::<ChannelPair>("65535").is_err());
+        assert!(ChannelPair::new(62).is_ok());
+        assert!(ChannelPair::new(63).is_err());
     }
 }

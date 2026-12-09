@@ -23,6 +23,7 @@ struct sz_au_instance {
     uint64_t sample_time;
     const float *cur_in_l;
     const float *cur_in_r;
+    uint32_t cur_in_frames;
     float *out_l;
     float *out_r;
     AudioBufferList *abl;
@@ -91,14 +92,32 @@ static OSStatus au_input_render_cb(void *in_ref_con, AudioUnitRenderActionFlags 
                                    AudioBufferList *io_data) {
     (void)io_flags; (void)in_ts; (void)in_bus;
     const sz_au_instance_t *inst = (const sz_au_instance_t *)in_ref_con;
-    const uint32_t n = in_frames <= inst->max_frames ? in_frames : inst->max_frames;
-    if (io_data->mNumberBuffers >= 1 && io_data->mBuffers[0].mData && inst->cur_in_l) {
-        memcpy(io_data->mBuffers[0].mData, inst->cur_in_l, (size_t)n * sizeof(float));
-        io_data->mBuffers[0].mDataByteSize = n * (UInt32)sizeof(float);
+    if (!inst || !io_data || io_data->mNumberBuffers < 1) {
+        return kAudio_ParamError;
     }
-    if (io_data->mNumberBuffers >= 2 && io_data->mBuffers[1].mData && inst->cur_in_r) {
-        memcpy(io_data->mBuffers[1].mData, inst->cur_in_r, (size_t)n * sizeof(float));
-        io_data->mBuffers[1].mDataByteSize = n * (UInt32)sizeof(float);
+    const float *srcs[2] = {inst->cur_in_l, inst->cur_in_r};
+    const UInt32 n_bufs = io_data->mNumberBuffers < 2 ? io_data->mNumberBuffers : 2;
+    for (UInt32 i = 0; i < n_bufs; ++i) {
+        AudioBuffer *buf = &io_data->mBuffers[i];
+        if (!buf->mData) {
+            return kAudio_ParamError;
+        }
+        const uint32_t cap_frames = buf->mDataByteSize / (uint32_t)sizeof(float);
+        uint32_t req = in_frames;
+        if (req > cap_frames) req = cap_frames;
+        if (req > inst->max_frames) req = inst->max_frames;
+        uint32_t copy_n = req;
+        if (copy_n > inst->cur_in_frames) copy_n = inst->cur_in_frames;
+        float *dst = (float *)buf->mData;
+        if (copy_n > 0 && srcs[i]) {
+            memcpy(dst, srcs[i], (size_t)copy_n * sizeof(float));
+        } else {
+            copy_n = 0;
+        }
+        if (req > copy_n) {
+            memset(dst + copy_n, 0, (size_t)(req - copy_n) * sizeof(float));
+        }
+        buf->mDataByteSize = req * (UInt32)sizeof(float);
     }
     return noErr;
 }
@@ -183,6 +202,7 @@ void sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_
     const uint32_t n = frames <= inst->max_frames ? frames : inst->max_frames;
     inst->cur_in_l = left;
     inst->cur_in_r = right;
+    inst->cur_in_frames = n;
 
     inst->abl->mNumberBuffers = 2;
     inst->abl->mBuffers[0].mNumberChannels = 1;
@@ -204,6 +224,7 @@ void sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_
     }
     inst->cur_in_l = NULL;
     inst->cur_in_r = NULL;
+    inst->cur_in_frames = 0;
 }
 
 uint32_t sz_au_latency_frames(const sz_au_instance_t *inst) {

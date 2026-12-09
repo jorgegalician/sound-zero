@@ -30,6 +30,7 @@ enum {
     SZ_WORLD_EVT_DEVICE_DIED = 1u << 1,
     SZ_WORLD_EVT_RATE_CHANGED = 1u << 2,
     SZ_WORLD_EVT_DEFAULT_CHANGED = 1u << 3,
+    SZ_WORLD_EVT_STREAM_CONFIG_CHANGED = 1u << 4,
 };
 
 typedef void (*sz_rt_process_fn_t)(void *user_ctx,
@@ -109,6 +110,7 @@ typedef struct sz_ca_session {
 
     /* Pre-allocated RT scratch buffers (zero allocations on audio thread, I2) */
     bool have_first_clock;
+    uint32_t clock_epoch; /* published in `app.epoch`; changes on every new clock timeline */
     double first_sample;
     uint64_t first_host;
     uint64_t last_publish_host;
@@ -127,6 +129,12 @@ typedef struct sz_ca_session {
     _Atomic(uint64_t) silent_frames;
     _Atomic(int64_t) min_margin_frames;
     _Atomic(uint32_t) world_event_flags;
+
+    /* Volume keys <-> device volume mirror (`sz_ca_volume.c`), Main thread only. */
+    uint32_t key_volume_seq;
+    uint32_t published_volume_bits;
+    bool published_volume_settable;
+    bool published_volume_valid;
 } sz_ca_session_t;
 
 /* Internal Mach link helpers (`sz_mach_link.c`). */
@@ -142,8 +150,24 @@ AudioObjectID sz_ca_find_device_by_uid(const char *uid);
 void sz_ca_install_listeners(sz_ca_session_t *s);
 void sz_ca_remove_listeners(sz_ca_session_t *s);
 
+/* Output hardware volume (`sz_ca_volume.c`), consumed by `crates/sz-coreaudio/src/volume.rs`. */
+typedef struct sz_ca_volume_probe {
+    uint32_t transport;
+    uint32_t main_settable;
+    uint32_t stereo_settable;
+} sz_ca_volume_probe_t;
+
+void sz_ca_volume_probe(uint32_t device_id, sz_ca_volume_probe_t *out);
+bool sz_ca_volume_get(uint32_t device_id, uint32_t first_element, uint32_t element_count,
+                      float *out_scalar);
+bool sz_ca_volume_set(uint32_t device_id, uint32_t first_element, uint32_t element_count,
+                      float scalar);
+bool sz_ca_session_take_key_volume(sz_ca_session_t *session, float *out_scalar);
+void sz_ca_session_publish_volume(sz_ca_session_t *session, bool settable, float scalar);
+
 /* Public C ABI consumed by `crates/sz-coreaudio/src/lib.rs`. */
 uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count);
+uint64_t sz_ca_device_list_generation(void);
 bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_based_channel,
                             char *out_buf, uint32_t cap);
 int32_t sz_ca_probe_attach(uint32_t *out_owner_uid);

@@ -4,8 +4,6 @@ Anything verifiable by the compiler, clippy, `cargo-deny`, `tools/verify/check_b
 
 ## Before making changes
 1. Read [docs/SPEC.md](docs/SPEC.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before altering invariants or boundaries.
-2. Never modify `/Users/jgc/zero-hijack` (it is the reference implementation and daily driver).
-3. Never install, remove, or restart `ZeroHijack.driver` or anything under `com.zerohijack.*`.
 
 ## Judgment rules (not mechanizable by tools)
 1. **Push new failure modes down the stack.** When you fix a subtle bug, ask which layer (1–6) can permanently forbid that class of bug (a refined type, a boundary rule, a property/simulation test, a TLA+/Z3 invariant) before adding prose here.

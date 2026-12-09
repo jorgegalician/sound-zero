@@ -48,6 +48,8 @@ struct MenuBarPopoverView: View {
                 )
             }
 
+            DeviceVolumeView(store: store)
+
             Toggle(
                 "Bypass All",
                 isOn: Binding(

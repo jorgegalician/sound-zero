@@ -74,11 +74,20 @@ static kern_return_t mach_exchange(mach_port_t service,
 
 static void *pulse_thread_fn(void *arg) {
     sz_ca_session_t *s = (sz_ca_session_t *)arg;
+    uint64_t last_cb = 0;
+    bool io_seen = false;
     while (atomic_load_explicit(&s->pulsing, memory_order_acquire)) {
-        atomic_store_explicit((_Atomic uint64_t *)&s->block->app.app_pulse_ticks,
-                              mach_absolute_time(),
-                              memory_order_release);
-        usleep(250000);
+        const uint64_t cb = atomic_load_explicit(&s->callbacks, memory_order_acquire);
+        if (cb > 0) {
+            io_seen = true;
+        }
+        if (!io_seen || cb != last_cb) {
+            last_cb = cb;
+            atomic_store_explicit((_Atomic uint64_t *)&s->block->app.app_pulse_ticks,
+                                  mach_absolute_time(),
+                                  memory_order_release);
+        }
+        usleep(150000);
     }
     return NULL;
 }

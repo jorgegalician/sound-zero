@@ -131,6 +131,33 @@ uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count) {
     return written;
 }
 
+/* Process-wide device-list generation: bumped by HAL notifications so the UI re-enumerates
+ * devices only when something changed instead of on every 20 Hz tick. */
+static _Atomic(uint64_t) g_device_list_gen = 1;
+
+static OSStatus ca_device_list_listener(AudioObjectID obj, UInt32 n_addrs,
+                                        const AudioObjectPropertyAddress *addrs, void *ctx) {
+    (void)obj; (void)n_addrs; (void)addrs; (void)ctx;
+    atomic_fetch_add_explicit(&g_device_list_gen, 1u, memory_order_release);
+    return noErr;
+}
+
+static void install_device_list_listeners(void) {
+    const AudioObjectPropertySelector sels[2] = {
+        kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice};
+    for (int i = 0; i < 2; ++i) {
+        AudioObjectPropertyAddress a = {sels[i], kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+        (void)AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, ca_device_list_listener, NULL);
+    }
+}
+
+uint64_t sz_ca_device_list_generation(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, install_device_list_listeners);
+    return atomic_load_explicit(&g_device_list_gen, memory_order_acquire);
+}
+
 static OSStatus ca_world_listener(AudioObjectID obj, UInt32 n_addrs,
                                   const AudioObjectPropertyAddress *addrs, void *ctx) {
     (void)obj;
@@ -149,6 +176,9 @@ static OSStatus ca_world_listener(AudioObjectID obj, UInt32 n_addrs,
             break;
         case kAudioHardwarePropertyDefaultOutputDevice:
             bits |= SZ_WORLD_EVT_DEFAULT_CHANGED;
+            break;
+        case kAudioDevicePropertyStreamConfiguration:
+            bits |= SZ_WORLD_EVT_STREAM_CONFIG_CHANGED;
             break;
         default:
             break;
@@ -169,12 +199,18 @@ void sz_ca_install_listeners(sz_ca_session_t *s) {
                                         kAudioObjectPropertyElementMain};
         (void)AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, ca_world_listener, s);
     }
-    const AudioObjectPropertySelector dev_sels[2] = {
-        kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate};
-    for (int i = 0; i < 2; ++i) {
-        AudioObjectPropertyAddress a = {dev_sels[i], kAudioObjectPropertyScopeGlobal,
-                                        kAudioObjectPropertyElementMain};
-        (void)AudioObjectAddPropertyListener(s->device_id, &a, ca_world_listener, s);
+    const AudioObjectPropertyAddress dev_addrs[4] = {
+        {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal,
+         kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+         kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput,
+         kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput,
+         kAudioObjectPropertyElementMain},
+    };
+    for (int i = 0; i < 4; ++i) {
+        (void)AudioObjectAddPropertyListener(s->device_id, &dev_addrs[i], ca_world_listener, s);
     }
     s->listeners_installed = true;
 }
@@ -188,12 +224,18 @@ void sz_ca_remove_listeners(sz_ca_session_t *s) {
                                         kAudioObjectPropertyElementMain};
         (void)AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &a, ca_world_listener, s);
     }
-    const AudioObjectPropertySelector dev_sels[2] = {
-        kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate};
-    for (int i = 0; i < 2; ++i) {
-        AudioObjectPropertyAddress a = {dev_sels[i], kAudioObjectPropertyScopeGlobal,
-                                        kAudioObjectPropertyElementMain};
-        (void)AudioObjectRemovePropertyListener(s->device_id, &a, ca_world_listener, s);
+    const AudioObjectPropertyAddress dev_addrs[4] = {
+        {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal,
+         kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+         kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput,
+         kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput,
+         kAudioObjectPropertyElementMain},
+    };
+    for (int i = 0; i < 4; ++i) {
+        (void)AudioObjectRemovePropertyListener(s->device_id, &dev_addrs[i], ca_world_listener, s);
     }
     s->listeners_installed = false;
 }

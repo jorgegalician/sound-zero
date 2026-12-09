@@ -7,14 +7,15 @@ use crate::graph_compiler::{format_controller_error, hardware_input_pairs};
 use crate::plugin_pool::PluginPool;
 use crate::{
     AudioSession, CoreAudioError, SessionTelemetry, WORLD_EVT_DEVICE_DIED,
-    WORLD_EVT_DEVICES_CHANGED, WORLD_EVT_RATE_CHANGED, list_devices,
+    WORLD_EVT_DEVICES_CHANGED, WORLD_EVT_RATE_CHANGED, WORLD_EVT_STREAM_CONFIG_CHANGED,
+    list_devices,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sz_dsp::{SafetyOffsetTuner, compute_safety_floor};
 use sz_engine::CompiledGraph;
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
-use sz_model::reconciler::{ObservedWorld, ReconcileAction, reconcile};
+use sz_model::reconciler::{ReconcileAction, reconcile};
 use sz_model::reducer::{Event, reduce};
 use sz_model::{AppState, DeviceUid, OutputId};
 use sz_protocol::{ChannelPair, SafetyOffsetFrames, SampleRate};
@@ -65,8 +66,25 @@ impl LiveController {
         }
     }
 
+    /// The device audio is running on (may differ from the selection after a fallback).
+    pub fn active_device_uid(&self) -> Option<&DeviceUid> {
+        self.active_uid.as_ref()
+    }
+
     pub fn state(&self) -> &AppState {
         &self.state
+    }
+
+    /// Captures live AU/VST3 hex state blobs into `self.state` and syncs pool tracking so
+    /// sleep/wake, rate changes, and `coreaudiod` restarts never lose unsaved edits.
+    pub fn sync_live_plugin_states(&mut self) {
+        for out in &mut self.state.outputs {
+            for (idx, slot) in out.chain.iter_mut().enumerate() {
+                if let Some(hex) = self.plugins.capture_and_sync_state_hex(&out.id, idx) {
+                    slot.state_b64 = Some(hex);
+                }
+            }
+        }
     }
 
     /// Captures live AU/VST3 hex state blobs across all outputs so restarts restore exact settings.
@@ -82,15 +100,14 @@ impl LiveController {
         cloned
     }
 
-    /// Pauses hardware I/O and restores system output cleanly before macOS enters sleep.
     pub fn handle_sleep(&mut self) {
+        self.sync_live_plugin_states();
         self.sleeping = true;
         self.session = None;
         self.active_uid = None;
         self.last_error = None;
     }
 
-    /// Resumes hardware reconciliation immediately when macOS wakes from sleep.
     pub fn handle_wake(&mut self) {
         self.sleeping = false;
         self.last_reconcile_attempt = None;
@@ -148,20 +165,11 @@ impl LiveController {
         &self,
         output_id: &OutputId,
     ) -> Option<Vec<sz_model::PluginSlot>> {
-        let out = self.state.outputs.iter().find(|o| &o.id == output_id)?;
-        Some(
-            out.chain
-                .iter()
-                .enumerate()
-                .map(|(idx, slot)| {
-                    let mut cloned = slot.clone();
-                    if let Some(hex) = self.plugins.capture_state_hex(output_id, idx) {
-                        cloned.state_b64 = Some(hex);
-                    }
-                    cloned
-                })
-                .collect(),
-        )
+        self.snapshot_state_with_live_plugins()
+            .outputs
+            .into_iter()
+            .find(|o| &o.id == output_id)
+            .map(|o| o.chain)
     }
 
     /// Compiles desired `AppState` into an immutable RT `CompiledGraph` + atomic meter handles.
@@ -193,6 +201,7 @@ impl LiveController {
                     buffer_frames,
                 } => {
                     self.session = None;
+                    self.sync_live_plugin_states();
                     self.plugins.clear();
                     let (graph, hw_pairs, meters) =
                         Self::compile_graph(&self.state, &mut self.plugins, sample_rate);
@@ -207,6 +216,7 @@ impl LiveController {
                     if actual_sr == sample_rate {
                         self.meters = meters;
                     } else {
+                        self.sync_live_plugin_states();
                         self.plugins.clear();
                         let (rebuilt, _, new_meters) =
                             Self::compile_graph(&self.state, &mut self.plugins, actual_sr);
@@ -238,6 +248,7 @@ impl LiveController {
                 ReconcileAction::StopHardwareDevice => {
                     self.session = None;
                     self.active_uid = None;
+                    self.sync_live_plugin_states();
                     self.plugins.clear();
                     log.push("stopped hardware device (no connected output)".to_owned());
                 }
@@ -275,30 +286,30 @@ impl LiveController {
         if let Some(ref mut sess) = self.session {
             let flags = sess.take_world_events();
             let t = sess.telemetry();
-
-            if t.callbacks > 10 && t.driver_holding == 0 {
-                events_log.push("coreaudiod restart detected -> reattaching".to_owned());
-                self.session = None;
-                self.active_uid = None;
-                needs_reconcile = true;
+            let reopen_reason = if t.callbacks > 10 && t.driver_holding == 0 {
+                Some("coreaudiod restart detected -> reattaching")
             } else if (flags & WORLD_EVT_DEVICE_DIED) != 0 {
-                events_log.push("active output disconnected -> reconciling fallback".to_owned());
-                self.session = None;
-                self.active_uid = None;
-                needs_reconcile = true;
-            } else if (flags & WORLD_EVT_RATE_CHANGED) != 0 {
-                let live_rate = self.active_uid.as_ref().and_then(|uid| {
+                Some("active output disconnected -> reconciling fallback")
+            } else if (flags & WORLD_EVT_STREAM_CONFIG_CHANGED) != 0 {
+                Some("stream channel configuration changed -> reopening")
+            } else if (flags & WORLD_EVT_RATE_CHANGED) != 0
+                && self.active_uid.as_ref().is_some_and(|uid| {
                     list_devices()
                         .into_iter()
                         .find(|d| d.uid == uid.as_str())
-                        .map(|d| d.nominal_sample_rate)
-                });
-                if live_rate.is_some_and(|r| (r - t.sample_rate).abs() > 1.0) {
-                    events_log.push("sample rate changed on hardware -> reopening".to_owned());
-                    self.session = None;
-                    self.active_uid = None;
-                    needs_reconcile = true;
-                }
+                        .is_some_and(|d| (d.nominal_sample_rate - t.sample_rate).abs() > 1.0)
+                })
+            {
+                Some("sample rate changed on hardware -> reopening")
+            } else {
+                None
+            };
+
+            if let Some(reason) = reopen_reason {
+                events_log.push(reason.to_owned());
+                self.session = None;
+                self.active_uid = None;
+                needs_reconcile = true;
             } else if (flags & WORLD_EVT_DEVICES_CHANGED) != 0 {
                 needs_reconcile = true;
             } else {
@@ -306,7 +317,6 @@ impl LiveController {
                 let delta_cb = t.callbacks.saturating_sub(self.last_callbacks);
                 self.last_late = t.late_callbacks;
                 self.last_callbacks = t.callbacks;
-
                 let prev_safety = self.tuner.current();
                 let next_safety = if delta_late > 0 {
                     self.tuner.on_underrun()
@@ -319,14 +329,11 @@ impl LiveController {
                 if next_safety != prev_safety {
                     sess.set_requested_safety(next_safety.frames());
                     if let Some(ref uid) = self.active_uid {
-                        let _ = reduce(
-                            &self.state,
-                            Event::RecordLearnedSafetyOffset {
-                                device_uid: uid.clone(),
-                                safety_frames: next_safety.frames(),
-                            },
-                        )
-                        .map(|(n, _)| self.state = n);
+                        let ev = Event::RecordLearnedSafetyOffset {
+                            device_uid: uid.clone(),
+                            safety_frames: next_safety.frames(),
+                        };
+                        let _ = reduce(&self.state, ev).map(|(n, _)| self.state = n);
                     }
                     events_log.push(format!(
                         "safety offset adjusted to {} frames",
@@ -369,26 +376,13 @@ impl LiveController {
                 .or_else(|| self.plugins.last_load_error().map(str::to_owned)),
         }
     }
-
-    fn observe_world(&self, connected_devices: Vec<DeviceUid>) -> ObservedWorld {
-        let t = self.session.as_ref().map(AudioSession::telemetry);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let active_rate = t.map(|x| SampleRate::clamp(x.sample_rate as u32));
-        ObservedWorld {
-            driver_attached: self.session.is_some(),
-            virtual_device_visible: self.session.is_some(),
-            system_output_is_sound_zero: self.claim_output && self.session.is_some(),
-            active_device_uid: self.active_uid.clone(),
-            active_sample_rate: active_rate,
-            active_buffer_frames: t.map(|x| {
-                if x.is_wireless != 0 {
-                    // Wireless devices (AirPods/Bluetooth/AirPlay) own their native buffer size.
-                    self.state.buffer_frames
-                } else {
-                    sz_protocol::BufferFrames::clamp_pow2(x.buffer_frames)
-                }
-            }),
-            connected_devices,
-        }
-    }
 }
+
+#[path = "controller_volume.rs"]
+mod volume_keys;
+#[path = "controller_world.rs"]
+mod world;
+
+#[cfg(test)]
+#[path = "controller_tests.rs"]
+mod controller_tests;

@@ -16,6 +16,7 @@ clang -std=c11 -O2 -Wall -Wextra -Werror \
     "$ROOT/driver/src/driver_security.c" \
     "$ROOT/driver/src/driver_props.c" \
     "$ROOT/driver/src/driver_plugin.c" \
+    "$ROOT/driver/src/driver_volume.c" \
     -framework CoreAudio -framework CoreFoundation -framework Security \
     -o "$BUNDLE/Contents/MacOS/SoundZero"
 

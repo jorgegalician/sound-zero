@@ -68,6 +68,8 @@ struct SimEnv {
     world: ObservedWorld,
     shm: RawSharedBlockHeader,
     trace: Vec<SimEvent>,
+    /// When a live app with a usable device last lost system-output routing (recovery liveness).
+    routing_lost_ms: Option<u64>,
 }
 
 impl SimEnv {
@@ -104,12 +106,7 @@ impl SimEnv {
                     });
                 }
             }
-            4 => {
-                self.world.driver_attached = false;
-                self.world.virtual_device_visible = false;
-                self.world.system_output_is_sound_zero = false;
-                self.trace.push(SimEvent::CoreAudioRestarted { now_ms });
-            }
+            4 => self.restart_coreaudio(),
             5 => {
                 self.shm.app.clean_detach = 1;
                 self.app_alive = false;
@@ -120,11 +117,41 @@ impl SimEnv {
         }
     }
 
+    fn restart_coreaudio(&mut self) {
+        self.world.driver_attached = false;
+        self.world.virtual_device_visible = false;
+        self.world.system_output_is_sound_zero = false;
+        self.trace.push(SimEvent::CoreAudioRestarted {
+            now_ms: self.now_ms,
+        });
+    }
+
+    /// Liveness: a live, consenting app with a connected device must regain system output within
+    /// `MAX_SILENCE_RECOVERY_MS` of losing it (e.g. after a `coreaudiod` restart).
+    fn check_routing_recovers(&mut self, seed: u64) -> Result<(), String> {
+        if !self.app_alive || self.world.system_output_is_sound_zero {
+            self.routing_lost_ms = None;
+            return Ok(());
+        }
+        let since = *self.routing_lost_ms.get_or_insert(self.now_ms);
+        let stuck = self.now_ms.saturating_sub(since);
+        if stuck > MAX_SILENCE_RECOVERY_MS {
+            return Err(format!(
+                "recovery wedged on seed {seed}: no system output for {stuck} ms (world {:?})",
+                self.world
+            ));
+        }
+        Ok(())
+    }
+
     fn apply_reconcile_actions(&mut self, state: &AppState) {
         for action in reconcile(state, &self.world) {
             match action {
                 ReconcileAction::AttachDriver => {
+                    // A successful attach unhides the device (driver `sz_update_visibility` runs
+                    // inside the attach grace window), so a coreaudiod restart cannot wedge.
                     self.world.driver_attached = true;
+                    self.world.virtual_device_visible = true;
                     self.shm.app.clean_detach = 0;
                     self.shm.app.app_pulse_ticks = self.now_ms;
                 }
@@ -234,6 +261,7 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
         },
         shm,
         trace: Vec::new(),
+        routing_lost_ms: None,
     };
 
     let mut max_silence_window_ms: u64 = 0;
@@ -252,6 +280,7 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
             }
         }
         env.driver_tick(seed, &mut max_silence_window_ms)?;
+        env.check_routing_recovers(seed)?;
     }
 
     Ok(SimSummary {
@@ -275,6 +304,66 @@ mod tests {
                 assert!(s.max_silence_window_ms <= MAX_SILENCE_RECOVERY_MS);
             }
         }
+    }
+
+    #[test]
+    fn coreaudiod_restart_then_attach_restores_visibility_and_routing() -> Result<(), String> {
+        let primary_uid = DeviceUid::new("RME-BabyfaceProFS").map_err(|e| format!("{e:?}"))?;
+        let mut state = AppState::initial();
+        (state, _) = reduce(
+            &state,
+            Event::GrantSystemAudioConsent {
+                device_uid: primary_uid.clone(),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let mut env = SimEnv {
+            rng: SimRng::new(7),
+            now_ms: 1_000,
+            app_alive: true,
+            crash_started_ms: None,
+            primary_uid: primary_uid.clone(),
+            world: ObservedWorld {
+                driver_attached: true,
+                virtual_device_visible: true,
+                system_output_is_sound_zero: true,
+                active_device_uid: None,
+                active_sample_rate: None,
+                active_buffer_frames: None,
+                connected_devices: vec![primary_uid],
+            },
+            shm: RawSharedBlockHeader {
+                header: RawSharedHeader::new_default(),
+                app: RawAppState::zeroed(),
+                driver: RawDriverState::zeroed(),
+            },
+            trace: Vec::new(),
+            routing_lost_ms: None,
+        };
+        env.restart_coreaudio();
+        // Pass 1 re-attaches (and must unhide); pass 2 may then reclaim system output.
+        env.apply_reconcile_actions(&state);
+        assert!(env.world.driver_attached && env.world.virtual_device_visible);
+        env.apply_reconcile_actions(&state);
+        assert!(
+            env.world.system_output_is_sound_zero,
+            "wedged: {:?}",
+            env.world
+        );
+        env.check_routing_recovers(7)
+    }
+
+    #[test]
+    fn simulation_runs_include_coreaudiod_restarts() {
+        let restarts = (1_u64..=64)
+            .filter_map(|seed| run_seeded_simulation(seed, 400).ok())
+            .flat_map(|s| s.trace)
+            .filter(|e| matches!(e, SimEvent::CoreAudioRestarted { .. }))
+            .count();
+        assert!(
+            restarts > 0,
+            "fault schedule never exercised a coreaudiod restart"
+        );
     }
 
     #[test]

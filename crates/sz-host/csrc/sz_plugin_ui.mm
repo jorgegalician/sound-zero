@@ -47,9 +47,11 @@ public:
         const CGFloat w = static_cast<CGFloat>(newSize->getWidth());
         const CGFloat h = static_cast<CGFloat>(newSize->getHeight());
         if (w <= 0 || h <= 0) return kInvalidArgument;
+        __weak NSWindow *weakWin = window_;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (window_) {
-                [window_ setContentSize:NSMakeSize(w, h)];
+            NSWindow *win = weakWin;
+            if (win) {
+                [win setContentSize:NSMakeSize(w, h)];
             }
         });
         (void)view->onSize(newSize);

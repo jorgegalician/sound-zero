@@ -35,9 +35,9 @@
 #define SZ_MAX_SAFETY_OFFSET_FRAMES 2048u
 #define SZ_DEFAULT_SAFETY_OFFSET_FRAMES 96u
 
-#define SZ_HEARTBEAT_TIMEOUT_MS 1500ull
+#define SZ_HEARTBEAT_TIMEOUT_MS 1200ull
 #define SZ_MAX_SILENCE_RECOVERY_MS 2000ull
-#define SZ_ATTACH_GRACE_MS 3000ull
+#define SZ_ATTACH_GRACE_MS 1000ull
 
 /* Cacheline-aligned header (128 bytes) written once by app before Mach attach. */
 typedef struct sz_shared_header {
@@ -59,7 +59,12 @@ typedef struct sz_app_state {
     uint64_t app_pulse_ticks; /* updated by independent pulse thread */
     uint32_t requested_safety_frames;
     uint32_t clean_detach; /* 1 when app is cleanly quitting */
-    uint8_t _pad[72];
+    /* Output device volume mirrored into the driver's volume control (what the keys move).
+     * `volume_seq` is bumped after `volume_scalar_bits` (f32 bits, 0..1) changes. */
+    uint32_t volume_seq;
+    uint32_t volume_scalar_bits;
+    uint32_t volume_settable; /* 1 when the output device has its own volume */
+    uint8_t _pad[60];
 } sz_app_state_t;
 
 /* Cacheline-aligned driver-written state (128 bytes). */
@@ -72,7 +77,10 @@ typedef struct sz_driver_state {
     uint32_t driver_attached;
     uint32_t last_cycle_frames;
     uint32_t applied_safety_frames;
-    uint8_t _pad[80];
+    /* Volume set by HAL clients (volume keys, Control Center); `volume_seq` bumped after. */
+    uint32_t volume_seq;
+    uint32_t volume_scalar_bits;
+    uint8_t _pad[72];
 } sz_driver_state_t;
 
 /* Full shared memory block mapped by both `SoundZero.driver` and `Sound Zero`. */

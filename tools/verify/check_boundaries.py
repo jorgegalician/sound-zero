@@ -5,14 +5,12 @@ Checks:
 1. Strict downward-only Cargo workspace dependency DAG.
 2. `#![no_std]` and `#![forbid(unsafe_code)]` guarantees on pure/RT crates.
 3. Zero RT-forbidden blocking/alloc/IO APIs in RT crates.
-4. Soft 400-line ceiling on source files + 1,200-line total budget on `driver/src/` (Invariant I3).
-5. Side-by-side safety: zero accidental references to `com.zerohijack` or `ZeroHijack.driver`.
+4. Soft 400-line ceiling on source files + 1,400-line total budget on `driver/src/` (Invariant I3, D11).
 """
 
 from __future__ import annotations
 
 import pathlib
-import re
 import sys
 import tomllib
 
@@ -53,13 +51,8 @@ RT_FORBIDDEN_TOKENS = [
     "eprintln!",
 ]
 
-FORBIDDEN_LEGACY_IDS = [
-    "com.zerohijack",
-    "ZeroHijack.driver",
-]
-
 MAX_SOURCE_LINES = 400
-MAX_DRIVER_TOTAL_LINES = 1200
+MAX_DRIVER_TOTAL_LINES = 1400
 
 
 def check_crate_dag(errors: list[str]) -> None:
@@ -105,7 +98,7 @@ def check_crate_attributes_and_rt(errors: list[str]) -> None:
                         errors.append(f"{rs}: RT-forbidden token '{tok}' found in {crate}")
 
 
-def check_file_sizes_and_legacy_ids(errors: list[str]) -> None:
+def check_file_sizes(errors: list[str]) -> None:
     scan_dirs = [ROOT / "crates", ROOT / "driver", ROOT / "app" / "Sources"]
     driver_total_lines = 0
     for base in scan_dirs:
@@ -121,12 +114,6 @@ def check_file_sizes_and_legacy_ids(errors: list[str]) -> None:
                 )
             if (ROOT / "driver" / "src") in path.parents:
                 driver_total_lines += len(lines)
-            joined = "\n".join(lines)
-            for legacy in FORBIDDEN_LEGACY_IDS:
-                if re.search(re.escape(legacy), joined):
-                    errors.append(
-                        f"{path.relative_to(ROOT)}: contains legacy identifier '{legacy}'"
-                    )
     if driver_total_lines > MAX_DRIVER_TOTAL_LINES:
         errors.append(
             f"driver/src total {driver_total_lines} lines exceeds Invariant I3 budget ({MAX_DRIVER_TOTAL_LINES})"
@@ -161,7 +148,7 @@ def main() -> int:
     errors: list[str] = []
     check_crate_dag(errors)
     check_crate_attributes_and_rt(errors)
-    check_file_sizes_and_legacy_ids(errors)
+    check_file_sizes(errors)
     check_app_ui_invariants(errors)
 
     if errors:

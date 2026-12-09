@@ -3,6 +3,7 @@
 
 use crate::schema::{UiCommand, persist_state};
 use sz_coreaudio::controller::LiveController;
+use sz_coreaudio::volume::{self, VolumeScalar};
 use sz_model::reducer::{Event, reduce};
 use sz_model::{ChainPreset, DeviceUid, InputId, OutputId, PluginSlot, PluginSlotStatus};
 use sz_protocol::{BufferFrames, ChannelPair};
@@ -11,7 +12,8 @@ use sz_protocol::{BufferFrames, ChannelPair};
 pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Result<(), String> {
     match cmd {
         UiCommand::HandleSleep => {
-            persist_state(&ctrl.snapshot_state_with_live_plugins());
+            ctrl.sync_live_plugin_states();
+            persist_state(ctrl.state());
             ctrl.handle_sleep();
             return Ok(());
         }
@@ -20,8 +22,14 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
             return Ok(());
         }
         UiCommand::PersistLiveState => {
-            persist_state(&ctrl.snapshot_state_with_live_plugins());
+            ctrl.sync_live_plugin_states();
+            persist_state(ctrl.state());
             return Ok(());
+        }
+        UiCommand::SetDeviceVolume { scalar } => {
+            let v = VolumeScalar::new(scalar).ok_or("volume must be within 0..=1")?;
+            let uid = volume_target_uid(ctrl).ok_or("no output device selected")?;
+            return volume::set_for_uid(&uid, v);
         }
         UiCommand::OpenPluginEditor {
             output_id,
@@ -37,7 +45,8 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         _ => {}
     }
 
-    let mut state = ctrl.snapshot_state_with_live_plugins();
+    ctrl.sync_live_plugin_states();
+    let mut state = ctrl.state().clone();
     let mut claim_override: Option<bool> = None;
 
     match cmd {
@@ -295,6 +304,7 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
                 reduce(&state, Event::UnblockPlugin { plugin_id }).map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::OpenPluginEditor { .. }
+        | UiCommand::SetDeviceVolume { .. }
         | UiCommand::HandleSleep
         | UiCommand::HandleWake
         | UiCommand::PersistLiveState => return Ok(()),
@@ -304,4 +314,38 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
     persist_state(&state);
     ctrl.set_state(state, claim_override)
         .map_err(|e| format!("{e:?}"))
+}
+
+/// The device whose volume the UI shows: the running one, else the selection.
+pub(crate) fn volume_target_uid(ctrl: &LiveController) -> Option<String> {
+    ctrl.active_device_uid()
+        .or(ctrl.state().selected_device_uid.as_ref())
+        .map(|u| u.as_str().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sz_model::AppState;
+
+    fn volume(scalar: f32) -> Result<(), String> {
+        let mut ctrl = LiveController::new(AppState::initial(), false);
+        apply_ui_command(&mut ctrl, UiCommand::SetDeviceVolume { scalar })
+    }
+
+    #[test]
+    fn set_device_volume_rejects_out_of_range_and_nan() {
+        for bad in [1.5, -0.1, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                volume(bad),
+                Err("volume must be within 0..=1".to_owned()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_device_volume_without_a_device_is_an_error() {
+        assert_eq!(volume(0.5), Err("no output device selected".to_owned()));
+    }
 }

@@ -1,0 +1,207 @@
+//! Tick payload for the `SwiftUI` host: cached device enumeration + delta encoding.
+//! Thread: Main thread only.
+//!
+//! The UI polls at 20 Hz for meters. Device enumeration (dozens of `CoreAudio` property reads per
+//! device), the driver `stat()`, and the full `AppState` are only re-sent when they change:
+//! devices refresh on `CoreAudio` device-list notifications (plus a slow TTL for per-device
+//! property drift), and `state`/`devices` are omitted from UI ticks when unchanged.
+
+use serde::Serialize;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use sz_coreaudio::controller::LiveController;
+use sz_coreaudio::volume::{HardwareVolume, VolumeScalar};
+use sz_coreaudio::{device_list_generation, list_devices};
+use sz_model::AppState;
+
+pub(crate) const DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/SoundZero.driver";
+
+/// Re-enumerate at least this often to catch per-device changes (names, nominal rates) that the
+/// system-object notifications do not cover.
+const DEVICE_REFRESH_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub(crate) struct DeviceDto {
+    uid: String,
+    name: String,
+    output_channels: u32,
+    input_channels: u32,
+    output_pair_names: Vec<String>,
+    input_pair_names: Vec<String>,
+    nominal_sample_rate: f64,
+    is_default_output: bool,
+    is_built_in: bool,
+    /// `false` for audio interfaces: the UI shows a disabled volume slider.
+    has_volume: bool,
+    #[serde(skip)]
+    device_id: u32,
+    #[serde(skip)]
+    hardware_volume: Option<HardwareVolume>,
+}
+
+#[derive(Serialize)]
+struct MeterDto {
+    left_channel: u16,
+    right_channel: u16,
+    peak_dbfs: f32,
+    lufs_short: f32,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TelemetryDto {
+    sample_rate: f64,
+    buffer_frames: u32,
+    applied_safety_frames: u32,
+    callbacks: u64,
+    late_callbacks: u64,
+    driver_holding: bool,
+    driver_io_running: bool,
+    is_wireless: bool,
+}
+
+impl TelemetryDto {
+    pub(crate) fn from_session(t: &sz_coreaudio::SessionTelemetry) -> Self {
+        Self {
+            sample_rate: t.sample_rate,
+            buffer_frames: t.buffer_frames,
+            applied_safety_frames: t.applied_safety_frames,
+            callbacks: t.callbacks,
+            late_callbacks: t.late_callbacks,
+            driver_holding: t.driver_holding != 0,
+            driver_io_running: t.driver_io_running != 0,
+            is_wireless: t.is_wireless != 0,
+        }
+    }
+}
+
+/// `state` and `devices` are `None` when unchanged since the last UI tick (delta mode).
+#[derive(Serialize)]
+struct TickPayload<'a> {
+    state: Option<&'a AppState>,
+    active_device_uid: Option<String>,
+    devices: Option<&'a [DeviceDto]>,
+    /// Hardware volume of the active (else selected) device; `None` when it has none.
+    device_volume: Option<f32>,
+    telemetry: TelemetryDto,
+    meters: Vec<MeterDto>,
+    recovery_events: Vec<String>,
+    last_error: Option<String>,
+    driver_installed: bool,
+    quit_requested: bool,
+}
+
+pub(crate) fn is_driver_installed() -> bool {
+    Path::new(DRIVER_PATH).exists()
+}
+
+pub(crate) fn collect_device_dtos() -> Vec<DeviceDto> {
+    list_devices()
+        .into_iter()
+        .map(|d| DeviceDto {
+            uid: d.uid,
+            name: d.name,
+            output_channels: d.output_channels,
+            input_channels: d.input_channels,
+            output_pair_names: d.output_pair_names,
+            input_pair_names: d.input_pair_names,
+            nominal_sample_rate: d.nominal_sample_rate,
+            is_default_output: d.is_default_output,
+            is_built_in: d.is_built_in,
+            has_volume: d.hardware_volume.is_some(),
+            device_id: d.device_id,
+            hardware_volume: d.hardware_volume,
+        })
+        .collect()
+}
+
+/// Device list + driver presence, refreshed only on `CoreAudio` notifications or TTL expiry.
+#[derive(Debug, Default)]
+pub(crate) struct DeviceCache {
+    generation: u64,
+    fetched_at: Option<Instant>,
+    devices: Vec<DeviceDto>,
+    driver_installed: bool,
+    revision: u64,
+}
+
+impl DeviceCache {
+    fn refresh_if_stale(&mut self) {
+        let generation = device_list_generation();
+        let fresh = generation == self.generation
+            && self
+                .fetched_at
+                .is_some_and(|t| t.elapsed() < DEVICE_REFRESH_TTL);
+        if fresh {
+            return;
+        }
+        self.generation = generation;
+        self.fetched_at = Some(Instant::now());
+        let devices = collect_device_dtos();
+        let installed = is_driver_installed();
+        if devices != self.devices || installed != self.driver_installed || self.revision == 0 {
+            self.devices = devices;
+            self.driver_installed = installed;
+            self.revision += 1;
+        }
+    }
+}
+
+/// What the `SwiftUI` host has already received, so UI ticks can omit unchanged sections.
+#[derive(Debug, Default)]
+pub(crate) struct UiSync {
+    pub(crate) cache: DeviceCache,
+    sent_state: Option<AppState>,
+    sent_device_revision: u64,
+}
+
+/// `delta = true` for the 20 Hz UI tick; `delta = false` (full snapshot) for `control.sock`
+/// clients, which never disturbs what the UI is known to hold.
+pub(crate) fn build_tick_json(
+    controller: &mut LiveController,
+    sync: &mut UiSync,
+    quit_requested: bool,
+    delta: bool,
+) -> Option<String> {
+    let snap = controller.tick();
+    sync.cache.refresh_if_stale();
+    let device = crate::commands::volume_target_uid(controller).and_then(|uid| {
+        let d = sync.cache.devices.iter().find(|d| d.uid == uid)?;
+        Some((d.device_id, d.hardware_volume?))
+    });
+    let device_volume = controller.sync_device_volume(device).map(VolumeScalar::get);
+    let state = controller.state();
+    let send_state = !delta || sync.sent_state.as_ref() != Some(state);
+    let send_devices = !delta || sync.sent_device_revision != sync.cache.revision;
+    if delta {
+        if send_state {
+            sync.sent_state = Some(state.clone());
+        }
+        sync.sent_device_revision = sync.cache.revision;
+    }
+    let payload = TickPayload {
+        state: send_state.then_some(state),
+        active_device_uid: snap.active_device_uid,
+        devices: send_devices.then_some(sync.cache.devices.as_slice()),
+        device_volume,
+        telemetry: TelemetryDto::from_session(&snap.telemetry),
+        meters: snap
+            .meters
+            .into_iter()
+            .map(|m| MeterDto {
+                left_channel: m.channels.left(),
+                right_channel: m.channels.right(),
+                peak_dbfs: m.peak_dbfs,
+                lufs_short: m.lufs_short,
+            })
+            .collect(),
+        recovery_events: snap.recovery_events,
+        last_error: snap.last_error,
+        driver_installed: sync.cache.driver_installed,
+        quit_requested,
+    };
+    serde_json::to_string(&payload).ok()
+}
+
+#[cfg(test)]
+#[path = "tick_tests.rs"]
+mod tests;
