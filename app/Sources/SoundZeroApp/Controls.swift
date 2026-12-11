@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// Shared column widths for the 1U signal rows (volume slider, device dropdown).
+enum RowMetrics {
+    static let sliderWidth: CGFloat = 124
+    static let deviceWidth: CGFloat = 154
+}
+
 /// Device-volume slider. It drives only the device's own volume (D10); `value == nil` means the
 /// device has none, so the slider stays hollow and disabled and the tooltip says where to set it.
 struct VolumeSlider: View {
@@ -7,7 +13,7 @@ struct VolumeSlider: View {
     let disabledHelp: String
     let label: String
     let onChange: (Float) -> Void
-    var width: CGFloat = 84
+    var width: CGFloat = RowMetrics.sliderWidth
 
     @State private var dragValue: Float?
 
@@ -55,7 +61,7 @@ struct VolumeSlider: View {
 /// Dropdown look for a SwiftUI `Menu` label: 28 pt control well with a small ▼.
 struct DropdownLabel: View {
     let text: String
-    var width: CGFloat? = 104
+    var width: CGFloat? = RowMetrics.deviceWidth
     var height: CGFloat = 28
 
     var body: some View {

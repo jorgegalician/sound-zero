@@ -69,8 +69,8 @@ struct RowShell<Control: View, Device: View, Add: View, Well: View>: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                control().frame(width: 84, alignment: .leading)
-                device().frame(width: 104)
+                control().frame(width: RowMetrics.sliderWidth, alignment: .leading)
+                device().frame(width: RowMetrics.deviceWidth)
                 add().frame(width: 28)
                 Group {
                     if expandable {
