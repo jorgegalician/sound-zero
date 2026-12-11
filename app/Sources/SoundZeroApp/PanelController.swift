@@ -47,6 +47,8 @@ final class PanelController: NSObject {
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var contentHeight: CGFloat = 300
+    private var shadowTimer: Timer?
+    private var shadowTicksLeft = 0
 
     init(store: SoundZeroStore) {
         self.store = store
@@ -73,7 +75,7 @@ final class PanelController: NSObject {
         panel.onCancel = { [weak self] in self?.escape() }
 
         ui.onTogglePin = { [weak self] in self?.setPinned(!(self?.ui.pinned ?? false)) }
-        ui.onContentHeight = { [weak self] h in self?.resize(to: h) }
+        ui.onContentHeight = { [weak self] h in self?.contentHeightChanged(to: h) }
         ui.onDismiss = { [weak self] in self?.hide() }
 
         if let button = statusItem.button {
@@ -136,26 +138,34 @@ final class PanelController: NSObject {
         guard let buttonWindow = statusItem.button?.window else { return }
         let item = buttonWindow.frame
         let screen = buttonWindow.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? item
-        var x = item.midX - PopoverView.width / 2
-        x = max(screen.minX + 8, min(x, screen.maxX - PopoverView.width - 8))
-        let top = item.minY - 6
         panel.setFrame(
-            NSRect(x: x, y: top - contentHeight, width: PopoverView.width, height: contentHeight),
+            PanelGeometryPolicy.frame(statusItem: item, screen: screen, width: PopoverView.width),
             display: true
         )
     }
 
-    /// Keeps the top edge fixed while the content grows or shrinks (rows opening, settings).
-    private func resize(to height: CGFloat) {
+    /// The panel grew or shrank (a row opening, settings). The window keeps its size: resizing it
+    /// mid-animation makes NSHostingView re-place the content outside the animation, so the top
+    /// edge jumped down by half the growth and slid back. Only the window-server shadow, which
+    /// follows the drawn shape, needs refreshing while SwiftUI animates.
+    private func contentHeightChanged(to height: CGFloat) {
         let h = ceil(height)
         guard abs(h - contentHeight) > 0.5 else { return }
         contentHeight = h
-        var f = panel.frame
-        let top = f.maxY
-        f.size.height = h
-        f.origin.y = top - h
-        panel.setFrame(f, display: true)
+        shadowTicksLeft = 24  // ~0.4 s at 60 Hz, longer than the 0.18-0.2 s row/settings animations
+        guard shadowTimer == nil else { return }
+        shadowTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.shadowTick() }
+        }
+    }
+
+    private func shadowTick() {
         panel.invalidateShadow()
+        shadowTicksLeft -= 1
+        if shadowTicksLeft <= 0 {
+            shadowTimer?.invalidate()
+            shadowTimer = nil
+        }
     }
 
     private func installMonitors() {

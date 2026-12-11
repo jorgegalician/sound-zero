@@ -1,7 +1,28 @@
+import CoreGraphics
 import Foundation
 
 /// Pure UI rules, kept free of SwiftUI/AppKit so `tools/verify/test_app_policies.sh` can compile
 /// and test them with `swiftc` alone (with `SoundZeroModels.swift`).
+
+/// Where the menu-bar panel's window goes. The frame depends only on the status item and the
+/// screen, never on the panel's content height: resizing the window while SwiftUI animates a row
+/// or the settings opening made NSHostingView re-place the content outside the animation, so the
+/// panel's top edge jumped down and slid back. The window stays this size while open and the
+/// panel is drawn at its top (the rest is transparent, so clicks fall through).
+enum PanelGeometryPolicy {
+    static let gapBelowStatusItem: CGFloat = 6
+    static let screenMargin: CGFloat = 8
+    static let minHeight: CGFloat = 200
+
+    /// `statusItem` and `screen` (the visible frame) in AppKit screen coordinates (origin bottom-left).
+    static func frame(statusItem: CGRect, screen: CGRect, width: CGFloat) -> CGRect {
+        var x = statusItem.midX - width / 2
+        x = max(screen.minX + screenMargin, min(x, screen.maxX - width - screenMargin))
+        let top = statusItem.minY - gapBelowStatusItem
+        let height = max(top - screen.minY - screenMargin, minHeight)
+        return CGRect(x: x, y: top - height, width: width, height: height)
+    }
+}
 
 /// How often the store polls the engine.
 enum TickPolicy {

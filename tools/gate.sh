@@ -62,7 +62,7 @@ step "Layer 3 & 5: Rust tests (integration, proptest, differential, snapshot, RT
 cargo build -p sz-host --bin sz-vst3-scanner
 cargo test --workspace
 
-step "Layer 3: App UI policy tests (search Return rule, ranking, tick rate)"
+step "Layer 3: App UI policy tests (search Return rule, ranking, tick rate, panel geometry)"
 ./tools/verify/test_app_policies.sh
 
 step "Layer 4: Z3 SMT formal invariant proofs"

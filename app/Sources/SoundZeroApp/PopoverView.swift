@@ -8,7 +8,10 @@ struct PopoverView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Above (and opaque over) the settings sliding in from under it.
             HeaderView(store: store, ui: ui)
+                .background(Palette.panel)
+                .zIndex(1)
             if ui.settingsOpen {
                 SettingsSection(store: store)
                     .transition(.opacity.combined(with: .move(edge: .top)))

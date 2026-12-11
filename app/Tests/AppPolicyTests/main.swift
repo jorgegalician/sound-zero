@@ -65,6 +65,21 @@ check(TickPolicy.boostUntil(previous: boosted, now: t0.addingTimeInterval(1), la
 check(TickPolicy.boostUntil(previous: .distantPast, now: t0, lateBefore: 9, lateNow: 0) == .distantPast,
       "counter reset (new session) is not a dropout")
 
+// MARK: - Panel window: fixed while open, top pinned under the status item.
+
+let screen = CGRect(x: 0, y: 0, width: 1920, height: 1055)       // visible frame under the menu bar
+let item = CGRect(x: 1500, y: 1055, width: 30, height: 24)
+let f = PanelGeometryPolicy.frame(statusItem: item, screen: screen, width: 620)
+check(f.maxY == item.minY - 6, "panel top sits 6 pt under the status item")
+check(f.minY == screen.minY + 8, "window reaches down to the screen bottom (content never resizes it)")
+check(f.width == 620 && f.midX == item.midX, "centred under the status item")
+let edge = PanelGeometryPolicy.frame(statusItem: CGRect(x: 1900, y: 1055, width: 30, height: 24),
+                                     screen: screen, width: 620)
+check(edge.maxX == screen.maxX - 8, "clamped inside the screen's right edge")
+let tiny = PanelGeometryPolicy.frame(statusItem: item, screen: CGRect(x: 0, y: 1000, width: 1920, height: 55),
+                                     width: 620)
+check(tiny.height == 200, "never smaller than the minimum height")
+
 if failures > 0 {
     print("\(failures) app policy check(s) failed")
     exit(1)
