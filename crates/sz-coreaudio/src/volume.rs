@@ -91,8 +91,13 @@ unsafe extern "C" {
     fn sz_ca_volume_get(device_id: u32, first: u32, count: u32, out_scalar: *mut f32) -> bool;
     fn sz_ca_volume_set(device_id: u32, first: u32, count: u32, scalar: f32) -> bool;
     fn sz_ca_find_device_by_uid(uid: *const core::ffi::c_char) -> u32;
+    fn sz_ca_session_configure_volume(session: *mut crate::RawSession, first: u32, count: u32);
     fn sz_ca_session_take_key_volume(session: *mut crate::RawSession, out_scalar: *mut f32)
     -> bool;
+    fn sz_ca_session_take_applied_key_volume(
+        session: *mut crate::RawSession,
+        out_scalar: *mut f32,
+    ) -> bool;
     fn sz_ca_session_publish_volume(session: *mut crate::RawSession, settable: bool, scalar: f32);
     fn sz_ca_count_stream_channels(
         device_id: u32,
@@ -130,11 +135,27 @@ fn write(device_id: u32, hv: HardwareVolume, v: VolumeScalar) -> bool {
 }
 
 impl crate::AudioSession {
-    /// The level the volume keys (or Control Center) set on `Sound Zero` since the last call.
+    /// Configures the output device's hardware volume elements so the `CoreAudio` listener queue
+    /// can forward volume-key presses immediately without waiting for the 20 Hz UI timer.
+    pub fn configure_volume(&mut self, hv: Option<HardwareVolume>) {
+        let (first, count) = hv.map_or((0, 0), HardwareVolume::elements);
+        unsafe { sz_ca_session_configure_volume(self.raw, first, count) }
+    }
+
+    /// The level the volume keys (or Control Center) set on `Sound Zero` since the last call
+    /// (fallback when not already forwarded by the `CoreAudio` listener queue).
     pub fn take_key_volume(&mut self) -> Option<VolumeScalar> {
         let mut v = 0.0_f32;
         let changed = unsafe { sz_ca_session_take_key_volume(self.raw, &raw mut v) };
         if changed { VolumeScalar::new(v) } else { None }
+    }
+
+    /// The level the `CoreAudio` listener queue already forwarded to the output device since the
+    /// last call, so the Main thread can arm `VolumeSettle` and mirror it to the UI/HUD.
+    pub fn take_applied_key_volume(&mut self) -> Option<VolumeScalar> {
+        let mut v = 0.0_f32;
+        let applied = unsafe { sz_ca_session_take_applied_key_volume(self.raw, &raw mut v) };
+        if applied { VolumeScalar::new(v) } else { None }
     }
 
     /// Mirrors the output device's volume into the driver's volume control; `None` makes the
@@ -202,7 +223,9 @@ pub fn sync_keys(
             device.and_then(|(id, hv)| read(id, hv))
         };
     };
+    session.configure_volume(device.map(|(_, hv)| hv));
     let key = session.take_key_volume();
+    let applied = session.take_applied_key_volume();
     let now = if let Some(k) = key {
         device.and_then(|(id, hv)| {
             if write(id, hv, k) {
@@ -213,6 +236,9 @@ pub fn sync_keys(
                 read(id, hv)
             }
         })
+    } else if let Some(k) = applied {
+        settle.record_write(k);
+        device.map(|_| k)
     } else if let Some(target) = settle.active_target() {
         device.map(|_| target)
     } else {

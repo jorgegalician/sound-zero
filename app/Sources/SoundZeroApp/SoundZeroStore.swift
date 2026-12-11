@@ -36,6 +36,7 @@ final class SoundZeroStore {
                 self?.tick()
             }
         }
+        timer?.tolerance = 0.005
     }
 
     func shutdown() {

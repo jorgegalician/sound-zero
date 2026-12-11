@@ -305,7 +305,7 @@ void *sz_watch_thread(void *arg) {
             dispatch_semaphore_wait(g_watch_wake, DISPATCH_TIME_FOREVER);
         } else {
             dispatch_semaphore_wait(
-                g_watch_wake, dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC));
+                g_watch_wake, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC));
         }
 
         sz_update_visibility();

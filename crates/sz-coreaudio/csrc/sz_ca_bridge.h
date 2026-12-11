@@ -93,8 +93,10 @@ typedef struct sz_ca_session {
     AudioObjectID previous_default_system_output;
     bool claimed_default_output;
     bool listeners_installed;
+    AudioObjectID virtual_device_id;
     dispatch_queue_t listener_queue;
     AudioObjectPropertyListenerBlock listener_block;
+    AudioObjectPropertyListenerBlock volume_listener_block;
     bool is_wireless;
     double sample_rate;
     uint32_t buffer_frames;
@@ -135,8 +137,16 @@ typedef struct sz_ca_session {
     _Atomic(int64_t) min_margin_frames;
     _Atomic(uint32_t) world_event_flags;
 
-    /* Volume keys <-> device volume mirror (`sz_ca_volume.c`), Main thread only. */
-    uint32_t key_volume_seq;
+    /* Volume keys <-> device volume mirror (`sz_ca_volume.c`).
+     * `hw_vol_*`, `key_volume_*` are atomic so the high-priority CoreAudio listener queue can
+     * forward volume keys to the physical output immediately without waiting for the 20 Hz UI
+     * timer. `seen_applied_volume_seq` and `published_volume_*` remain Main thread only. */
+    _Atomic(uint32_t) hw_vol_first;
+    _Atomic(uint32_t) hw_vol_count;
+    _Atomic(uint32_t) key_volume_seq;
+    _Atomic(uint32_t) key_volume_applied_seq;
+    _Atomic(uint32_t) key_volume_applied_bits;
+    uint32_t seen_applied_volume_seq;
     uint32_t published_volume_bits;
     bool published_volume_settable;
     bool published_volume_valid;
@@ -167,7 +177,11 @@ bool sz_ca_volume_get(uint32_t device_id, uint32_t first_element, uint32_t eleme
                       float *out_scalar);
 bool sz_ca_volume_set(uint32_t device_id, uint32_t first_element, uint32_t element_count,
                       float scalar);
+void sz_ca_session_configure_volume(sz_ca_session_t *session, uint32_t first_element,
+                                    uint32_t element_count);
+void sz_ca_forward_key_volume_now(sz_ca_session_t *session);
 bool sz_ca_session_take_key_volume(sz_ca_session_t *session, float *out_scalar);
+bool sz_ca_session_take_applied_key_volume(sz_ca_session_t *session, float *out_scalar);
 void sz_ca_session_publish_volume(sz_ca_session_t *session, bool settable, float scalar);
 
 /* Public C ABI consumed by `crates/sz-coreaudio/src/lib.rs`. */

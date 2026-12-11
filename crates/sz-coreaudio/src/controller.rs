@@ -222,6 +222,7 @@ impl LiveController {
                     self.last_callbacks = 0;
                     self.last_late = 0;
                     self.session = Some(sess);
+                    self.configure_session_volume(&devices, device_uid.as_str());
                     log.push(format!("opened {}", device_uid.as_str()));
                 }
                 ReconcileAction::StopHardwareDevice => {

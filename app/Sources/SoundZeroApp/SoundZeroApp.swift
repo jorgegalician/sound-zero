@@ -5,9 +5,17 @@ final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
+    private var activityToken: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = notification
+        // Prevent macOS App Nap from throttling background timers and dispatch queues when the
+        // workspace window is closed, so volume keys and audio control stay immediate while still
+        // allowing idle system sleep.
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Real-time audio routing and immediate hardware volume control"
+        )
         let ws = NSWorkspace.shared.notificationCenter
         sleepObserver = ws.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
@@ -32,6 +40,10 @@ final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
         if let o = sleepObserver { ws.removeObserver(o) }
         if let o = wakeObserver { ws.removeObserver(o) }
         if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
         MainActor.assumeIsolated {
             SoundZeroStore.shared.shutdown()
         }

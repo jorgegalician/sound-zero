@@ -5,6 +5,21 @@ use super::LiveController;
 use crate::volume::{self, HardwareVolume, VolumeScalar};
 
 impl LiveController {
+    /// Configures hardware volume elements on the active session for immediate listener forwarding.
+    pub(super) fn configure_session_volume(
+        &mut self,
+        devices: &[crate::AudioDeviceInfo],
+        uid: &str,
+    ) {
+        if let Some(ref mut sess) = self.session {
+            let hv = devices
+                .iter()
+                .find(|d| d.uid == uid)
+                .and_then(|d| d.hardware_volume);
+            sess.configure_volume(hv);
+        }
+    }
+
     /// Applies pending volume-key presses to `device` and returns its current volume.
     pub fn sync_device_volume(
         &mut self,
