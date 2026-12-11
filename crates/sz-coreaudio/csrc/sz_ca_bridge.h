@@ -12,6 +12,7 @@
 #include "sz_shared_layout.h"
 
 #include <CoreAudio/CoreAudio.h>
+#include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -83,17 +84,21 @@ typedef struct sz_ca_session {
     mach_port_t mem_entry;
     pthread_t pulse_thread;
     _Atomic(bool) pulsing;
+    bool attached;
 
     /* CoreAudio hardware I/O (`sz_ca_engine.c`) */
     AudioObjectID device_id;
     AudioDeviceIOProcID io_proc_id;
     AudioObjectID previous_default_output;
+    AudioObjectID previous_default_system_output;
     bool claimed_default_output;
     bool listeners_installed;
+    dispatch_queue_t listener_queue;
+    AudioObjectPropertyListenerBlock listener_block;
     bool is_wireless;
-    void *audio_workgroup;
     double sample_rate;
     uint32_t buffer_frames;
+    uint32_t hw_latency_frames;
     double ticks_per_sec;
     double nominal_tpf;
     uint64_t publish_interval_ticks;
@@ -181,10 +186,13 @@ int32_t sz_ca_session_start(const char *device_uid,
 void sz_ca_session_stop(sz_ca_session_t *session);
 bool sz_ca_session_claim_system_output(sz_ca_session_t *session);
 void sz_ca_session_restore_system_output(sz_ca_session_t *session);
+void sz_ca_session_disarm_restore(sz_ca_session_t *session);
+bool sz_ca_is_default_output_sound_zero(void);
+bool sz_ca_is_virtual_device_visible(void);
 void sz_ca_session_set_requested_safety(sz_ca_session_t *session, uint32_t safety_frames);
+void sz_ca_session_set_plugin_latency(sz_ca_session_t *session, uint32_t plugin_latency_frames);
 uint32_t sz_ca_session_take_world_events(sz_ca_session_t *session);
 void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *session, sz_ca_telemetry_t *out);
-void *sz_ca_session_workgroup(const sz_ca_session_t *session);
 void sz_ca_install_stop_signals(void);
 bool sz_ca_stop_requested(void);
 

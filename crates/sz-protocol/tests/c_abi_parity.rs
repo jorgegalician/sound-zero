@@ -63,6 +63,8 @@ fn rust_table() -> BTreeMap<String, String> {
     field!(m, "sz_app_state_t", RawAppState, volume_seq);
     field!(m, "sz_app_state_t", RawAppState, volume_scalar_bits);
     field!(m, "sz_app_state_t", RawAppState, volume_settable);
+    field!(m, "sz_app_state_t", RawAppState, reported_latency_frames);
+    field!(m, "sz_app_state_t", RawAppState, hardware_sample_rate_bits);
     field!(m, "sz_driver_state_t", RawDriverState, write_end);
     field!(m, "sz_driver_state_t", RawDriverState, sample_rate_bits);
     field!(m, "sz_driver_state_t", RawDriverState, cycles_written);

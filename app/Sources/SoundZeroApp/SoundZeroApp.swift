@@ -1,20 +1,5 @@
 import AppKit
-import CSoundZeroFFI
-import Darwin
 import SwiftUI
-
-@main
-enum SoundZeroMain {
-    static func main() {
-        let args = CommandLine.arguments
-        if let idx = args.firstIndex(of: "--sz-scan-vst3"), idx + 1 < args.count {
-            let path = args[idx + 1]
-            let rc = path.withCString { sz_app_run_vst3_scan_child($0) }
-            Darwin.exit(rc)
-        }
-        SoundZeroApp.main()
-    }
-}
 
 final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
     private var sleepObserver: NSObjectProtocol?
@@ -53,6 +38,7 @@ final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+@main
 struct SoundZeroApp: App {
     @NSApplicationDelegateAdaptor(SoundZeroAppDelegate.self) private var appDelegate
     @State private var store = SoundZeroStore.shared

@@ -1,13 +1,17 @@
 fn main() {
     println!("cargo:rerun-if-changed=csrc/sz_plugin_abi.h");
     println!("cargo:rerun-if-changed=csrc/sz_au_host.c");
+    println!("cargo:rerun-if-changed=csrc/sz_crash_guard.c");
     println!("cargo:rerun-if-changed=csrc/sz_vst3_support.hpp");
+    println!("cargo:rerun-if-changed=csrc/sz_vst3_internal.hpp");
     println!("cargo:rerun-if-changed=csrc/sz_vst3_host.cpp");
+    println!("cargo:rerun-if-changed=csrc/sz_vst3_params.cpp");
     println!("cargo:rerun-if-changed=csrc/sz_plugin_ui.mm");
 
-    // 1. Native macOS Audio Unit host (C11, AudioToolbox)
+    // 1. Native macOS Audio Unit host + RT crash guard (C11, AudioToolbox)
     cc::Build::new()
         .file("csrc/sz_au_host.c")
+        .file("csrc/sz_crash_guard.c")
         .include("csrc")
         .std("c11")
         .flag("-mmacosx-version-min=15.0")
@@ -20,6 +24,7 @@ fn main() {
     cc::Build::new()
         .cpp(true)
         .file("csrc/sz_vst3_host.cpp")
+        .file("csrc/sz_vst3_params.cpp")
         .file("csrc/sz_plugin_ui.mm")
         .file("../../third_party/vst3/pluginterfaces/base/funknown.cpp")
         .file("../../third_party/vst3/pluginterfaces/base/coreiids.cpp")

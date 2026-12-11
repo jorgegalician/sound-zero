@@ -48,11 +48,36 @@ bool sz_ca_volume_get(uint32_t device_id, uint32_t first_element, uint32_t eleme
 bool sz_ca_volume_set(uint32_t device_id, uint32_t first_element, uint32_t element_count,
                       float scalar) {
     if (element_count == 0 || !(scalar >= 0.0f && scalar <= 1.0f)) return false;
+    /* Preserve L/R balance on stereo writes when a non-zero balance exists. */
+    float ratios[2] = {1.0f, 1.0f};
+    if (element_count == 2) {
+        float cur[2] = {0.0f, 0.0f};
+        bool both_ok = true;
+        for (uint32_t i = 0; i < 2; ++i) {
+            AudioObjectPropertyAddress a = {kAudioDevicePropertyVolumeScalar,
+                                            kAudioObjectPropertyScopeOutput, first_element + i};
+            UInt32 sz = sizeof(cur[i]);
+            if (AudioObjectGetPropertyData((AudioObjectID)device_id, &a, 0, NULL, &sz, &cur[i]) !=
+                noErr) {
+                both_ok = false;
+                break;
+            }
+        }
+        const float loudest = cur[0] > cur[1] ? cur[0] : cur[1];
+        if (both_ok && loudest > 1e-4f) {
+            ratios[0] = cur[0] / loudest;
+            ratios[1] = cur[1] / loudest;
+            if (ratios[0] < 0.0f) ratios[0] = 0.0f;
+            if (ratios[0] > 1.0f) ratios[0] = 1.0f;
+            if (ratios[1] < 0.0f) ratios[1] = 0.0f;
+            if (ratios[1] > 1.0f) ratios[1] = 1.0f;
+        }
+    }
     bool ok = true;
     for (uint32_t i = 0; i < element_count; ++i) {
         AudioObjectPropertyAddress a = {kAudioDevicePropertyVolumeScalar,
                                         kAudioObjectPropertyScopeOutput, first_element + i};
-        Float32 v = scalar;
+        Float32 v = (element_count == 2) ? (scalar * ratios[i]) : scalar;
         ok = (AudioObjectSetPropertyData((AudioObjectID)device_id, &a, 0, NULL, sizeof(v), &v) ==
               noErr) && ok;
     }
@@ -66,6 +91,8 @@ bool sz_ca_session_take_key_volume(sz_ca_session_t *s, float *out_scalar) {
                                               memory_order_acquire);
     if (seq == s->key_volume_seq) return false;
     s->key_volume_seq = seq;
+    /* Force the next publish so quantized or rejected hardware writes snap the HUD back. */
+    s->published_volume_valid = false;
     const uint32_t bits = atomic_load_explicit(
         (_Atomic uint32_t *)&s->block->driver.volume_scalar_bits, memory_order_relaxed);
     float v = 0.0f;

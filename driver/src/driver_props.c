@@ -24,6 +24,9 @@ static OSStatus out_bytes(sz_prop_out_t out, const void *src, UInt32 bytes) {
     return kAudioHardwareNoError;
 }
 
+static OSStatus out_u32(sz_prop_out_t out, UInt32 v) { return out_bytes(out, &v, sizeof(v)); }
+static OSStatus out_cfstr(sz_prop_out_t out, CFStringRef s) { return out_bytes(out, &s, sizeof(s)); }
+
 static OSStatus out_array(sz_prop_out_t out, const void *src, UInt32 elem_size, UInt32 count) {
     UInt32 fit = count;
     if (out.data) {
@@ -52,22 +55,10 @@ static AudioStreamBasicDescription make_stream_format(Float64 rate) {
 static OSStatus get_plugin_prop(AudioObjectPropertySelector sel, UInt32 qual_size,
                                 const void *qual, sz_prop_out_t out) {
     switch (sel) {
-    case kAudioObjectPropertyBaseClass: {
-        AudioClassID v = kAudioObjectClassID;
-        return out_bytes(out, &v, sizeof(v));
-    }
-    case kAudioObjectPropertyClass: {
-        AudioClassID v = kAudioPlugInClassID;
-        return out_bytes(out, &v, sizeof(v));
-    }
-    case kAudioObjectPropertyOwner: {
-        AudioObjectID v = kAudioObjectUnknown;
-        return out_bytes(out, &v, sizeof(v));
-    }
-    case kAudioObjectPropertyManufacturer: {
-        CFStringRef s = CFSTR(SZ_DEVICE_NAME);
-        return out_bytes(out, &s, sizeof(s));
-    }
+    case kAudioObjectPropertyBaseClass: return out_u32(out, kAudioObjectClassID);
+    case kAudioObjectPropertyClass: return out_u32(out, kAudioPlugInClassID);
+    case kAudioObjectPropertyOwner: return out_u32(out, kAudioObjectUnknown);
+    case kAudioObjectPropertyManufacturer: return out_cfstr(out, CFSTR(SZ_DEVICE_NAME));
     case kAudioObjectPropertyOwnedObjects:
     case kAudioPlugInPropertyDeviceList: {
         AudioObjectID d = SZ_OBJ_DEVICE;
@@ -81,34 +72,18 @@ static OSStatus get_plugin_prop(AudioObjectPropertySelector sel, UInt32 qual_siz
                               : kAudioObjectUnknown;
         return out_bytes(out, &d, sizeof(d));
     }
-    case kAudioPlugInPropertyResourceBundle: {
-        CFStringRef s = CFSTR("");
-        return out_bytes(out, &s, sizeof(s));
-    }
-    default:
-        return kAudioHardwareUnknownPropertyError;
+    case kAudioPlugInPropertyResourceBundle: return out_cfstr(out, CFSTR(""));
+    default: return kAudioHardwareUnknownPropertyError;
     }
 }
 
 static OSStatus get_device_prop(const AudioObjectPropertyAddress *a, sz_prop_out_t out) {
     switch (a->mSelector) {
-    case kAudioObjectPropertyBaseClass: {
-        AudioClassID v = kAudioObjectClassID;
-        return out_bytes(out, &v, sizeof(v));
-    }
-    case kAudioObjectPropertyClass: {
-        AudioClassID v = kAudioDeviceClassID;
-        return out_bytes(out, &v, sizeof(v));
-    }
-    case kAudioObjectPropertyOwner: {
-        AudioObjectID v = SZ_OBJ_PLUGIN;
-        return out_bytes(out, &v, sizeof(v));
-    }
+    case kAudioObjectPropertyBaseClass: return out_u32(out, kAudioObjectClassID);
+    case kAudioObjectPropertyClass: return out_u32(out, kAudioDeviceClassID);
+    case kAudioObjectPropertyOwner: return out_u32(out, SZ_OBJ_PLUGIN);
     case kAudioObjectPropertyName:
-    case kAudioObjectPropertyManufacturer: {
-        CFStringRef s = CFSTR(SZ_DEVICE_NAME);
-        return out_bytes(out, &s, sizeof(s));
-    }
+    case kAudioObjectPropertyManufacturer: return out_cfstr(out, CFSTR(SZ_DEVICE_NAME));
     case kAudioObjectPropertyOwnedObjects:
     case kAudioDevicePropertyStreams: {
         if (a->mScope == kAudioObjectPropertyScopeInput) {
@@ -119,46 +94,33 @@ static OSStatus get_device_prop(const AudioObjectPropertyAddress *a, sz_prop_out
                          a->mSelector == kAudioObjectPropertyOwnedObjects ? 2u : 1u);
     }
     case kAudioObjectPropertyControlList: {
+        if (a->mScope == kAudioObjectPropertyScopeInput) {
+            return out_array(out, NULL, sizeof(AudioObjectID), 0);
+        }
         AudioObjectID c = SZ_OBJ_VOLUME;
         return out_array(out, &c, sizeof(c), 1);
     }
-    case kAudioDevicePropertyDeviceUID: {
-        CFStringRef s = CFSTR(SZ_DEVICE_UID);
-        return out_bytes(out, &s, sizeof(s));
-    }
-    case kAudioDevicePropertyModelUID: {
-        CFStringRef s = CFSTR(SZ_DEVICE_MODEL_UID);
-        return out_bytes(out, &s, sizeof(s));
-    }
-    case kAudioDevicePropertyTransportType: {
-        UInt32 v = kAudioDeviceTransportTypeVirtual;
-        return out_bytes(out, &v, sizeof(v));
-    }
+    case kAudioDevicePropertyDeviceUID: return out_cfstr(out, CFSTR(SZ_DEVICE_UID));
+    case kAudioDevicePropertyModelUID: return out_cfstr(out, CFSTR(SZ_DEVICE_MODEL_UID));
+    case kAudioDevicePropertyTransportType: return out_u32(out, kAudioDeviceTransportTypeVirtual);
     case kAudioDevicePropertyRelatedDevices: {
         AudioObjectID d = SZ_OBJ_DEVICE;
         return out_array(out, &d, sizeof(d), 1);
     }
-    case kAudioDevicePropertyClockDomain:
-    case kAudioDevicePropertyLatency: {
-        UInt32 v = 0;
-        return out_bytes(out, &v, sizeof(v));
-    }
+    case kAudioDevicePropertyClockDomain: return out_u32(out, 0u);
+    case kAudioDevicePropertyLatency:
+        return out_u32(out, (a->mScope == kAudioObjectPropertyScopeInput) ? 0u : atomic_load(&g_latency));
     case kAudioDevicePropertyDeviceIsAlive:
     case kAudioDevicePropertyDeviceCanBeDefaultDevice:
-    case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: {
-        UInt32 v = 1;
-        return out_bytes(out, &v, sizeof(v));
-    }
+    case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: return out_u32(out, 1u);
     case kAudioDevicePropertyDeviceIsRunning: {
         pthread_mutex_lock(&g_mutex);
         UInt32 v = g_io_count > 0 ? 1u : 0u;
         pthread_mutex_unlock(&g_mutex);
-        return out_bytes(out, &v, sizeof(v));
+        return out_u32(out, v);
     }
-    case kAudioDevicePropertySafetyOffset: {
-        UInt32 v = (a->mScope == kAudioObjectPropertyScopeInput) ? 0u : atomic_load(&g_safety);
-        return out_bytes(out, &v, sizeof(v));
-    }
+    case kAudioDevicePropertySafetyOffset:
+        return out_u32(out, (a->mScope == kAudioObjectPropertyScopeInput) ? 0u : atomic_load(&g_safety));
     case kAudioDevicePropertyNominalSampleRate: {
         Float64 r = atomic_load(&g_rate);
         return out_bytes(out, &r, sizeof(r));
@@ -168,20 +130,13 @@ static OSStatus get_device_prop(const AudioObjectPropertyAddress *a, sz_prop_out
         for (UInt32 i = 0; i < kSzRateCount; ++i) ranges[i] = (AudioValueRange){kSzRates[i], kSzRates[i]};
         return out_array(out, ranges, sizeof(AudioValueRange), kSzRateCount);
     }
-    case kAudioDevicePropertyIsHidden: {
-        UInt32 v = atomic_load(&g_hidden) ? 1u : 0u;
-        return out_bytes(out, &v, sizeof(v));
-    }
-    case kAudioDevicePropertyZeroTimeStampPeriod: {
-        UInt32 p = atomic_load(&g_zero_period);
-        return out_bytes(out, &p, sizeof(p));
-    }
+    case kAudioDevicePropertyIsHidden: return out_u32(out, atomic_load(&g_hidden) ? 1u : 0u);
+    case kAudioDevicePropertyZeroTimeStampPeriod: return out_u32(out, atomic_load(&g_zero_period));
     case kAudioDevicePropertyPreferredChannelsForStereo: {
         UInt32 ch[2] = {1, 2};
         return out_array(out, ch, sizeof(UInt32), 2);
     }
-    default:
-        return kAudioHardwareUnknownPropertyError;
+    default: return kAudioHardwareUnknownPropertyError;
     }
 }
 

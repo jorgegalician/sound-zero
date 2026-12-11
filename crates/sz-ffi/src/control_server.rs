@@ -3,9 +3,10 @@
 //! capped handler thread that ONLY reads/writes socket frames and passes requests over an `mpsc`
 //! channel; the Main thread drains and executes all mutations (single writer — Invariant I6).
 
-use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +19,14 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(20);
 const MAX_CONCURRENT_CLIENTS: usize = 4;
+const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+const LOCK_EX_NB: i32 = 2 | 4; // LOCK_EX (2) | LOCK_NB (4) on macOS/BSD
+
+unsafe extern "C" {
+    fn geteuid() -> u32;
+    fn getpeereid(fd: i32, euid: *mut u32, egid: *mut u32) -> i32;
+    fn flock(fd: i32, operation: i32) -> i32;
+}
 
 pub(crate) struct ControlRequest {
     pub raw_json: String,
@@ -27,6 +36,7 @@ pub(crate) struct ControlRequest {
 /// Owner-only (`0600`) Unix domain socket control server drained on the Main thread.
 pub struct ControlServer {
     path: PathBuf,
+    _lock_file: File,
     shutdown: Arc<AtomicBool>,
     rx: Receiver<ControlRequest>,
     thread: Option<JoinHandle<()>>,
@@ -60,18 +70,59 @@ fn bind_private(path: &Path) -> std::io::Result<UnixListener> {
     bound
 }
 
+fn peer_is_same_user(stream: &UnixStream) -> bool {
+    let mut peer_user: u32 = u32::MAX;
+    let mut peer_group: u32 = u32::MAX;
+    let rc = unsafe { getpeereid(stream.as_raw_fd(), &raw mut peer_user, &raw mut peer_group) };
+    rc == 0 && peer_user == unsafe { geteuid() }
+}
+
+fn acquire_startup_lock(sock_path: &Path) -> std::io::Result<File> {
+    let parent = sock_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut lock_os = sock_path.as_os_str().to_os_string();
+    lock_os.push(".lock");
+    let lock_path = PathBuf::from(lock_os);
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock_path)?;
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX_NB) } != 0 {
+        return Err(std::io::Error::new(
+            ErrorKind::AddrInUse,
+            "another Sound Zero instance holds control.sock.lock",
+        ));
+    }
+    Ok(file)
+}
+
 fn serve_client(
     mut stream: UnixStream,
     tx: &Sender<ControlRequest>,
     shutdown: &AtomicBool,
 ) -> Option<()> {
+    if !peer_is_same_user(&stream) {
+        return None;
+    }
     // BSD `accept()` inherits `O_NONBLOCK` from the listener; timeouts only apply to blocking fds.
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
     let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line).ok()?;
-    if line.trim().is_empty() {
+    let mut capped = BufReader::new(&stream).take(MAX_REQUEST_BYTES + 1);
+    let n = capped.read_line(&mut line).ok()?;
+    if n == 0 || line.trim().is_empty() {
+        return None;
+    }
+    if u64::try_from(line.len()).unwrap_or(u64::MAX) > MAX_REQUEST_BYTES || !line.ends_with('\n') {
+        let _ = writeln!(
+            stream,
+            r#"{{"ok":false,"error":"request too large or unterminated"}}"#
+        );
+        let _ = stream.flush();
         return None;
     }
     let (reply_tx, reply_rx) = mpsc::channel::<String>();
@@ -96,9 +147,10 @@ fn serve_client(
 }
 
 impl ControlServer {
-    /// Starts the server. Fails with `AddrInUse` (leaving the socket untouched) when another live
-    /// instance already answers on `path`; a stale socket file from a crashed run is replaced.
+    /// Starts the server. Acquires an exclusive `flock` startup guard and fails with `AddrInUse`
+    /// when another live instance already owns `path`; a stale socket from a crash is replaced.
     pub fn start_at(path: PathBuf) -> std::io::Result<Self> {
+        let lock_file = acquire_startup_lock(&path)?;
         if UnixStream::connect(&path).is_ok() {
             return Err(std::io::Error::new(
                 ErrorKind::AddrInUse,
@@ -142,6 +194,7 @@ impl ControlServer {
 
         Ok(Self {
             path,
+            _lock_file: lock_file,
             shutdown,
             rx,
             thread: Some(thread),

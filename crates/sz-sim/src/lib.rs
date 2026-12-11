@@ -62,6 +62,7 @@ pub struct SimSummary {
 struct SimEnv {
     rng: SimRng,
     now_ms: u64,
+    attach_ms: u64,
     app_alive: bool,
     crash_started_ms: Option<u64>,
     primary_uid: DeviceUid,
@@ -152,8 +153,10 @@ impl SimEnv {
                     // inside the attach grace window), so a coreaudiod restart cannot wedge.
                     self.world.driver_attached = true;
                     self.world.virtual_device_visible = true;
+                    self.attach_ms = self.now_ms;
                     self.shm.app.clean_detach = 0;
                     self.shm.app.app_pulse_ticks = self.now_ms;
+                    self.shm.app.clock_heartbeat_ticks = self.now_ms;
                 }
                 ReconcileAction::OpenHardwareDevice {
                     device_uid,
@@ -180,7 +183,12 @@ impl SimEnv {
     fn driver_tick(&mut self, seed: u64, max_silence_window_ms: &mut u64) -> Result<(), String> {
         let san = SanitizedAppState::decode_untrusted(&self.shm, 500.0)
             .map_err(|e| format!("I3 violated: driver decode failed: {e:?}"))?;
-        let visible = san.should_device_be_visible(self.now_ms, san.app_pulse_ticks);
+        let visible = san.should_device_be_visible(
+            self.now_ms,
+            san.app_pulse_ticks,
+            san.clock_heartbeat_ticks,
+            self.attach_ms,
+        );
         if self.world.virtual_device_visible && !visible {
             self.world.virtual_device_visible = false;
             self.world.system_output_is_sound_zero = false;
@@ -197,8 +205,10 @@ impl SimEnv {
                 }
             }
             self.app_alive = true;
+            self.attach_ms = self.now_ms;
             self.shm.app.clean_detach = 0;
             self.shm.app.app_pulse_ticks = self.now_ms;
+            self.shm.app.clock_heartbeat_ticks = self.now_ms;
             self.world.virtual_device_visible = true;
         }
         Ok(())
@@ -245,11 +255,13 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
         driver: RawDriverState::zeroed(),
     };
     shm.app.app_pulse_ticks = 1;
+    shm.app.clock_heartbeat_ticks = 1;
     shm.app.requested_safety_frames = 96;
 
     let mut env = SimEnv {
         rng: SimRng::new(seed),
         now_ms: 0,
+        attach_ms: 1,
         app_alive: true,
         crash_started_ms: None,
         primary_uid,
@@ -271,6 +283,7 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
         if env.app_alive {
             if env.now_ms.is_multiple_of(200) {
                 env.shm.app.app_pulse_ticks = env.now_ms;
+                env.shm.app.clock_heartbeat_ticks = env.now_ms;
                 env.trace
                     .push(SimEvent::HeartbeatSent { now_ms: env.now_ms });
             }
@@ -320,6 +333,7 @@ mod tests {
         let mut env = SimEnv {
             rng: SimRng::new(7),
             now_ms: 1_000,
+            attach_ms: 1,
             app_alive: true,
             crash_started_ms: None,
             primary_uid: primary_uid.clone(),
@@ -355,36 +369,31 @@ mod tests {
 
     #[test]
     fn simulation_runs_include_coreaudiod_restarts() {
-        let restarts = (1_u64..=64)
+        let restarts: usize = (1_u64..=64)
             .filter_map(|seed| run_seeded_simulation(seed, 400).ok())
             .flat_map(|s| s.trace)
             .filter(|e| matches!(e, SimEvent::CoreAudioRestarted { .. }))
             .count();
-        assert!(
-            restarts > 0,
-            "fault schedule never exercised a coreaudiod restart"
-        );
+        assert!(restarts > 0, "no coreaudiod restart exercised");
     }
 
     #[test]
     fn simulation_replay_is_bit_identical_for_same_seed() {
-        let a = run_seeded_simulation(0xC0FF_EE42, 300);
-        let b = run_seeded_simulation(0xC0FF_EE42, 300);
-        assert_eq!(a, b);
+        assert_eq!(
+            run_seeded_simulation(0xC0FF_EE42, 300),
+            run_seeded_simulation(0xC0FF_EE42, 300)
+        );
     }
 
     #[test]
     fn safety_tuner_recovers_from_burst_underruns_and_tightens_back() {
-        let min_frames = 80;
         let mut tuner =
-            sz_dsp::SafetyOffsetTuner::new(sz_protocol::SafetyOffsetFrames::clamp(96), min_frames);
+            sz_dsp::SafetyOffsetTuner::new(sz_protocol::SafetyOffsetFrames::clamp(96), 80);
         let raised = tuner.on_underrun();
         assert_eq!(raised.frames(), 112);
-
         for _ in 0..8_500 {
             let _ = tuner.on_clean_callback();
         }
-        assert!(tuner.current().frames() < raised.frames());
-        assert!(tuner.current().frames() >= min_frames);
+        assert!(tuner.current().frames() < raised.frames() && tuner.current().frames() >= 80);
     }
 }

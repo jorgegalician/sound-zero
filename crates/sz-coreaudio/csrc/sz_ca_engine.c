@@ -7,7 +7,6 @@
 
 #include <mach/mach_time.h>
 #include <math.h>
-#include <os/workgroup.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,8 +21,9 @@ static uint64_t f64_to_bits(double v) {
 static _Atomic(uint32_t) g_epoch_counter = 0;
 
 static void publish_clock_if_due(sz_ca_session_t *s, const AudioTimeStamp *out_time) {
-    if (s->have_first_clock && out_time->mSampleTime < s->first_sample) {
-        s->have_first_clock = false; /* device sample timeline went backwards (reset/overload) */
+    if (s->have_first_clock &&
+        (out_time->mSampleTime < s->first_sample || out_time->mHostTime < s->first_host)) {
+        s->have_first_clock = false; /* device sample/host timeline went backwards (reset/overload) */
     }
     if (!s->have_first_clock) {
         uint32_t e = (uint32_t)(mach_absolute_time() >> 16) +
@@ -38,7 +38,14 @@ static void publish_clock_if_due(sz_ca_session_t *s, const AudioTimeStamp *out_t
     const double ds = out_time->mSampleTime - s->first_sample;
     double tpf = s->nominal_tpf;
     if (ds >= 2.0 * s->sample_rate && out_time->mHostTime > s->first_host) {
-        tpf = (double)(out_time->mHostTime - s->first_host) / ds;
+        const double est = (double)(out_time->mHostTime - s->first_host) / ds;
+        if (isfinite(est) && est > s->nominal_tpf * 0.995 && est < s->nominal_tpf * 1.005) {
+            tpf = est;
+        } else {
+            /* Transient hiccup pushed cumulative slope outside +-0.5% slave band: re-anchor. */
+            s->first_sample = out_time->mSampleTime;
+            s->first_host = out_time->mHostTime;
+        }
     }
     sz_shared_block_t *b = s->block;
     _Atomic uint32_t *seq_p = (_Atomic uint32_t *)&b->app.anchor_seq;
@@ -268,12 +275,16 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
     s->sample_rate = rate > 0.0 ? rate : 48000.0;
     s->buffer_frames = actual_buf > 0 ? actual_buf : 64u;
 
-    os_workgroup_t wg = NULL;
-    if (sz_ca_get_prop(dev, kAudioDevicePropertyIOThreadOSWorkgroup,
-                       kAudioObjectPropertyScopeGlobal, &wg, sizeof(wg)) &&
-        wg) {
-        s->audio_workgroup = (void *)wg;
-    }
+    UInt32 hw_dev_lat = 0, hw_safety = 0;
+    sz_ca_get_prop(dev, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput,
+                   &hw_dev_lat, sizeof(hw_dev_lat));
+    sz_ca_get_prop(dev, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput,
+                   &hw_safety, sizeof(hw_safety));
+    s->hw_latency_frames = hw_dev_lat + hw_safety;
+    atomic_store_explicit((_Atomic uint32_t *)&s->block->app.reported_latency_frames,
+                          s->hw_latency_frames, memory_order_release);
+    atomic_store_explicit((_Atomic uint64_t *)&s->block->app.hardware_sample_rate_bits,
+                          f64_to_bits(s->sample_rate), memory_order_release);
 
     const AudioObjectID drv_dev = sz_ca_find_device_by_uid(SZ_DEVICE_UID);
     if (drv_dev != kAudioObjectUnknown) {
@@ -321,22 +332,20 @@ void sz_ca_session_stop(sz_ca_session_t *s) {
         (void)AudioDeviceDestroyIOProcID(s->device_id, s->io_proc_id);
         s->io_proc_id = NULL;
     }
-    if (s->audio_workgroup) {
-        os_release((os_workgroup_t)s->audio_workgroup);
-        s->audio_workgroup = NULL;
-    }
     sz_link_detach_block(s);
     free(s);
-}
-
-void *sz_ca_session_workgroup(const sz_ca_session_t *s) {
-    return s ? s->audio_workgroup : NULL;
 }
 
 void sz_ca_session_set_requested_safety(sz_ca_session_t *s, uint32_t safety_frames) {
     if (!s || !s->block) return;
     atomic_store_explicit((_Atomic uint32_t *)&s->block->app.requested_safety_frames,
                           safety_frames, memory_order_release);
+}
+
+void sz_ca_session_set_plugin_latency(sz_ca_session_t *s, uint32_t plugin_latency_frames) {
+    if (!s || !s->block) return;
+    atomic_store_explicit((_Atomic uint32_t *)&s->block->app.reported_latency_frames,
+                          s->hw_latency_frames + plugin_latency_frames, memory_order_release);
 }
 
 uint32_t sz_ca_session_take_world_events(sz_ca_session_t *s) {

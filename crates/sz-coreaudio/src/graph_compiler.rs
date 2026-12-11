@@ -18,6 +18,7 @@ pub fn compile_graph(
     pool: &mut PluginPool,
     rate: SampleRate,
 ) -> (CompiledGraph, Vec<ChannelPair>, Vec<Arc<AtomicOutputMeter>>) {
+    pool.clear_load_error();
     let mut hw_pairs = Vec::new();
     let mut hw_id_to_idx: Vec<(InputId, usize)> = Vec::new();
     for inp in &state.inputs {
@@ -52,6 +53,9 @@ pub fn compile_graph(
             atomic_meter: Some(atomic_meter),
         });
     }
+
+    let active_output_ids: Vec<_> = state.outputs.iter().map(|o| o.id.clone()).collect();
+    pool.retain_outputs(&active_output_ids);
 
     let graph = CompiledGraph::new(rate, 4096, state.global_bypass, outputs);
     (graph, hw_pairs, meters)

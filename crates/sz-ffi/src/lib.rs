@@ -15,11 +15,12 @@ use crate::tick::{
 };
 use core::ffi::{CStr, c_char};
 use std::ffi::CString;
-use std::path::Path;
 use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::plugin_pool::app_support_dir;
-use sz_host::safe_mode::take_crashed_plugin_id;
-use sz_host::scanner::{list_au_plugins, list_vst3_plugins_safe, scan_vst3_bundle_in_process};
+use sz_host::safe_mode::{
+    clear_active_plugins_sentinel, install_rt_crash_guard, take_crashed_plugin_id,
+};
+use sz_host::scanner::{list_au_plugins, list_vst3_plugins_safe};
 use sz_model::reducer::{Event, reduce};
 
 /// Opaque live application handle owned by the `SwiftUI` host on the Main thread.
@@ -34,18 +35,18 @@ pub struct SzApp {
 #[unsafe(no_mangle)]
 pub extern "C" fn sz_app_new() -> *mut SzApp {
     let mut state = load_persisted_state();
-    // Invariant I7: if a plug-in crashed the previous launch mid-load, block it automatically.
-    if let Some(crashed_id) = take_crashed_plugin_id(&app_support_dir())
-        && let Ok((next, _)) = reduce(
-            &state,
-            Event::RecordPluginCrash {
-                plugin_id: crashed_id,
-            },
-        )
+    // Invariant I7: if a plug-in crashed the previous launch mid-load, UI/state call, or RT
+    // render, `loading_plugin.txt` identifies that exact plug-in so we blocklist only it.
+    // Discard any legacy `active_plugins.txt` without over-blocklisting healthy plug-ins.
+    let support_dir = app_support_dir();
+    clear_active_plugins_sentinel(&support_dir);
+    if let Some(plugin_id) = take_crashed_plugin_id(&support_dir)
+        && let Ok((next, _)) = reduce(&state, Event::RecordPluginCrash { plugin_id })
     {
         state = next;
         persist_state(&state);
     }
+    install_rt_crash_guard(&support_dir);
     let claim = state.consent == sz_model::ConsentState::Granted;
     let mut controller = LiveController::new(state, claim);
     if claim {
@@ -75,6 +76,7 @@ pub unsafe extern "C" fn sz_app_free(app: *mut SzApp) {
         let boxed = unsafe { Box::from_raw(app) };
         let live_snapshot = boxed.controller.snapshot_state_with_live_plugins();
         persist_state(&live_snapshot);
+        clear_active_plugins_sentinel(&app_support_dir());
         drop(boxed);
     }
 }
@@ -84,8 +86,8 @@ fn full_tick_json(a: &mut SzApp) -> Option<String> {
     build_tick_json(&mut a.controller, &mut a.ui_sync, a.quit_requested, false)
 }
 
-fn build_diagnostics_value(a: &mut SzApp) -> serde_json::Value {
-    let snap = a.controller.tick();
+fn build_diagnostics_value(a: &SzApp) -> serde_json::Value {
+    let snap = a.controller.snapshot_readonly();
     let live_state = a.controller.snapshot_state_with_live_plugins();
     serde_json::json!({
         "product": "Sound Zero",
@@ -105,6 +107,26 @@ fn drain_control_requests(a: &mut SzApp) {
         let reply = handle_control_json(a, &req.raw_json);
         let _ = req.reply.send(reply);
     }
+}
+
+/// Allowlist of safe remote-control commands accepted over `control.sock` (Invariant I5 & I8).
+/// Explicitly refuses consent grants (`GrantConsentAndStart`), arbitrary plugin loading
+/// (`AddPluginSlot`), unblocking, and UI editor commands over IPC.
+fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
+    matches!(
+        cmd,
+        UiCommand::SelectDevice { .. }
+            | UiCommand::SetBufferFrames { .. }
+            | UiCommand::SetGlobalBypass { .. }
+            | UiCommand::SetOutputBypass { .. }
+            | UiCommand::SetDeviceVolume { .. }
+            | UiCommand::TogglePluginSlotBypass { .. }
+            | UiCommand::SaveChainPreset { .. }
+            | UiCommand::DuplicateChainPreset { .. }
+            | UiCommand::ApplyChainPreset { .. }
+            | UiCommand::DeleteChainPreset { .. }
+            | UiCommand::PersistLiveState
+    )
 }
 
 fn handle_control_json(a: &mut SzApp, raw: &str) -> String {
@@ -137,15 +159,21 @@ fn handle_control_json(a: &mut SzApp, raw: &str) -> String {
                 return r#"{"ok":false,"error":"missing payload"}"#.to_owned();
             };
             match serde_json::from_value::<UiCommand>(payload.clone()) {
-                Ok(cmd) => match apply_ui_command(&mut a.controller, cmd) {
-                    Ok(()) => match full_tick_json(a)
-                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                    {
-                        Some(data) => serde_json::json!({"ok": true, "data": data}).to_string(),
-                        None => r#"{"ok":true}"#.to_owned(),
-                    },
-                    Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
-                },
+                Ok(cmd) => {
+                    if !is_allowed_over_control_sock(&cmd) {
+                        return r#"{"ok":false,"error":"command not permitted over control.sock"}"#
+                            .to_owned();
+                    }
+                    match apply_ui_command(&mut a.controller, cmd) {
+                        Ok(()) => match full_tick_json(a)
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                        {
+                            Some(data) => serde_json::json!({"ok": true, "data": data}).to_string(),
+                            None => r#"{"ok":true}"#.to_owned(),
+                        },
+                        Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+                    }
+                }
                 Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
             }
         }
@@ -246,29 +274,6 @@ pub unsafe extern "C" fn sz_app_diagnostics_json(app: *mut SzApp) -> *mut c_char
         return core::ptr::null_mut();
     };
     CString::new(json).map_or(core::ptr::null_mut(), CString::into_raw)
-}
-
-/// Runs inside an isolated child process (`SoundZero --sz-scan-vst3 <bundle>`) to safely
-/// probe a single `.vst3` bundle and emit JSON descriptors to stdout (Invariant I7).
-///
-/// # Safety
-/// `bundle_path` must be a valid NUL-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sz_app_run_vst3_scan_child(bundle_path: *const c_char) -> i32 {
-    if bundle_path.is_null() {
-        return 2;
-    }
-    let Ok(path) = (unsafe { CStr::from_ptr(bundle_path) }).to_str() else {
-        return 2;
-    };
-    let found = scan_vst3_bundle_in_process(Path::new(path));
-    match serde_json::to_string(&found) {
-        Ok(json) => {
-            println!("{json}");
-            0
-        }
-        Err(_) => 3,
-    }
 }
 
 /// Frees a C string returned by `sz_app_tick_json` or `sz_app_list_plugins_json`.

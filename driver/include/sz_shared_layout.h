@@ -64,7 +64,9 @@ typedef struct sz_app_state {
     uint32_t volume_seq;
     uint32_t volume_scalar_bits;
     uint32_t volume_settable; /* 1 when the output device has its own volume */
-    uint8_t _pad[60];
+    uint32_t reported_latency_frames; /* hardware device + safety + plugin latency from app */
+    uint64_t hardware_sample_rate_bits; /* IEEE-754 double bit pattern of active hardware rate */
+    uint8_t _pad[48];
 } sz_app_state_t;
 
 /* Cacheline-aligned driver-written state (128 bytes). */

@@ -47,6 +47,17 @@ impl AtomicOutputMeter {
     pub fn take_snapshot(&self) -> OutputMeterReading {
         let peak_left = f32::from_bits(self.peak_left_bits.swap(0, Ordering::Relaxed));
         let peak_right = f32::from_bits(self.peak_right_bits.swap(0, Ordering::Relaxed));
+        self.build_reading(peak_left, peak_right)
+    }
+
+    /// Reads current peak & LUFS-S without clearing the peak hold (for read-only IPC snapshots).
+    pub fn peek_snapshot(&self) -> OutputMeterReading {
+        let peak_left = f32::from_bits(self.peak_left_bits.load(Ordering::Relaxed));
+        let peak_right = f32::from_bits(self.peak_right_bits.load(Ordering::Relaxed));
+        self.build_reading(peak_left, peak_right)
+    }
+
+    fn build_reading(&self, peak_left: f32, peak_right: f32) -> OutputMeterReading {
         let mean_sq = f32::from_bits(self.mean_square_bits.load(Ordering::Relaxed));
         let max_peak = peak_left.max(peak_right);
         let peak_dbfs = linear_to_dbfs(max_peak);

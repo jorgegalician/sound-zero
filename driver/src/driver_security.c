@@ -121,10 +121,13 @@ static void remember_refusal(const audit_token_t *t) {
     g_refused_next = (g_refused_next + 1) % SZ_REFUSAL_SLOTS;
 }
 
-static void send_reply(const mach_msg_header_t *in, sz_attach_status_t st, uint32_t owner_uid) {
-    if (in->msgh_remote_port == MACH_PORT_NULL) return;
+static bool send_reply(const mach_msg_header_t *in, sz_attach_status_t st, uint32_t owner_uid) {
+    if (in->msgh_remote_port == MACH_PORT_NULL ||
+        MACH_MSGH_BITS_REMOTE(in->msgh_bits) != MACH_MSG_TYPE_PORT_SEND_ONCE) {
+        return false;
+    }
     sz_attach_reply_t r = {0};
-    r.header.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(in->msgh_bits), 0);
+    r.header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_PORT_SEND_ONCE, 0);
     r.header.msgh_size = sizeof(r);
     r.header.msgh_remote_port = in->msgh_remote_port;
     r.header.msgh_id = in->msgh_id + 100;
@@ -136,6 +139,7 @@ static void send_reply(const mach_msg_header_t *in, sz_attach_status_t st, uint3
                  MACH_PORT_NULL) != KERN_SUCCESS) {
         mach_msg_destroy(&r.header);
     }
+    return true;
 }
 
 void sz_update_visibility(void) {
@@ -154,10 +158,11 @@ void sz_update_visibility(void) {
     }
 }
 
-/* Replies (consuming the send-once right), then destroys every right/descriptor still in the message. */
+/* Replies only on send-once rights, then destroys every remaining right/descriptor in the message. */
 static void finish_msg(sz_attach_receive_t *m, sz_attach_status_t st, uint32_t owner_uid) {
-    send_reply(&m->msg.header, st, owner_uid);
-    m->msg.header.msgh_remote_port = MACH_PORT_NULL;
+    if (send_reply(&m->msg.header, st, owner_uid)) {
+        m->msg.header.msgh_remote_port = MACH_PORT_NULL;
+    }
     mach_msg_destroy(&m->msg.header);
 }
 
@@ -272,6 +277,7 @@ void *sz_attach_thread(void *arg) {
 
         atomic_store(&g_app_volume_seq, 0u); /* adopt the new session's volume on its first publish */
         atomic_store(&g_volume_settable, false);
+        atomic_store(&g_latency, 0u);
         uint32_t old_slot = 0;
         sz_shared_block_t *old = sz_block_swap_begin(&g_blocks, fresh, &old_slot);
         const mach_vm_size_t old_size = current_size;
@@ -297,24 +303,34 @@ void *sz_watch_thread(void *arg) {
         if (peek) sz_block_release(&g_blocks, slot);
         if (!peek) {
             dispatch_semaphore_wait(g_watch_wake, DISPATCH_TIME_FOREVER);
-        } else if (atomic_load_explicit(&g_hidden, memory_order_acquire)) {
-            dispatch_semaphore_wait(g_watch_wake, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
         } else {
-            usleep(150000);
+            dispatch_semaphore_wait(
+                g_watch_wake, dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC));
         }
 
-        uint32_t req = 0;
+        sz_update_visibility();
+        uint32_t req = 0, lat = 0;
         sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
         const bool has_blk = (blk != NULL);
         if (blk) {
-            atomic_store_explicit((_Atomic uint64_t *)&blk->driver.driver_pulse_ticks,
-                                  mach_absolute_time(), memory_order_release);
+            if (!atomic_load_explicit(&g_hidden, memory_order_acquire)) {
+                atomic_store_explicit((_Atomic uint64_t *)&blk->driver.driver_pulse_ticks,
+                                      mach_absolute_time(), memory_order_release);
+            }
             req = atomic_load_explicit(
                 (const _Atomic uint32_t *)&blk->app.requested_safety_frames, memory_order_acquire);
+            lat = atomic_load_explicit(
+                (const _Atomic uint32_t *)&blk->app.reported_latency_frames, memory_order_acquire);
+            if (lat > 65536u) lat = 65536u;
             sz_volume_poll_app(blk);
             sz_block_release(&g_blocks, slot);
         }
-        sz_update_visibility();
+        if (has_blk && atomic_exchange(&g_latency, lat) != lat && g_host) {
+            const AudioObjectPropertyAddress la = {
+                kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput,
+                kAudioObjectPropertyElementMain};
+            g_host->PropertiesChanged(g_host, SZ_OBJ_DEVICE, 1, &la);
+        }
         if (has_blk && g_host && req >= SZ_MIN_SAFETY_OFFSET_FRAMES &&
             req <= SZ_MAX_SAFETY_OFFSET_FRAMES && req != atomic_load(&g_safety)) {
             g_host->RequestDeviceConfigurationChange(g_host, SZ_OBJ_DEVICE, SZ_CHANGE_SAFETY, NULL);

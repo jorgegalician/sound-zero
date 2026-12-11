@@ -60,6 +60,23 @@ uint32_t sz_clamp_safety_frames(uint32_t requested) {
     return requested;
 }
 
+/* Returns true when `ts` is non-zero and within `max_age_ticks` behind `now_ticks`,
+ * or up to `max_future_ticks` ahead (concurrent writer race between clock read and load). */
+static bool sz_tick_within_window(uint64_t ts,
+                                  uint64_t now_ticks,
+                                  uint64_t max_age_ticks,
+                                  uint64_t max_future_ticks,
+                                  bool inclusive_age) {
+    if (ts == 0) {
+        return false;
+    }
+    if (ts > now_ticks) {
+        return (ts - now_ticks) <= max_future_ticks;
+    }
+    const uint64_t age = now_ticks - ts;
+    return inclusive_age ? (age <= max_age_ticks) : (age < max_age_ticks);
+}
+
 bool sz_app_is_alive(const sz_shared_block_t *block,
                      uint64_t now_ticks,
                      uint64_t attach_ticks,
@@ -72,23 +89,28 @@ bool sz_app_is_alive(const sz_shared_block_t *block,
         return false;
     }
 
+    const uint64_t skew_ticks = (uint64_t)ticks_per_sec;
     const uint64_t timeout_ticks =
         (uint64_t)((double)SZ_HEARTBEAT_TIMEOUT_MS * 1e-3 * ticks_per_sec);
     const _Atomic uint64_t *pulse_ptr = (const _Atomic uint64_t *)&block->app.app_pulse_ticks;
     const uint64_t pulse = atomic_load_explicit(pulse_ptr, memory_order_acquire);
     if (pulse != 0) {
-        if (now_ticks < pulse || (now_ticks - pulse) > timeout_ticks) {
+        if (!sz_tick_within_window(pulse, now_ticks, timeout_ticks, skew_ticks, true)) {
             return false;
         }
         const _Atomic uint64_t *hb_ptr =
             (const _Atomic uint64_t *)&block->app.clock_heartbeat_ticks;
         const uint64_t hb = atomic_load_explicit(hb_ptr, memory_order_acquire);
-        return hb == 0 || (now_ticks >= hb && (now_ticks - hb) <= timeout_ticks);
+        if (hb != 0) {
+            return sz_tick_within_window(hb, now_ticks, timeout_ticks, skew_ticks, true);
+        }
+        const uint64_t pre_io_ticks =
+            (uint64_t)((double)SZ_MAX_SILENCE_RECOVERY_MS * 1e-3 * ticks_per_sec);
+        return sz_tick_within_window(attach_ticks, now_ticks, pre_io_ticks, skew_ticks, false);
     }
 
     const uint64_t grace_ticks = (uint64_t)((double)SZ_ATTACH_GRACE_MS * 1e-3 * ticks_per_sec);
-    return attach_ticks != 0 && now_ticks >= attach_ticks &&
-           (now_ticks - attach_ticks) < grace_ticks;
+    return sz_tick_within_window(attach_ticks, now_ticks, grace_ticks, skew_ticks, false);
 }
 
 sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *block,
@@ -98,7 +120,7 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
                                                     uint32_t period,
                                                     double ticks_per_sec) {
     sz_zero_timestamp_t out = {0};
-    if (rate < (double)SZ_MIN_SAMPLE_RATE_HZ || rate > (double)SZ_MAX_SAMPLE_RATE_HZ) {
+    if (!(rate >= (double)SZ_MIN_SAMPLE_RATE_HZ && rate <= (double)SZ_MAX_SAMPLE_RATE_HZ)) {
         rate = 48000.0;
     }
     if (period == 0) {
@@ -121,7 +143,8 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
         const _Atomic uint64_t *hb_ptr =
             (const _Atomic uint64_t *)&block->app.clock_heartbeat_ticks;
         const uint64_t hb = atomic_load_explicit(hb_ptr, memory_order_acquire);
-        const bool fresh_hb = (hb != 0) && (now_ticks >= hb) && ((now_ticks - hb) < one_sec_ticks);
+        const bool fresh_hb =
+            sz_tick_within_window(hb, now_ticks, one_sec_ticks, one_sec_ticks, false);
 
         if (fresh_hb) {
             const _Atomic uint32_t *seq_ptr = (const _Atomic uint32_t *)&block->app.anchor_seq;
@@ -145,12 +168,12 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
                 atomic_thread_fence(memory_order_acquire);
                 const uint32_t s2 = atomic_load_explicit(seq_ptr, memory_order_relaxed);
 
-                /* Invariant I3: reject NaN, Inf, wild rate ratios, or stale/future anchors. */
-                const uint64_t min_t = now_ticks < a_host ? now_ticks : a_host;
-                const bool host_ok = (a_host <= now_ticks + one_sec_ticks) &&
-                                     ((now_ticks - min_t) < one_sec_ticks * 5ull);
-                const bool sane = isfinite(a_sample) && isfinite(tpf) &&
-                                  (tpf > nominal_tpf * 0.9) && (tpf < nominal_tpf * 1.1) && host_ok;
+                /* Invariant I3: reject NaN, Inf, out-of-range samples, wild rate ratios, or stale anchors. */
+                const bool host_ok = sz_tick_within_window(
+                    a_host, now_ticks, one_sec_ticks * 5ull, one_sec_ticks, false);
+                const bool sample_ok = isfinite(a_sample) && a_sample >= -4.5e15 && a_sample <= 4.5e15;
+                const bool sane = sample_ok && isfinite(tpf) &&
+                                  (tpf > nominal_tpf * 0.995) && (tpf < nominal_tpf * 1.005) && host_ok;
                 slaved = (s1 == s2) && sane;
             }
         }
@@ -161,7 +184,8 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
         const double k = floor(now_sample / (double)period);
         const double zero_sample = k * (double)period;
         const double host_d = (double)a_host + (zero_sample - a_sample) * tpf;
-        if (isfinite(zero_sample) && isfinite(host_d) && host_d > 0.0 && host_d < 9.0e18) {
+        if (isfinite(zero_sample) && zero_sample >= -4.5e15 && zero_sample <= 4.5e15 &&
+            isfinite(host_d) && host_d > 0.0 && host_d < 9.0e18) {
             out.sample_time = zero_sample;
             out.host_time = (uint64_t)host_d;
             out.slaved = true;

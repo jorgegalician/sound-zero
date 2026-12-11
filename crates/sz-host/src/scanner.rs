@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::ffi::CString;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use sz_engine::AudioProcessor;
@@ -46,6 +48,31 @@ pub fn list_au_plugins() -> Vec<PluginDescriptor> {
         .take(count)
         .map(|r| raw_desc_to_owned(&r))
         .collect()
+}
+
+/// Canonicalizes `bundle_path` and verifies it is a `.vst3` bundle inside the standard macOS
+/// system or user VST3 directories (`/Library/Audio/Plug-Ins/VST3` or
+/// `~/Library/Audio/Plug-Ins/VST3`).
+pub fn validate_vst3_bundle_path(bundle_path: &Path) -> Result<PathBuf, String> {
+    let canonical = fs::canonicalize(bundle_path)
+        .map_err(|_| "VST3 bundle path does not exist or cannot be resolved".to_owned())?;
+    if canonical.extension().and_then(|e| e.to_str()) != Some("vst3") {
+        return Err("VST3 bundle path must end with .vst3".to_owned());
+    }
+    let mut allowed_roots = Vec::new();
+    if let Ok(sys) = fs::canonicalize("/Library/Audio/Plug-Ins/VST3") {
+        allowed_roots.push(sys);
+    }
+    if let Ok(home) = env::var("HOME")
+        && let Ok(user) = fs::canonicalize(PathBuf::from(home).join("Library/Audio/Plug-Ins/VST3"))
+    {
+        allowed_roots.push(user);
+    }
+    if allowed_roots.iter().any(|root| canonical.starts_with(root)) {
+        Ok(canonical)
+    } else {
+        Err("VST3 bundle path must be inside /Library/Audio/Plug-Ins/VST3 or ~/Library/Audio/Plug-Ins/VST3".to_owned())
+    }
 }
 
 /// Discovers `.vst3` bundle paths in standard macOS directories.
@@ -159,6 +186,24 @@ fn parse_vst3_moduleinfo(bundle: &Path, bundle_str: &str) -> Option<Vec<PluginDe
     Some(out)
 }
 
+/// Locates the sibling `sz-vst3-scanner` helper binary beside the current executable
+/// (or one directory up for Cargo test binaries under `target/<profile>/deps/`).
+pub fn find_vst3_scanner_helper() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let sibling = dir.join("sz-vst3-scanner");
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    if let Some(parent) = dir.parent() {
+        let up = parent.join("sz-vst3-scanner");
+        if up.is_file() {
+            return Some(up);
+        }
+    }
+    None
+}
+
 /// Scans one `.vst3` bundle inside an isolated child process (`helper_exe --sz-scan-vst3 <path>`).
 /// If the bundle crashes during `dlopen`/init (e.g. C++ static initializer abort), the parent
 /// process stays alive and receives `Err(...)` (Invariant I7).
@@ -264,8 +309,25 @@ pub fn probe_plugin_with_tone(
     })
 }
 
+const MAX_CHILD_PIPE_BYTES: u64 = 1024 * 1024;
+const PIPE_DRAIN_AFTER_EXIT: Duration = Duration::from_millis(250);
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = pipe {
+            let _ = p.take(MAX_CHILD_PIPE_BYTES).read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
 /// Runs an arbitrary probe command in an isolated child process with timeout & crash detection
 /// (Invariant I7: a crashing plug-in never takes down Sound Zero).
+/// Drains stdout and stderr concurrently on bounded reader threads to prevent >64 KiB pipe deadlocks
+/// and detaches readers on timeout/error so inherited daemon FDs can never hang the Main thread.
 pub fn run_isolated_child(exe: &Path, args: &[&str], timeout: Duration) -> OutOfProcessOutcome {
     let Ok(mut child) = Command::new(exe)
         .args(args)
@@ -279,24 +341,27 @@ pub fn run_isolated_child(exe: &Path, args: &[&str], timeout: Duration) -> OutOf
         };
     };
 
+    let stdout_rx = spawn_pipe_reader(child.stdout.take());
+    let stderr_rx = spawn_pipe_reader(child.stderr.take());
+
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                let Ok(out) = child.wait_with_output() else {
-                    return OutOfProcessOutcome::CrashedOrFailed {
-                        exit_code: None,
-                        stderr: "failed to collect child output".to_owned(),
-                    };
-                };
-                if out.status.success() {
+            Ok(Some(status)) => {
+                let stdout_bytes = stdout_rx
+                    .recv_timeout(PIPE_DRAIN_AFTER_EXIT)
+                    .unwrap_or_default();
+                let stderr_bytes = stderr_rx
+                    .recv_timeout(PIPE_DRAIN_AFTER_EXIT)
+                    .unwrap_or_default();
+                if status.success() {
                     return OutOfProcessOutcome::Passed(
-                        String::from_utf8_lossy(&out.stdout).into_owned(),
+                        String::from_utf8_lossy(&stdout_bytes).into_owned(),
                     );
                 }
                 return OutOfProcessOutcome::CrashedOrFailed {
-                    exit_code: out.status.code(),
-                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                    exit_code: status.code(),
+                    stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
                 };
             }
             Ok(None) => {

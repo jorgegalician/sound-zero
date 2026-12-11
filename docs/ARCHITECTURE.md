@@ -39,9 +39,12 @@ Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify
 | **Model** | `crates/sz-model` | Rust `#![forbid(unsafe_code)]`, pure state, commands, world events, reducer, reconciler diff, schema migrations | `sz-protocol` |
 | **Engine** | `crates/sz-engine` | Rust RT graph executor, immutable graph swap, `Processor` trait, debug RT-alloc trap, lock-free diagnostic ring | `sz-protocol`, `sz-dsp` |
 | **Simulation** | `crates/sz-sim` | Deterministic simulation testing: virtual clock, virtual devices, fault injector, seeded PRNG, trace record/replay | `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine` |
-| **FFI Bridge** | `crates/sz-ffi` | Narrow `extern "C"` bridge + `cbindgen` header + ABI layout tests | `sz-protocol`, `sz-model`, `sz-engine` |
+| **Plug-in Host** | `crates/sz-host` | Native macOS AU (`AudioToolbox`) + MIT Steinberg VST3 SDK 3.8+ behind narrow C ABI, plus separate `sz-vst3-scanner` helper (`com.soundzero.vst3-scanner`) | `sz-protocol`, `sz-engine` |
+| **CoreAudio Bridge** | `crates/sz-coreaudio` | Live `CoreAudio` `IOProc`, Mach IPC driver link, `LiveController`, `PluginPool`, volume-keys mirror | `sz-protocol`, `sz-dsp`, `sz-engine`, `sz-model`, `sz-host` |
+| **FFI Bridge** | `crates/sz-ffi` | Narrow `extern "C"` bridge (`include/sound_zero_ffi.h`) + `0600` `control.sock` server | `sz-protocol`, `sz-model`, `sz-engine`, `sz-host`, `sz-coreaudio` |
+| **Engine CLI** | `crates/sz-engine-cli` | `#![forbid(unsafe_code)]` standalone audio & plug-in diagnostic CLI | `sz-protocol`, `sz-model`, `sz-engine`, `sz-host`, `sz-coreaudio` |
+| **Remote CLI** | `crates/sz-ctl` | `#![forbid(unsafe_code)]` pure `control.sock` client (`szctl`, zero audio/driver deps) | none |
 | **HAL Driver** | `driver/` | Minimal C `AudioServerPlugIn` (<= 1,400 LOC), maps shared block, follows interface clock, hides on heartbeat timeout | `driver/include/sz_shared_layout.h` (ABI-verified against `sz-protocol`) |
-| **Plug-in Host** | `host/` | Native macOS AU (`AudioToolbox`) + MIT Steinberg VST3 SDK 3.8+ behind narrow `SZProcessor` C ABI, out-of-process scanner | `driver/include/` / C ABI only |
 | **UI & Intents** | `app/` | Native macOS 15+ SwiftUI + `AppIntents` (Shortcuts) + `NSViewRepresentable` plug-in editors | `sz-ffi` C header only |
 
 ## 3. The 7-layer deterministic factory

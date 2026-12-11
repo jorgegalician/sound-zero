@@ -92,6 +92,7 @@ extern double g_ticks_per_sec;
 extern sz_block_table_t g_blocks;
 extern _Atomic(double) g_rate;
 extern _Atomic(uint32_t) g_safety;
+extern _Atomic(uint32_t) g_latency;
 extern _Atomic(bool) g_hidden;
 extern _Atomic(uint32_t) g_zero_period;
 extern uint64_t g_io_count;

@@ -95,10 +95,11 @@ unsafe extern "C" {
     fn sz_ca_session_stop(session: *mut RawSession);
     fn sz_ca_session_claim_system_output(session: *mut RawSession) -> bool;
     fn sz_ca_session_restore_system_output(session: *mut RawSession);
+    fn sz_ca_session_disarm_restore(session: *mut RawSession);
     fn sz_ca_session_set_requested_safety(session: *mut RawSession, safety_frames: u32);
+    fn sz_ca_session_set_plugin_latency(session: *mut RawSession, plugin_latency_frames: u32);
     fn sz_ca_session_take_world_events(session: *mut RawSession) -> u32;
     fn sz_ca_session_snapshot_telemetry(session: *const RawSession, out: *mut SessionTelemetry);
-    fn sz_ca_session_workgroup(session: *const RawSession) -> *mut c_void;
     fn sz_ca_install_stop_signals();
     fn sz_ca_stop_requested() -> bool;
 }
@@ -355,8 +356,17 @@ impl AudioSession {
         unsafe { sz_ca_session_restore_system_output(self.raw) }
     }
 
+    /// Keeps macOS default output claimed across an in-place session reopen.
+    pub fn disarm_restore_on_drop(&mut self) {
+        unsafe { sz_ca_session_disarm_restore(self.raw) }
+    }
+
     pub fn set_requested_safety(&mut self, safety_frames: u32) {
         unsafe { sz_ca_session_set_requested_safety(self.raw, safety_frames) }
+    }
+
+    pub fn set_plugin_latency(&mut self, plugin_latency_frames: u32) {
+        unsafe { sz_ca_session_set_plugin_latency(self.raw, plugin_latency_frames) }
     }
 
     pub fn take_world_events(&mut self) -> u32 {
@@ -367,11 +377,6 @@ impl AudioSession {
         let mut out = SessionTelemetry::default();
         unsafe { sz_ca_session_snapshot_telemetry(self.raw, &raw mut out) }
         out
-    }
-
-    /// Returns the active `CoreAudio` `os_workgroup_t` pointer (or null if unavailable).
-    pub fn workgroup(&self) -> *mut c_void {
-        unsafe { sz_ca_session_workgroup(self.raw) }
     }
 }
 

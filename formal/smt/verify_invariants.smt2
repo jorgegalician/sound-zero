@@ -49,16 +49,17 @@
 (pop)
 
 ; ---------------------------------------------------------------------------
-; Proof 4: Latency budget over REACHABLE safety offsets (Invariant I4)
-; Models `sz_dsp::compute_safety_floor` (wired) + `SafetyOffsetFrames::clamp` exactly, for ALL
-; buffers in [MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES] = [16, 4096]:
+; Proof 4: Latency budget & inductive safety-offset bounds (Invariant I4)
+; Models `sz_dsp::compute_safety_floor` (wired) + `SafetyOffsetTuner` (`on_clean_callback`
+; tightens by 4 down to `floor`, `on_underrun` raises by 16 up to 2048) for ALL buffers in
+; [MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES] = [16, 4096]:
 ;   floor = clamp(buf + 16), initial = clamp(buf + 32), clamp(x) = min(x, 2048).
-; Added latency == safety offset (it already contains the buffer/IO hop; see LatencyBreakdown).
-; Reachable without underruns: the tuner starts at `initial` and `on_clean_callback` only moves
-; to max(s - 4, floor), so s in [floor, initial] is inductive.
-; 4a: the safety offset always covers the IO hop (floor > buf) and floor <= initial <= 2048.
-; 4b: [floor, initial] is closed under one tightening step.
-; 4c: at buf = 64 / 48 kHz every reachable s satisfies s * 1000 <= 2 * 48000 (<= 2.0 ms).
+; 4a: the safety offset always covers the IO hop (floor > buf while buf <= 2032) and
+;     floor <= initial <= 2048.
+; 4b: the full reachable set [floor, 2048] is inductive under BOTH `tighten` (clean callback)
+;     and `widen` (underrun), and steady-state [floor, initial] is closed under `tighten`.
+; 4c: at buf = 64 / 48 kHz every steady-state s in [floor, initial] satisfies
+;     s * 1000 <= 2 * 48000 (<= 2.0 ms).
 ; ---------------------------------------------------------------------------
 (push)
 (declare-const buf (_ BitVec 64))
@@ -70,7 +71,11 @@
 (define-fun tighten ((x (_ BitVec 64))) (_ BitVec 64)
   (ite (bvult (bvsub x (_ bv4 64)) floor_so) floor_so
        (ite (bvult x (_ bv4 64)) floor_so (bvsub x (_ bv4 64)))))
+(define-fun widen ((x (_ BitVec 64))) (_ BitVec 64)
+  (clampso (bvadd x (_ bv16 64))))
 (define-fun reachable ((x (_ BitVec 64))) Bool
+  (and (bvuge x floor_so) (bvule x (_ bv2048 64))))
+(define-fun steady ((x (_ BitVec 64))) Bool
   (and (bvuge x floor_so) (bvule x init_so)))
 (assert (bvuge buf (_ bv16 64)))
 (assert (bvule buf (_ bv4096 64)))
@@ -80,10 +85,12 @@
   (and (bvule buf (_ bv2032 64)) (not (bvugt floor_so buf)))
   (bvugt floor_so init_so)
   (bvugt init_so (_ bv2048 64))
-  ; 4b
+  ; 4b: full reachable set [floor, 2048] is closed under tighten AND widen; steady is closed under tighten
   (not (reachable (tighten s)))
-  ; 4c
-  (and (= buf (_ bv64 64))
+  (not (reachable (widen s)))
+  (and (steady s) (not (steady (tighten s))))
+  ; 4c: steady-state latency at buf = 64 / 48 kHz is <= 2.0 ms
+  (and (= buf (_ bv64 64)) (steady s)
        (bvugt (bvmul s (_ bv1000 64)) (bvmul (_ bv2 64) (_ bv48000 64))))))
 (check-sat) ; expected: unsat
 (pop)

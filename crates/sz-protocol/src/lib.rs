@@ -37,6 +37,7 @@ pub const DEFAULT_SAFETY_OFFSET_FRAMES: u32 = 96;
 pub const DEFAULT_RING_CAPACITY_FRAMES: u32 = 32_768;
 pub const RING_CHANNELS: u32 = 2;
 
-/// Heartbeat deadline enforced by the HAL driver (Invariant I1: <= 2 seconds).
+/// Heartbeat and startup-grace deadlines enforced by the HAL driver (Invariant I1: <= 2 seconds).
+pub const ATTACH_GRACE_MS: u64 = 1_000;
 pub const HEARTBEAT_TIMEOUT_MS: u64 = 1_200;
 pub const MAX_SILENCE_RECOVERY_MS: u64 = 2_000;

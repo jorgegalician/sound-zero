@@ -1,6 +1,6 @@
 //! Raw C ABI declarations for native AU (`sz_au_host.c`) and MIT VST3 (`sz_vst3_host.cpp`).
 
-use core::ffi::{c_char, c_void};
+use core::ffi::c_char;
 
 #[repr(C)]
 pub(crate) struct RawPluginDesc {
@@ -49,7 +49,6 @@ unsafe extern "C" {
     ) -> bool;
     pub(crate) fn sz_au_set_state(inst: *mut RawAuInstance, data: *const u8, len: usize) -> bool;
     pub(crate) fn sz_au_set_param(inst: *mut RawAuInstance, param_id: u32, value: f32) -> bool;
-    pub(crate) fn sz_au_set_workgroup(inst: *mut RawAuInstance, os_workgroup: *mut c_void) -> bool;
     pub(crate) fn sz_au_open_editor(inst: *mut RawAuInstance, title: *const c_char) -> bool;
     pub(crate) fn sz_au_close_editor(inst: *mut RawAuInstance);
     pub(crate) fn sz_au_close(inst: *mut RawAuInstance);
@@ -101,4 +100,7 @@ unsafe extern "C" {
     pub(crate) fn sz_vst3_close_editor(inst: *mut RawVst3Instance);
     pub(crate) fn sz_vst3_close(inst: *mut RawVst3Instance);
     pub(crate) fn sz_vst3_free_bytes(ptr: *mut u8);
+
+    pub(crate) fn sz_crash_guard_init(sentinel_path: *const c_char);
+    pub(crate) fn sz_crash_guard_set_rt_plugin(plugin_id: *const c_char);
 }

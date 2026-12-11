@@ -127,10 +127,6 @@ fn au_plugin_parameter_change_actually_modifies_audio_e2e() {
     let Ok(mut plugin) = opened else { return };
 
     assert!(plugin.set_au_param(0, 20_000.0), "set cutoff 20kHz");
-    assert!(
-        !unsafe { plugin.set_audio_workgroup(core::ptr::null_mut()) },
-        "null workgroup must safely return false"
-    );
     let open_peak = measure_sine_peak(&mut plugin, 4_000.0, 32);
     assert!(
         open_peak > 0.08,

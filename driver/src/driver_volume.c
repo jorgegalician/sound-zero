@@ -54,10 +54,11 @@ void sz_volume_poll_app(const sz_shared_block_t *blk) {
                                               memory_order_acquire);
     if (seq == atomic_load(&g_app_volume_seq)) return;
     atomic_store(&g_app_volume_seq, seq);
-    atomic_store(&g_volume_settable,
-                 atomic_load_explicit((const _Atomic uint32_t *)&blk->app.volume_settable,
-                                      memory_order_relaxed) != 0);
+    const bool settable = atomic_load_explicit(
+        (const _Atomic uint32_t *)&blk->app.volume_settable, memory_order_relaxed) != 0;
+    const bool settable_changed = atomic_exchange(&g_volume_settable, settable) != settable;
     const uint32_t bits = sz_volume_to_bits(sz_volume_from_bits(atomic_load_explicit(
         (const _Atomic uint32_t *)&blk->app.volume_scalar_bits, memory_order_relaxed)));
-    if (atomic_exchange(&g_volume_bits, bits) != bits) notify_volume_changed();
+    const bool val_changed = atomic_exchange(&g_volume_bits, bits) != bits;
+    if (val_changed || settable_changed) notify_volume_changed();
 }

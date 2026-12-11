@@ -1,6 +1,9 @@
 //! Deterministic state reducer: `(AppState, Event) -> Result<(AppState, Vec<Effect>), DomainError>`.
 //! Thread: Main thread (pure function).
 
+#[path = "reducer_ops.rs"]
+mod ops;
+
 use crate::{
     AppState, ChainPreset, ConsentState, DeviceUid, DomainError, InputId, InputKind, InputNode,
     OutputId, OutputNode, PluginSlot, PluginSlotStatus,
@@ -50,6 +53,9 @@ pub enum Event {
         enabled: bool,
     },
     SavePreset(ChainPreset),
+    DeletePreset {
+        name: String,
+    },
     DuplicatePreset {
         source_name: String,
         new_name: String,
@@ -57,6 +63,23 @@ pub enum Event {
     ApplyPresetToOutput {
         preset_name: String,
         output_id: OutputId,
+    },
+    AddPluginSlot {
+        output_id: OutputId,
+        slot: PluginSlot,
+    },
+    RemovePluginSlot {
+        output_id: OutputId,
+        slot_index: usize,
+    },
+    TogglePluginSlotBypass {
+        output_id: OutputId,
+        slot_index: usize,
+    },
+    MovePluginSlot {
+        output_id: OutputId,
+        from_index: usize,
+        to_index: usize,
     },
     RecordPluginCrash {
         plugin_id: String,
@@ -306,48 +329,10 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             effects.push(Effect::PersistState);
         }
         Event::RecordPluginCrash { plugin_id } => {
-            if !next.blocked_plugin_ids.contains(&plugin_id) {
-                next.blocked_plugin_ids.push(plugin_id.clone());
-            }
-            for inp in &mut next.inputs {
-                for slot in &mut inp.chain {
-                    if slot.plugin_id == plugin_id {
-                        slot.status = PluginSlotStatus::BlockedBySafeMode;
-                    }
-                }
-            }
-            for out in &mut next.outputs {
-                for slot in &mut out.chain {
-                    if slot.plugin_id == plugin_id {
-                        slot.status = PluginSlotStatus::BlockedBySafeMode;
-                    }
-                }
-            }
-            effects.push(Effect::RebuildAudioGraph);
-            effects.push(Effect::PersistState);
+            ops::record_plugin_crash(&mut next, &mut effects, &plugin_id);
         }
         Event::UnblockPlugin { plugin_id } => {
-            next.blocked_plugin_ids.retain(|id| id != &plugin_id);
-            for inp in &mut next.inputs {
-                for slot in &mut inp.chain {
-                    if slot.plugin_id == plugin_id
-                        && slot.status == PluginSlotStatus::BlockedBySafeMode
-                    {
-                        slot.status = PluginSlotStatus::Healthy;
-                    }
-                }
-            }
-            for out in &mut next.outputs {
-                for slot in &mut out.chain {
-                    if slot.plugin_id == plugin_id
-                        && slot.status == PluginSlotStatus::BlockedBySafeMode
-                    {
-                        slot.status = PluginSlotStatus::Healthy;
-                    }
-                }
-            }
-            effects.push(Effect::RebuildAudioGraph);
-            effects.push(Effect::PersistState);
+            ops::unblock_plugin(&mut next, &mut effects, &plugin_id);
         }
         Event::RecordLearnedSafetyOffset {
             device_uid,
@@ -376,6 +361,23 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             effects.push(Effect::ReconnectDriver);
             effects.push(Effect::RebuildAudioGraph);
         }
+        Event::AddPluginSlot { output_id, slot } => {
+            ops::add_plugin_slot(&mut next, &mut effects, &output_id, slot)?;
+        }
+        Event::RemovePluginSlot {
+            output_id,
+            slot_index,
+        } => ops::remove_plugin_slot(&mut next, &mut effects, &output_id, slot_index)?,
+        Event::TogglePluginSlotBypass {
+            output_id,
+            slot_index,
+        } => ops::toggle_plugin_slot_bypass(&mut next, &mut effects, &output_id, slot_index)?,
+        Event::MovePluginSlot {
+            output_id,
+            from_index,
+            to_index,
+        } => ops::move_plugin_slot(&mut next, &mut effects, &output_id, from_index, to_index)?,
+        Event::DeletePreset { name } => ops::delete_preset(&mut next, &mut effects, &name),
     }
 
     next.validate()?;

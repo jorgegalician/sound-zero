@@ -6,19 +6,13 @@
  *   - `sz_vst3_process_rt`: Real-time Audio thread (zero heap allocations, zero locks).
  */
 
-#include "sz_plugin_abi.h"
-#include "sz_vst3_support.hpp"
+#include "sz_vst3_internal.hpp"
 
-#include <CoreFoundation/CoreFoundation.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-
-#include "pluginterfaces/base/ipluginbase.h"
-#include "pluginterfaces/gui/iplugview.h"
-#include "pluginterfaces/vst/ivstaudioprocessor.h"
-#include "pluginterfaces/vst/ivstcomponent.h"
-#include "pluginterfaces/vst/ivstprocesscontext.h"
+#include <mutex>
+#include <unordered_map>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -44,7 +38,36 @@ namespace {
 SzHostApplication g_host_app;
 
 using BundleEntryFn = bool (*)(CFBundleRef);
+using BundleExitFn = bool (*)();
 using GetFactoryFn = IPluginFactory *(*)();
+
+std::mutex g_bundle_mu;
+std::unordered_map<CFBundleRef, uint32_t> g_bundle_refs;
+
+void bundle_entry_acquire(CFBundleRef bundle) {
+    std::lock_guard<std::mutex> lock(g_bundle_mu);
+    if (++g_bundle_refs[bundle] == 1) {
+        auto entry = reinterpret_cast<BundleEntryFn>(
+            CFBundleGetFunctionPointerForName(bundle, CFSTR("bundleEntry")));
+        if (entry) (void)entry(bundle);
+    }
+}
+
+void bundle_exit_release(CFBundleRef bundle) {
+    if (!bundle) return;
+    BundleExitFn exit_fn = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_bundle_mu);
+        auto it = g_bundle_refs.find(bundle);
+        if (it != g_bundle_refs.end() && --it->second == 0) {
+            g_bundle_refs.erase(it);
+            exit_fn = reinterpret_cast<BundleExitFn>(
+                CFBundleGetFunctionPointerForName(bundle, CFSTR("bundleExit")));
+        }
+    }
+    if (exit_fn) (void)exit_fn();
+    CFRelease(bundle);
+}
 
 void tuid_to_hex(const TUID cid, char out[33]) {
     static const char hex[] = "0123456789abcdef";
@@ -89,20 +112,18 @@ IPluginFactory *load_factory(const char *bundle_path, CFBundleRef *out_bundle) {
         return nullptr;
     }
 
-    auto entry = reinterpret_cast<BundleEntryFn>(
-        CFBundleGetFunctionPointerForName(bundle, CFSTR("bundleEntry")));
-    if (entry) (void)entry(bundle);
+    bundle_entry_acquire(bundle);
 
     auto get_factory = reinterpret_cast<GetFactoryFn>(
         CFBundleGetFunctionPointerForName(bundle, CFSTR("GetPluginFactory")));
     if (!get_factory) {
-        CFRelease(bundle);
+        bundle_exit_release(bundle);
         return nullptr;
     }
 
     IPluginFactory *factory = get_factory();
     if (!factory) {
-        CFRelease(bundle);
+        bundle_exit_release(bundle);
         return nullptr;
     }
     *out_bundle = bundle;
@@ -110,29 +131,6 @@ IPluginFactory *load_factory(const char *bundle_path, CFBundleRef *out_bundle) {
 }
 
 }  // namespace
-
-struct sz_vst3_instance {
-    CFBundleRef bundle = nullptr;
-    IPluginFactory *factory = nullptr;
-    IComponent *component = nullptr;
-    IAudioProcessor *processor = nullptr;
-    IEditController *controller = nullptr;
-    IConnectionPoint *comp_cp = nullptr;
-    IConnectionPoint *ctrl_cp = nullptr;
-    SzComponentHandler *handler = nullptr;
-    bool controller_separate = false;
-    void *editor_window = nullptr;
-    double sample_rate = 48000.0;
-    uint32_t max_frames = 4096;
-    uint32_t latency_frames = 0;
-    int64 sample_pos = 0;
-    float *out_l = nullptr;
-    float *out_r = nullptr;
-    ProcessContext ctx{};
-    SzParamRing param_ring{};
-    SzParamChanges in_param_changes{};
-    SzParamChanges out_param_changes{};
-};
 
 static void sync_controller_from_component(sz_vst3_instance_t *inst) {
     if (!inst || !inst->component || !inst->controller) return;
@@ -219,7 +217,7 @@ extern "C" uint32_t sz_vst3_scan_bundle(const char *bundle_path, sz_plugin_desc_
 
     if (factory2) factory2->release();
     factory->release();
-    if (bundle) CFRelease(bundle);
+    bundle_exit_release(bundle);
     return written;
 }
 
@@ -265,6 +263,7 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
         sz_vst3_close(inst);
         return -5;
     }
+    inst->component_initialized = true;
     if (inst->component->queryInterface(IAudioProcessor::iid,
                                         reinterpret_cast<void **>(&inst->processor)) != kResultOk ||
         !inst->processor) {
@@ -292,10 +291,15 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
         sz_vst3_close(inst);
         return -8;
     }
+    inst->component_active = true;
     (void)inst->processor->setProcessing(true);
 
     inst->out_l = static_cast<float *>(std::calloc(max_frames, sizeof(float)));
     inst->out_r = static_cast<float *>(std::calloc(max_frames, sizeof(float)));
+    if (!inst->out_l || !inst->out_r) {
+        sz_vst3_close(inst);
+        return -9;
+    }
     inst->latency_frames = inst->processor->getLatencySamples();
     inst->ctx.state = ProcessContext::kPlaying | ProcessContext::kTempoValid;
     inst->ctx.sampleRate = sample_rate;
@@ -307,7 +311,10 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
 
 extern "C" void sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float *right,
                                    uint32_t frames) {
-    if (!inst || !inst->processor || !left || !right || frames == 0) return;
+    if (!inst || !inst->processor || !inst->out_l || !inst->out_r || !left || !right ||
+        frames == 0) {
+        return;
+    }
     const uint32_t n = frames <= inst->max_frames ? frames : inst->max_frames;
 
     inst->in_param_changes.clear();
@@ -353,88 +360,6 @@ extern "C" void sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float 
     }
 }
 
-extern "C" uint32_t sz_vst3_latency_frames(const sz_vst3_instance_t *inst) {
-    return inst ? inst->latency_frames : 0u;
-}
-
-extern "C" bool sz_vst3_get_state(sz_vst3_instance_t *inst, uint8_t **out_data, size_t *out_len) {
-    if (!inst || !inst->component || !out_data || !out_len) return false;
-    auto *stream = new SzMemoryStream();
-    const bool ok = inst->component->getState(stream) == kResultOk && !stream->bytes.empty();
-    if (ok) {
-        auto *buf = static_cast<uint8_t *>(std::malloc(stream->bytes.size()));
-        if (buf) {
-            std::memcpy(buf, stream->bytes.data(), stream->bytes.size());
-            *out_data = buf;
-            *out_len = stream->bytes.size();
-            stream->release();
-            return true;
-        }
-    }
-    stream->release();
-    return false;
-}
-
-extern "C" bool sz_vst3_set_state(sz_vst3_instance_t *inst, const uint8_t *data, size_t len) {
-    if (!inst || !inst->component || !data || len == 0) return false;
-    auto *stream = new SzMemoryStream();
-    stream->bytes.assign(data, data + len);
-    const bool ok = inst->component->setState(stream) == kResultOk;
-    if (ok && inst->controller) {
-        stream->pos = 0;
-        (void)inst->controller->setComponentState(stream);
-    }
-    stream->release();
-    return ok;
-}
-
-extern "C" uint32_t sz_vst3_param_count(const sz_vst3_instance_t *inst) {
-    if (!inst || !inst->controller) return 0u;
-    const int32 c = inst->controller->getParameterCount();
-    return c > 0 ? static_cast<uint32_t>(c) : 0u;
-}
-
-extern "C" bool sz_vst3_param_info(const sz_vst3_instance_t *inst, uint32_t index,
-                                   uint32_t *out_id, char *out_title, size_t title_cap) {
-    if (!inst || !inst->controller || !out_id || !out_title || title_cap == 0) return false;
-    ParameterInfo info{};
-    if (inst->controller->getParameterInfo(static_cast<int32>(index), info) != kResultOk) {
-        return false;
-    }
-    *out_id = info.id;
-    UString128(info.title).toAscii(out_title, static_cast<int32>(title_cap));
-    return true;
-}
-
-extern "C" bool sz_vst3_perform_edit(sz_vst3_instance_t *inst, uint32_t param_id,
-                                     double value_normalized) {
-    if (!inst || !inst->controller || !inst->handler) return false;
-    (void)inst->controller->setParamNormalized(param_id, value_normalized);
-    return inst->handler->performEdit(param_id, value_normalized) == kResultOk;
-}
-
-extern "C" bool sz_vst3_open_editor(sz_vst3_instance_t *inst, const char *title) {
-    if (!inst || !inst->controller) return false;
-    if (inst->editor_window) {
-        sz_ui_close_window(inst->editor_window);
-        inst->editor_window = nullptr;
-    }
-    IPlugView *view = inst->controller->createView(ViewType::kEditor);
-    if (!view) return false;
-    inst->editor_window = sz_ui_open_vst3_window(view, title ? title : "VST3 Plug-in");
-    if (!inst->editor_window) {
-        view->release();
-        return false;
-    }
-    return true;
-}
-
-extern "C" void sz_vst3_close_editor(sz_vst3_instance_t *inst) {
-    if (!inst || !inst->editor_window) return;
-    sz_ui_close_window(inst->editor_window);
-    inst->editor_window = nullptr;
-}
-
 extern "C" void sz_vst3_close(sz_vst3_instance_t *inst) {
     if (!inst) return;
     sz_vst3_close_editor(inst);
@@ -442,49 +367,25 @@ extern "C" void sz_vst3_close(sz_vst3_instance_t *inst) {
         (void)inst->comp_cp->disconnect(inst->ctrl_cp);
         (void)inst->ctrl_cp->disconnect(inst->comp_cp);
     }
-    if (inst->comp_cp) {
-        inst->comp_cp->release();
-        inst->comp_cp = nullptr;
-    }
-    if (inst->ctrl_cp) {
-        inst->ctrl_cp->release();
-        inst->ctrl_cp = nullptr;
-    }
+    if (inst->comp_cp) { inst->comp_cp->release(); inst->comp_cp = nullptr; }
+    if (inst->ctrl_cp) { inst->ctrl_cp->release(); inst->ctrl_cp = nullptr; }
     if (inst->controller) {
         (void)inst->controller->setComponentHandler(nullptr);
         if (inst->controller_separate) (void)inst->controller->terminate();
         inst->controller->release();
         inst->controller = nullptr;
     }
-    if (inst->handler) {
-        inst->handler->detach();
-        inst->handler->release();
-        inst->handler = nullptr;
-    }
-    if (inst->processor) {
-        (void)inst->processor->setProcessing(false);
-        inst->processor->release();
-        inst->processor = nullptr;
-    }
+    if (inst->handler) { inst->handler->detach(); inst->handler->release(); inst->handler = nullptr; }
+    if (inst->processor) { (void)inst->processor->setProcessing(false); inst->processor->release(); inst->processor = nullptr; }
     if (inst->component) {
-        (void)inst->component->setActive(false);
-        (void)inst->component->terminate();
+        if (inst->component_active) (void)inst->component->setActive(false);
+        if (inst->component_initialized) (void)inst->component->terminate();
         inst->component->release();
         inst->component = nullptr;
     }
-    if (inst->factory) {
-        inst->factory->release();
-        inst->factory = nullptr;
-    }
-    if (inst->bundle) {
-        CFRelease(inst->bundle);
-        inst->bundle = nullptr;
-    }
+    if (inst->factory) { inst->factory->release(); inst->factory = nullptr; }
+    if (inst->bundle) { bundle_exit_release(inst->bundle); inst->bundle = nullptr; }
     std::free(inst->out_l);
     std::free(inst->out_r);
     delete inst;
-}
-
-extern "C" void sz_vst3_free_bytes(uint8_t *ptr) {
-    std::free(ptr);
 }

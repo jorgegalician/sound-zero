@@ -116,8 +116,10 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
         });
     }
 
-    // 3. Compile through the real LiveController + PluginPool pipeline.
-    let mut pool = PluginPool::default();
+    // 3. Compile through the real LiveController + PluginPool pipeline (isolated temp dir).
+    let test_dir = std::env::temp_dir().join(format!("sound-zero-ffi-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&test_dir);
+    let mut pool = PluginPool::with_data_dir(test_dir.clone());
     let (mut graph, _, _) = LiveController::compile_graph(&state, &mut pool, SampleRate::HZ_48000);
     assert_eq!(
         pool.last_load_error(),
@@ -194,7 +196,7 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
 
     let reloaded =
         sz_model::storage::deserialize_and_migrate(&saved_json).map_err(|e| format!("{e:?}"))?;
-    let mut fresh_pool = PluginPool::default();
+    let mut fresh_pool = PluginPool::with_data_dir(test_dir.clone());
     let (mut fresh_graph, _, _) =
         LiveController::compile_graph(&reloaded, &mut fresh_pool, SampleRate::HZ_48000);
     assert_eq!(fresh_pool.last_load_error(), None);
@@ -207,6 +209,8 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
         (s_restored - 0.1).abs() < 0.01,
         "Restored Secondary 5/6 must stay unity 0.10, got {s_restored}"
     );
+    drop(fresh_pool);
+    let _ = std::fs::remove_dir_all(&test_dir);
     Ok(())
 }
 

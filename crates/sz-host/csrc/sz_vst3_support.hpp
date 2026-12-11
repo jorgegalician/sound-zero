@@ -34,43 +34,34 @@ public:
     tresult PLUGIN_API queryInterface(const TUID iid, void **obj) override {
         if (FUnknownPrivate::iidEqual(iid, FUnknown::iid) ||
             FUnknownPrivate::iidEqual(iid, IAttributeList::iid)) {
-            *obj = static_cast<IAttributeList *>(this);
-            addRef();
-            return kResultOk;
+            *obj = static_cast<IAttributeList *>(this); addRef(); return kResultOk;
         }
-        *obj = nullptr;
-        return kNoInterface;
+        *obj = nullptr; return kNoInterface;
     }
     uint32 PLUGIN_API addRef() override { return ++refs_; }
     uint32 PLUGIN_API release() override {
-        const uint32 r = --refs_;
-        if (r == 0) delete this;
-        return r;
+        const uint32 r = --refs_; if (r == 0) delete this; return r;
     }
 
     tresult PLUGIN_API setInt(AttrID id, int64 value) override {
         if (!id) return kInvalidArgument;
-        ints_[id] = value;
-        return kResultOk;
+        ints_[id] = value; return kResultOk;
     }
     tresult PLUGIN_API getInt(AttrID id, int64 &value) override {
         if (!id) return kInvalidArgument;
         auto it = ints_.find(id);
         if (it == ints_.end()) return kResultFalse;
-        value = it->second;
-        return kResultOk;
+        value = it->second; return kResultOk;
     }
     tresult PLUGIN_API setFloat(AttrID id, double value) override {
         if (!id) return kInvalidArgument;
-        floats_[id] = value;
-        return kResultOk;
+        floats_[id] = value; return kResultOk;
     }
     tresult PLUGIN_API getFloat(AttrID id, double &value) override {
         if (!id) return kInvalidArgument;
         auto it = floats_.find(id);
         if (it == floats_.end()) return kResultFalse;
-        value = it->second;
-        return kResultOk;
+        value = it->second; return kResultOk;
     }
     tresult PLUGIN_API setString(AttrID id, const TChar *string) override {
         if (!id || !string) return kInvalidArgument;
@@ -218,24 +209,28 @@ public:
         return kResultOk;
     }
     tresult PLUGIN_API write(void *buffer, int32 num_bytes, int32 *num_written) override {
-        if (!buffer || num_bytes < 0) return kInvalidArgument;
-        const size_t end = static_cast<size_t>(pos) + static_cast<size_t>(num_bytes);
-        if (end > bytes.size()) bytes.resize(end);
-        if (num_bytes > 0) {
-            std::memcpy(bytes.data() + pos, buffer, static_cast<size_t>(num_bytes));
-            pos += num_bytes;
+        static constexpr size_t kMaxBytes = 64u * 1024u * 1024u;
+        if (!buffer || num_bytes < 0 || pos < 0) return kInvalidArgument;
+        const size_t cur = static_cast<size_t>(pos), n = static_cast<size_t>(num_bytes);
+        if (cur > kMaxBytes || n > kMaxBytes - cur) return kOutOfMemory;
+        const size_t end = cur + n;
+        if (end > bytes.size()) {
+            try { bytes.resize(end); } catch (...) { return kOutOfMemory; }
         }
+        if (n > 0) { std::memcpy(bytes.data() + cur, buffer, n); pos += num_bytes; }
         if (num_written) *num_written = num_bytes;
         return kResultOk;
     }
     tresult PLUGIN_API seek(int64 offset, int32 mode, int64 *result) override {
-        int64 next = pos;
-        if (mode == kIBSeekSet) next = offset;
-        else if (mode == kIBSeekCur) next = pos + offset;
-        else if (mode == kIBSeekEnd) next = static_cast<int64>(bytes.size()) + offset;
+        static constexpr int64 kMaxPos = 64LL * 1024LL * 1024LL;
+        int64 base = 0;
+        if (mode == kIBSeekSet) base = 0;
+        else if (mode == kIBSeekCur) base = pos;
+        else if (mode == kIBSeekEnd) base = static_cast<int64>(bytes.size());
         else return kInvalidArgument;
-        if (next < 0) next = 0;
-        pos = next;
+        int64 next = 0;
+        if (__builtin_add_overflow(base, offset, &next)) next = (offset < 0) ? 0 : kMaxPos;
+        pos = (next < 0) ? 0 : (next > kMaxPos ? kMaxPos : next);
         if (result) *result = pos;
         return kResultOk;
     }
@@ -375,32 +370,25 @@ public:
     tresult PLUGIN_API queryInterface(const TUID iid, void **obj) override {
         if (FUnknownPrivate::iidEqual(iid, FUnknown::iid) ||
             FUnknownPrivate::iidEqual(iid, IComponentHandler::iid)) {
-            *obj = static_cast<IComponentHandler *>(this);
-            addRef();
-            return kResultOk;
+            *obj = static_cast<IComponentHandler *>(this); addRef(); return kResultOk;
         }
-        *obj = nullptr;
-        return kNoInterface;
+        *obj = nullptr; return kNoInterface;
     }
     uint32 PLUGIN_API addRef() override { return ++refs_; }
     uint32 PLUGIN_API release() override {
-        const uint32 r = --refs_;
-        if (r == 0) delete this;
-        return r;
+        const uint32 r = --refs_; if (r == 0) delete this; return r;
     }
 
     tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
     tresult PLUGIN_API performEdit(ParamID id, ParamValue valueNormalized) override {
-        if (ring_) (void)ring_->push(id, valueNormalized);
+        if (SzParamRing *r = ring_.load(std::memory_order_acquire)) (void)r->push(id, valueNormalized);
         return kResultOk;
     }
     tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
     tresult PLUGIN_API restartComponent(int32) override { return kResultOk; }
-
-    void detach() { ring_ = nullptr; }
-
+    void detach() { ring_.store(nullptr, std::memory_order_release); }
 private:
-    SzParamRing *ring_;
+    std::atomic<SzParamRing *> ring_;
     std::atomic<uint32> refs_{1};
 };
 

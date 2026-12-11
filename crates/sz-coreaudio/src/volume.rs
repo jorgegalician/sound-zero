@@ -145,23 +145,79 @@ impl crate::AudioSession {
     }
 }
 
+use std::time::{Duration, Instant};
+
+/// Short settle window after key/slider writes so async Bluetooth AVRCP readbacks don't bounce.
+const VOLUME_SETTLE_WINDOW: Duration = Duration::from_millis(250);
+
+/// Tracks recent key/slider writes so async Bluetooth readback bounce is suppressed briefly.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct VolumeSettle {
+    until: Option<Instant>,
+    written: Option<VolumeScalar>,
+}
+
+impl VolumeSettle {
+    pub fn record_write(&mut self, v: VolumeScalar) {
+        self.until = Some(Instant::now() + VOLUME_SETTLE_WINDOW);
+        self.written = Some(v);
+    }
+
+    pub fn clear(&mut self) {
+        self.until = None;
+        self.written = None;
+    }
+
+    pub fn peek_target(&self) -> Option<VolumeScalar> {
+        if self.until.is_some_and(|t| Instant::now() < t) {
+            self.written
+        } else {
+            None
+        }
+    }
+
+    fn active_target(&mut self) -> Option<VolumeScalar> {
+        if self.until.is_some_and(|t| Instant::now() < t) {
+            self.written
+        } else {
+            self.until = None;
+            self.written = None;
+            None
+        }
+    }
+}
+
 /// One tick of the volume-keys mirror: a key press moves the device's own volume, then the
 /// device's volume (whoever moved it) is published back so the macOS HUD and slider agree.
 /// Returns the device volume for the UI. Without a session the keys cannot reach the app.
 pub fn sync_keys(
     session: Option<&mut crate::AudioSession>,
     device: Option<(u32, HardwareVolume)>,
+    settle: &mut VolumeSettle,
 ) -> Option<VolumeScalar> {
     let Some(session) = session else {
-        return device.and_then(|(id, hv)| read(id, hv));
+        return if let Some(target) = settle.active_target() {
+            device.map(|_| target)
+        } else {
+            device.and_then(|(id, hv)| read(id, hv))
+        };
     };
     let key = session.take_key_volume();
-    let now = device.and_then(|(id, hv)| {
-        if let Some(k) = key {
-            write(id, hv, k);
-        }
-        read(id, hv)
-    });
+    let now = if let Some(k) = key {
+        device.and_then(|(id, hv)| {
+            if write(id, hv, k) {
+                settle.record_write(k);
+                Some(k)
+            } else {
+                settle.until = None;
+                read(id, hv)
+            }
+        })
+    } else if let Some(target) = settle.active_target() {
+        device.map(|_| target)
+    } else {
+        device.and_then(|(id, hv)| read(id, hv))
+    };
     session.publish_volume(now);
     now
 }
@@ -229,5 +285,21 @@ mod tests {
         assert!(VolumeScalar::new(-0.01).is_none());
         assert!(VolumeScalar::new(1.01).is_none());
         assert_eq!(VolumeScalar::new(0.5).map(VolumeScalar::get), Some(0.5));
+    }
+
+    #[test]
+    fn sync_keys_without_session_guards_settle_when_device_is_none() {
+        let mut settle = VolumeSettle::default();
+        if let Some(v) = VolumeScalar::new(0.6) {
+            settle.record_write(v);
+            assert_eq!(settle.peek_target(), Some(v));
+            assert_eq!(sync_keys(None, None, &mut settle), None);
+            assert_eq!(
+                sync_keys(None, Some((42, HardwareVolume::Main)), &mut settle),
+                Some(v)
+            );
+            settle.clear();
+            assert_eq!(settle.peek_target(), None);
+        }
     }
 }

@@ -1,0 +1,243 @@
+/*
+ * Host-side unit tests for `driver_clock.c`, `driver_volume.c`, `driver_props.c`, and
+ * `driver_security.c`, compiled with ASan + UBSan in `./tools/gate.sh`.
+ */
+
+#include "driver_internal.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <assert.h>
+#include <mach/mach_time.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Driver globals normally defined in `driver_plugin.c`. */
+os_log_t g_log = NULL;
+AudioServerPlugInHostRef g_host = NULL;
+pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
+double g_ticks_per_sec = 1e9;
+sz_block_table_t g_blocks = {0};
+_Atomic(double) g_rate = 48000.0;
+_Atomic(uint32_t) g_safety = SZ_DEFAULT_SAFETY_OFFSET_FRAMES;
+_Atomic(uint32_t) g_latency = 0;
+_Atomic(bool) g_hidden = true;
+_Atomic(uint32_t) g_zero_period = 4096;
+uint64_t g_io_count = 0;
+dispatch_semaphore_t g_watch_wake = NULL;
+
+/* Mock HAL host that records `PropertiesChanged` notifications. */
+static AudioObjectID g_last_objs[16];
+static AudioObjectPropertySelector g_last_sels[16];
+static int g_notify_count = 0;
+
+static void reset_notifications(void) {
+    g_notify_count = 0;
+    memset(g_last_objs, 0, sizeof(g_last_objs));
+    memset(g_last_sels, 0, sizeof(g_last_sels));
+}
+
+static bool notified(AudioObjectID obj, AudioObjectPropertySelector sel) {
+    for (int i = 0; i < g_notify_count; ++i) {
+        if (g_last_objs[i] == obj && g_last_sels[i] == sel) return true;
+    }
+    return false;
+}
+
+static OSStatus mock_props_changed(AudioServerPlugInHostRef host, AudioObjectID obj, UInt32 count,
+                                   const AudioObjectPropertyAddress *addrs) {
+    (void)host;
+    for (UInt32 i = 0; i < count && g_notify_count < 16; ++i) {
+        g_last_objs[g_notify_count] = obj;
+        g_last_sels[g_notify_count] = addrs[i].mSelector;
+        g_notify_count += 1;
+    }
+    return kAudioHardwareNoError;
+}
+
+static OSStatus mock_req_cfg(AudioServerPlugInHostRef h, AudioObjectID d, UInt64 a, void *c) {
+    (void)h; (void)d; (void)a; (void)c;
+    return kAudioHardwareNoError;
+}
+
+static AudioServerPlugInHostInterface g_mock_host = {
+    .PropertiesChanged = mock_props_changed,
+    .RequestDeviceConfigurationChange = mock_req_cfg,
+};
+
+static void test_clock_p0_p1_hardening(void) {
+    sz_shared_block_t *blk = calloc(1, sizeof(*blk));
+    assert(blk != NULL);
+    const double tps = 24000000.0;
+    sz_clock_state_t st = {.free_anchor_host = 1000000, .seed = 1};
+
+    /* P0.3: NaN rate must safely fall back to 48000 Hz without NaN sample_time. */
+    sz_zero_timestamp_t ts_nan = sz_clock_compute_zero_timestamp(NULL, &st, 2000000ull, NAN, 4096u, tps);
+    assert(isfinite(ts_nan.sample_time) && !ts_nan.slaved);
+
+    /* P0.3: Huge out-of-range a_sample (> 4.5e15) must be rejected from slaving. */
+    blk->app.anchor_seq = 2;
+    blk->app.epoch = 1;
+    blk->app.anchor_sample_bits = sz_f64_to_u64(1e20);
+    blk->app.anchor_host_ticks = 5000000ull;
+    blk->app.ticks_per_frame_bits = sz_f64_to_u64(tps / 48000.0);
+    blk->app.clock_heartbeat_ticks = 5000000ull;
+    sz_zero_timestamp_t ts_oob = sz_clock_compute_zero_timestamp(blk, &st, 5050000ull, 48000.0, 4096u, tps);
+    assert(!ts_oob.slaved);
+
+    /* P1.2: < 0.5% tolerance rejects 44.1 kHz anchor when virtual device is at 48 kHz. */
+    blk->app.anchor_sample_bits = sz_f64_to_u64(8192.0);
+    blk->app.ticks_per_frame_bits = sz_f64_to_u64(tps / 44100.0);
+    sz_zero_timestamp_t ts_441 = sz_clock_compute_zero_timestamp(blk, &st, 5050000ull, 48000.0, 4096u, tps);
+    assert(!ts_441.slaved);
+
+    /* P1.2: Pre-IO startup window: alive while within 2000 ms of attach, hidden at/past 2000 ms. */
+    blk->app.clock_heartbeat_ticks = 0;
+    blk->app.app_pulse_ticks = 2500000000ull; /* fresh pulse at t = 2.5 s */
+    assert(sz_app_is_alive(blk, 2500000000ull, 1000000000ull, 1e9) == true);  /* +1.5 s < 2.0 s */
+    blk->app.app_pulse_ticks = 3000000000ull; /* fresh pulse at t = 3.0 s */
+    assert(sz_app_is_alive(blk, 3000000000ull, 1000000000ull, 1e9) == false); /* +2.0 s >= 2.0 s */
+
+    /* Small forward skew (concurrent write between mach_absolute_time and load) stays alive/slaved,
+     * while wildly future garbage timestamps (> 1 s ahead) are rejected (Invariant I3). */
+    const uint64_t now_skew = 5000000000ull;
+    blk->app.app_pulse_ticks = now_skew + 5000000ull;       /* +5 ms ahead */
+    blk->app.clock_heartbeat_ticks = now_skew + 5000000ull; /* +5 ms ahead */
+    assert(sz_app_is_alive(blk, now_skew, 1000000000ull, 1e9) == true);
+    blk->app.app_pulse_ticks = now_skew + 2000000000ull; /* +2 s ahead (bogus) */
+    assert(sz_app_is_alive(blk, now_skew, 1000000000ull, 1e9) == false);
+
+    /* Clock slaving tolerates small forward skew in clock_heartbeat_ticks without bumping seed. */
+    blk->app.anchor_seq = 4;
+    blk->app.epoch = 2;
+    blk->app.anchor_sample_bits = sz_f64_to_u64(8192.0);
+    blk->app.anchor_host_ticks = 5050000ull;
+    blk->app.ticks_per_frame_bits = sz_f64_to_u64(tps / 48000.0);
+    blk->app.clock_heartbeat_ticks = 5050000ull;
+    sz_zero_timestamp_t ts_ok =
+        sz_clock_compute_zero_timestamp(blk, &st, 5050000ull, 48000.0, 4096u, tps);
+    assert(ts_ok.slaved);
+    const uint64_t slaved_seed = ts_ok.seed;
+    blk->app.clock_heartbeat_ticks = 5050000ull + 120000ull; /* +5 ms ahead at 24 MHz */
+    blk->app.anchor_host_ticks = 5050000ull + 120000ull;
+    sz_zero_timestamp_t ts_fwd =
+        sz_clock_compute_zero_timestamp(blk, &st, 5050000ull, 48000.0, 4096u, tps);
+    assert(ts_fwd.slaved && ts_fwd.seed == slaved_seed);
+    blk->app.clock_heartbeat_ticks = 5050000ull + (uint64_t)(tps * 2.0); /* +2 s ahead (bogus) */
+    sz_zero_timestamp_t ts_bogus =
+        sz_clock_compute_zero_timestamp(blk, &st, 5050000ull, 48000.0, 4096u, tps);
+    assert(!ts_bogus.slaved);
+
+    free(blk);
+}
+
+static void test_volume_and_props(void) {
+    sz_shared_block_t *blk = calloc(1, sizeof(*blk));
+    assert(blk != NULL);
+    uint32_t old_slot = 0;
+    (void)sz_block_swap_begin(&g_blocks, blk, &old_slot);
+
+    /* Unsettable volume rejects writes. */
+    atomic_store(&g_volume_settable, false);
+    atomic_store(&g_volume_bits, sz_volume_to_bits(1.0f));
+    atomic_store(&g_app_volume_seq, 0u);
+    AudioObjectPropertyAddress scalar_addr = {
+        kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain};
+    Float32 half = 0.5f;
+    assert(sz_volume_set_prop(&scalar_addr, sizeof(half), &half) == kAudioHardwareIllegalOperationError);
+    assert(sz_volume_set_prop(&scalar_addr, sizeof(half), NULL) == kAudioHardwareBadPropertySizeError);
+
+    /* P2.1: Flipping volume_settable false -> true while keeping scalar 1.0f MUST notify HAL
+     * on the volume control (without emitting a spurious static ControlList change). */
+    reset_notifications();
+    blk->app.volume_scalar_bits = sz_volume_to_bits(1.0f);
+    blk->app.volume_settable = 1u;
+    blk->app.volume_seq = 1u;
+    sz_volume_poll_app(blk);
+    assert(atomic_load(&g_volume_settable) == true);
+    assert(!notified(SZ_OBJ_DEVICE, kAudioObjectPropertyControlList));
+    assert(notified(SZ_OBJ_VOLUME, kAudioLevelControlPropertyScalarValue));
+
+    /* Settable volume writes into shared memory and bumps volume_seq. */
+    reset_notifications();
+    assert(sz_volume_set_prop(&scalar_addr, sizeof(half), &half) == kAudioHardwareNoError);
+    assert(blk->driver.volume_seq == 1u);
+    assert(fabsf(sz_volume_from_bits(blk->driver.volume_scalar_bits) - 0.5f) < 1e-6f);
+    assert(notified(SZ_OBJ_VOLUME, kAudioLevelControlPropertyScalarValue));
+
+    /* P2.1: ControlList returns 0 controls on Input scope, 1 on Output/Global. */
+    AudioObjectPropertyAddress cl_in = {
+        kAudioObjectPropertyControlList, kAudioObjectPropertyScopeInput,
+        kAudioObjectPropertyElementMain};
+    UInt32 sz = 99;
+    assert(sz_get_property(SZ_OBJ_DEVICE, &cl_in, 0, NULL, (sz_prop_out_t){0, NULL, &sz}) ==
+           kAudioHardwareNoError);
+    assert(sz == 0u);
+    AudioObjectPropertyAddress cl_out = {
+        kAudioObjectPropertyControlList, kAudioObjectPropertyScopeOutput,
+        kAudioObjectPropertyElementMain};
+    assert(sz_get_property(SZ_OBJ_DEVICE, &cl_out, 0, NULL, (sz_prop_out_t){0, NULL, &sz}) ==
+           kAudioHardwareNoError);
+    assert(sz == sizeof(AudioObjectID));
+
+    /* P1.2: Latency property reflects g_latency on Output scope, 0 on Input scope. */
+    atomic_store(&g_latency, 512u);
+    UInt32 lat = 0;
+    sz = sizeof(lat);
+    AudioObjectPropertyAddress lat_out = {
+        kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput,
+        kAudioObjectPropertyElementMain};
+    assert(sz_get_property(SZ_OBJ_DEVICE, &lat_out, 0, NULL, (sz_prop_out_t){sizeof(lat), &lat, &sz}) ==
+           kAudioHardwareNoError);
+    assert(lat == 512u);
+
+    /* P0.3: Unknown AudioObjectID returns kAudioHardwareBadObjectError. */
+    assert(sz_get_property(999, &lat_out, 0, NULL, (sz_prop_out_t){0, NULL, &sz}) ==
+           kAudioHardwareBadObjectError);
+
+    (void)sz_block_swap_begin(&g_blocks, NULL, &old_slot);
+    free(blk);
+}
+
+static void test_security_visibility(void) {
+    sz_shared_block_t *blk = calloc(1, sizeof(*blk));
+    assert(blk != NULL);
+    mach_timebase_info_data_t tb = {0};
+    mach_timebase_info(&tb);
+    g_ticks_per_sec = 1e9 * (double)tb.denom / (double)tb.numer;
+
+    const uint64_t now = mach_absolute_time();
+    blk->app.app_pulse_ticks = now;
+    blk->app.clock_heartbeat_ticks = now;
+    uint32_t old_slot = 0;
+    (void)sz_block_swap_begin(&g_blocks, blk, &old_slot);
+
+    atomic_store(&g_hidden, true);
+    reset_notifications();
+    sz_update_visibility();
+    assert(atomic_load(&g_hidden) == false);
+    assert(notified(SZ_OBJ_DEVICE, kAudioDevicePropertyIsHidden));
+
+    /* Clean detach flips back to hidden and notifies HAL. */
+    reset_notifications();
+    blk->app.clean_detach = 1u;
+    sz_update_visibility();
+    assert(atomic_load(&g_hidden) == true);
+    assert(notified(SZ_OBJ_DEVICE, kAudioDevicePropertyIsHidden));
+
+    (void)sz_block_swap_begin(&g_blocks, NULL, &old_slot);
+    free(blk);
+}
+
+int main(void) {
+    g_log = os_log_create(SZ_DRIVER_BUNDLE_ID, "test");
+    g_host = &g_mock_host;
+    test_clock_p0_p1_hardening();
+    test_volume_and_props();
+    test_security_visibility();
+    printf("driver_volume, driver_props, driver_security & clock unit tests passed.\n");
+    return 0;
+}

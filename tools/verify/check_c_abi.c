@@ -31,6 +31,8 @@ int main(void) {
     FIELD(sz_app_state_t, volume_seq);
     FIELD(sz_app_state_t, volume_scalar_bits);
     FIELD(sz_app_state_t, volume_settable);
+    FIELD(sz_app_state_t, reported_latency_frames);
+    FIELD(sz_app_state_t, hardware_sample_rate_bits);
     FIELD(sz_driver_state_t, write_end);
     FIELD(sz_driver_state_t, sample_rate_bits);
     FIELD(sz_driver_state_t, cycles_written);

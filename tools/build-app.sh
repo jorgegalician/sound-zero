@@ -20,7 +20,7 @@ for arg in "$@"; do
 done
 
 "$ROOT/tools/build-driver.sh"
-cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi -p sz-ctl
+cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi -p sz-ctl -p sz-host
 rm -f "$ROOT/app/.build/release/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/release/SoundZero"
 (cd "$ROOT/app" && swift build -c release)
 
@@ -29,6 +29,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/app/.build/release/SoundZero" "$APP/Contents/MacOS/SoundZero"
 cp "$ROOT/target/release/szctl" "$APP/Contents/MacOS/szctl"
+cp "$ROOT/target/release/sz-vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
 cp -R "$ROOT/driver/build/SoundZero.driver" "$APP/Contents/Resources/SoundZero.driver"
 
 ICONSET="$ROOT/build/AppIcon.iconset"
@@ -61,20 +62,24 @@ EOF
 ID="${SIGN_ARG:-${SZ_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)}}"
 DRIVER="$APP/Contents/Resources/SoundZero.driver"
 REQ="$DRIVER/Contents/Resources/AppRequirement.txt"
+ENTITLEMENTS="$ROOT/app/SoundZero.entitlements"
+SCANNER_ENTITLEMENTS="$ROOT/app/Vst3Scanner.entitlements"
 
 if [[ -n "$ID" && "$ID" != "-" ]]; then
     SHA1="$(security find-certificate -c "$ID" -Z | sed -n 's/^SHA-1 hash: //p' | head -1)"
     printf '(identifier "com.soundzero.app" or identifier "com.soundzero.cli") and certificate leaf = H"%s"\n' "$SHA1" > "$REQ"
     codesign --force --sign "$ID" --identifier "com.soundzero.driver" "$DRIVER"
-    codesign --force --sign "$ID" --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
-    codesign --force --sign "$ID" --identifier "com.soundzero.app" "$APP"
-    echo "Signed Sound Zero.app with '$ID'"
+    codesign --force --options runtime --sign "$ID" --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
+    codesign --force --options runtime --entitlements "$SCANNER_ENTITLEMENTS" --sign "$ID" --identifier "com.soundzero.vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
+    codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$ID" --identifier "com.soundzero.app" "$APP"
+    echo "Signed Sound Zero.app with '$ID' (Hardened Runtime)"
 elif [[ "${SZ_ALLOW_ADHOC:-0}" == "1" ]]; then
     printf 'identifier "com.soundzero.app" or identifier "com.soundzero.cli"\n' > "$REQ"
     codesign --force --sign - --identifier "com.soundzero.driver" "$DRIVER"
-    codesign --force --sign - --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
-    codesign --force --sign - --identifier "com.soundzero.app" "$APP"
-    echo "WARNING: Signed Sound Zero.app ad-hoc"
+    codesign --force --options runtime --sign - --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
+    codesign --force --options runtime --entitlements "$SCANNER_ENTITLEMENTS" --sign - --identifier "com.soundzero.vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
+    codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign - --identifier "com.soundzero.app" "$APP"
+    echo "WARNING: Signed Sound Zero.app ad-hoc (Hardened Runtime)"
 else
     echo "No Apple Development identity found. Pass an identity or set SZ_ALLOW_ADHOC=1." >&2
     exit 1

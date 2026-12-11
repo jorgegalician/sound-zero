@@ -1,15 +1,16 @@
 //! Live AU/VST3 instance pool and hex state serialization for `LiveController`.
 //! Thread: Main thread only.
 
-use core::ffi::c_void;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use sz_engine::AudioProcessor;
-use sz_host::safe_mode::SafeLoadGuard;
-use sz_host::scanner::probe_vst3_bundle_out_of_process;
+use sz_host::safe_mode::{SafeLoadGuard, clear_active_plugins_sentinel};
+use sz_host::scanner::{
+    find_vst3_scanner_helper, probe_vst3_bundle_out_of_process, validate_vst3_bundle_path,
+};
 use sz_host::{HostFormat, HostedPlugin, PluginDescriptor, SharedHostedProcessor};
-use sz_model::{OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
+use sz_model::{AppState, OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
 use sz_protocol::SampleRate;
 
 pub type SlotKey = (OutputId, usize, String);
@@ -22,14 +23,42 @@ struct LiveSlot {
 
 /// Retains live `Arc<HostedPlugin>` instances across wait-free graph rebuilds so open
 /// native editor windows stay alive and glitch-free while routing/bypass/order changes.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PluginPool {
+    data_dir: PathBuf,
     live: HashMap<SlotKey, LiveSlot>,
-    verified_vst3: HashMap<String, Option<Vec<PluginDescriptor>>>,
+    verified_vst3: HashMap<String, Vec<PluginDescriptor>>,
     last_load_error: Option<String>,
 }
 
+impl Default for PluginPool {
+    fn default() -> Self {
+        Self::with_data_dir(app_support_dir())
+    }
+}
+
 impl PluginPool {
+    pub fn with_data_dir(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            live: HashMap::new(),
+            verified_vst3: HashMap::new(),
+            last_load_error: None,
+        }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn clear_active_sentinel(&self) {
+        clear_active_plugins_sentinel(&self.data_dir);
+    }
+
+    pub fn clear_load_error(&mut self) {
+        self.last_load_error = None;
+    }
+
     pub fn build_chain(
         &mut self,
         output_id: &OutputId,
@@ -37,30 +66,49 @@ impl PluginPool {
         blocked: &[String],
         rate: SampleRate,
     ) -> Vec<Box<dyn AudioProcessor>> {
-        let data_dir = app_support_dir();
+        let data_dir = self.data_dir.clone();
         let mut next_entries = Vec::new();
         let mut chain: Vec<Box<dyn AudioProcessor>> = Vec::new();
-        self.last_load_error = None;
+
+        // Extract existing entries for this output so slot index shifts (remove/reorder)
+        // still reuse live instances without closing open editor windows.
+        let mut prev_for_out: Vec<(usize, String, LiveSlot)> = Vec::new();
+        let prev_keys: Vec<SlotKey> = self
+            .live
+            .keys()
+            .filter(|(oid, _, _)| oid == output_id)
+            .cloned()
+            .collect();
+        for k in prev_keys {
+            if let Some(v) = self.live.remove(&k) {
+                prev_for_out.push((k.1, k.2, v));
+            }
+        }
 
         for (idx, slot) in slots.iter().enumerate() {
             if blocked.contains(&slot.plugin_id) {
                 continue;
             }
             let key = (output_id.clone(), idx, slot.plugin_id.clone());
-            let entry_opt = if let Some(existing) = self.live.get(&key) {
-                let mut applied = existing.last_applied_state.clone();
-                if slot.state_b64.is_some()
-                    && slot.state_b64 != existing.last_applied_state
-                    && let Some(ref hex) = slot.state_b64
-                    && let Some(bytes) = decode_hex(hex)
-                {
-                    let _ = existing.plugin.set_state_bytes(&bytes);
-                    applied.clone_from(&slot.state_b64);
-                }
-                Some(LiveSlot {
-                    plugin: Arc::clone(&existing.plugin),
-                    last_applied_state: applied,
+            // Never call `set_state_bytes` on a live `Arc<HostedPlugin>` while the RT audio thread
+            // may be running `process_rt`: only reuse an existing instance when its state is
+            // unchanged; otherwise open a fresh configured instance and swap via `TripleBuffer`.
+            let state_compatible = |existing: &LiveSlot| {
+                slot.state_b64.is_none() || slot.state_b64 == existing.last_applied_state
+            };
+            let matched_pos = prev_for_out
+                .iter()
+                .position(|(pi, pid, ex)| {
+                    *pi == idx && *pid == slot.plugin_id && state_compatible(ex)
                 })
+                .or_else(|| {
+                    prev_for_out
+                        .iter()
+                        .position(|(_, pid, ex)| *pid == slot.plugin_id && state_compatible(ex))
+                });
+            let entry_opt = if let Some(pos) = matched_pos {
+                let (_, _, existing) = prev_for_out.swap_remove(pos);
+                Some(existing)
             } else {
                 match self.resolve_safe_descriptor(slot) {
                     Ok(desc) => {
@@ -99,12 +147,31 @@ impl PluginPool {
             }
         }
 
-        // Replace entries for this output only (drop removed plug-ins cleanly on Main thread).
-        self.live.retain(|(oid, _, _), _| oid != output_id);
+        // Explicitly close editor windows on evicted/replaced instances so old `Arc<HostedPlugin>`
+        // handles sitting in `TripleBuffer`'s spare slot never leave zombie windows alive.
+        for (_, _, evicted) in prev_for_out {
+            evicted.plugin.close_editor();
+        }
         for (k, v) in next_entries {
             self.live.insert(k, v);
         }
         chain
+    }
+
+    /// Sweeps plug-ins belonging to outputs that were removed from `AppState`, closing their
+    /// editor windows before dropping their pool handles.
+    pub fn retain_outputs(&mut self, active_output_ids: &[OutputId]) {
+        let stale_keys: Vec<SlotKey> = self
+            .live
+            .keys()
+            .filter(|(oid, _, _)| !active_output_ids.contains(oid))
+            .cloned()
+            .collect();
+        for k in stale_keys {
+            if let Some(evicted) = self.live.remove(&k) {
+                evicted.plugin.close_editor();
+            }
+        }
     }
 
     pub fn last_load_error(&self) -> Option<&str> {
@@ -124,58 +191,82 @@ impl PluginPool {
         if desc.format != HostFormat::Vst3 {
             return Ok(desc);
         }
-        // Invariant I7: preflight-probe every VST3 bundle in an isolated child process before
-        // calling `dlopen` inside the live host so a crashing static initializer never kills us.
-        let bundle = desc.bundle_path.clone();
-        let scanned = self
-            .verified_vst3
-            .entry(bundle.clone())
-            .or_insert_with(|| {
-                let exe = std::env::current_exe().ok()?;
-                probe_vst3_bundle_out_of_process(&exe, Path::new(&bundle)).ok()
-            })
-            .clone()
-            .ok_or_else(|| {
+        // Invariant I7 & I8: canonicalize/allowlist the VST3 bundle path and preflight-probe it
+        // in the separate `sz-vst3-scanner` helper binary (never under `com.soundzero.app`).
+        let canonical = validate_vst3_bundle_path(Path::new(&desc.bundle_path))?;
+        let bundle = canonical.to_string_lossy().into_owned();
+        let scanned = if let Some(cached) = self.verified_vst3.get(&bundle) {
+            cached.clone()
+        } else {
+            let helper = find_vst3_scanner_helper().ok_or_else(|| {
                 format!(
-                    "Blocked unsafe or unreadable VST3 bundle: {}",
+                    "VST3 scanner helper not found while probing {}",
                     slot.display_name
                 )
             })?;
+            let found = probe_vst3_bundle_out_of_process(&helper, &canonical)?;
+            self.verified_vst3.insert(bundle, found.clone());
+            found
+        };
         if desc.id.starts_with("vst3:auto:") {
             scanned
                 .into_iter()
                 .next()
                 .ok_or_else(|| format!("No audio effect class in {}", slot.display_name))
         } else {
-            Ok(scanned
+            scanned
                 .into_iter()
                 .find(|d| d.id == desc.id)
-                .unwrap_or(desc))
+                .ok_or_else(|| {
+                    format!(
+                        "Plug-in class {} not found in verified bundle {}",
+                        desc.id, slot.display_name
+                    )
+                })
         }
+    }
+
+    /// Maximum active plug-in latency across all non-bypassed outputs and healthy slots.
+    pub fn max_latency_frames(&self, state: &AppState) -> u32 {
+        if state.global_bypass {
+            return 0;
+        }
+        let mut max_lat = 0_u32;
+        for out in &state.outputs {
+            if out.bypassed {
+                continue;
+            }
+            let mut sum = 0_u32;
+            for (idx, slot) in out.chain.iter().enumerate() {
+                if slot.status != PluginSlotStatus::Healthy {
+                    continue;
+                }
+                let key = (out.id.clone(), idx, slot.plugin_id.clone());
+                if let Some(entry) = self.live.get(&key) {
+                    sum = sum.saturating_add(entry.plugin.latency_frames());
+                }
+            }
+            max_lat = max_lat.max(sum);
+        }
+        max_lat
     }
 
     pub fn clear(&mut self) {
-        self.live.clear();
-    }
-
-    /// Forwards the active `CoreAudio` real-time `os_workgroup_t` to all hosted AU plug-ins.
-    ///
-    /// # Safety
-    /// `workgroup` must be null or a valid `os_workgroup_t` pointer for the active session.
-    pub unsafe fn apply_workgroup(&self, workgroup: *mut c_void) {
-        if workgroup.is_null() {
-            return;
-        }
         for entry in self.live.values() {
-            let _ = unsafe { entry.plugin.set_audio_workgroup(workgroup) };
+            entry.plugin.close_editor();
         }
+        self.live.clear();
+        clear_active_plugins_sentinel(&self.data_dir);
     }
 
     pub fn open_editor(&self, output_id: &OutputId, slot_index: usize, title: &str) -> bool {
         self.live
             .iter()
             .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)
-            .is_some_and(|(_, entry)| entry.plugin.open_editor(title))
+            .is_some_and(|(_, entry)| {
+                let _guard = SafeLoadGuard::enter(&self.data_dir, &entry.plugin.descriptor().id);
+                entry.plugin.open_editor(title)
+            })
     }
 
     pub fn capture_state_hex(&self, output_id: &OutputId, slot_index: usize) -> Option<String> {
@@ -183,6 +274,7 @@ impl PluginPool {
             .live
             .iter()
             .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)?;
+        let _guard = SafeLoadGuard::enter(&self.data_dir, &entry.plugin.descriptor().id);
         entry.plugin.get_state_bytes().map(|b| encode_hex(&b))
     }
 
@@ -191,13 +283,24 @@ impl PluginPool {
         output_id: &OutputId,
         slot_index: usize,
     ) -> Option<String> {
+        let data_dir = self.data_dir.clone();
         let (_, entry) = self
             .live
             .iter_mut()
             .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)?;
+        let _guard = SafeLoadGuard::enter(&data_dir, &entry.plugin.descriptor().id);
         let hex = entry.plugin.get_state_bytes().map(|b| encode_hex(&b))?;
         entry.last_applied_state = Some(hex.clone());
         Some(hex)
+    }
+}
+
+impl Drop for PluginPool {
+    fn drop(&mut self) {
+        for entry in self.live.values() {
+            entry.plugin.close_editor();
+        }
+        clear_active_plugins_sentinel(&self.data_dir);
     }
 }
 

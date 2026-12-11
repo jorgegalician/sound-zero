@@ -2,10 +2,14 @@
 //! Thread: Main thread only.
 
 use crate::schema::{UiCommand, persist_state};
+use std::path::Path;
 use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::volume::{self, VolumeScalar};
+use sz_host::scanner::validate_vst3_bundle_path;
 use sz_model::reducer::{Event, reduce};
-use sz_model::{ChainPreset, DeviceUid, InputId, OutputId, PluginSlot, PluginSlotStatus};
+use sz_model::{
+    ChainPreset, DeviceUid, InputId, OutputId, PluginFormat, PluginSlot, PluginSlotStatus,
+};
 use sz_protocol::{BufferFrames, ChannelPair};
 
 #[allow(clippy::too_many_lines)]
@@ -29,7 +33,9 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         UiCommand::SetDeviceVolume { scalar } => {
             let v = VolumeScalar::new(scalar).ok_or("volume must be within 0..=1")?;
             let uid = volume_target_uid(ctrl).ok_or("no output device selected")?;
-            return volume::set_for_uid(&uid, v);
+            volume::set_for_uid(&uid, v)?;
+            ctrl.note_volume_written(v);
+            return Ok(());
         }
         UiCommand::OpenPluginEditor {
             output_id,
@@ -187,10 +193,16 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
                     },
                 )
                 .map_err(|e| format!("{e:?}"))?;
-                if let Some(primary) = state.outputs.first_mut()
-                    && !primary.sources.contains(&hw_id)
-                {
-                    primary.sources.push(hw_id);
+                if let Some(primary_id) = state.outputs.first().map(|o| o.id.clone()) {
+                    (state, _) = reduce(
+                        &state,
+                        Event::SetOutputSource {
+                            output_id: primary_id,
+                            input_id: hw_id,
+                            enabled: true,
+                        },
+                    )
+                    .map_err(|e| format!("{e:?}"))?;
                 }
             }
         }
@@ -202,51 +214,59 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
             bundle_path,
         } => {
             let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
-            let out = state
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == oid)
-                .ok_or_else(|| "unknown output".to_owned())?;
-            out.chain.push(PluginSlot {
-                plugin_id,
-                display_name,
-                format,
-                status: PluginSlotStatus::Healthy,
-                bundle_path,
-                state_b64: None,
-            });
+            let validated_bundle = match format {
+                PluginFormat::Vst3 => {
+                    let raw = bundle_path
+                        .as_deref()
+                        .ok_or_else(|| "VST3 plug-in requires a bundle_path".to_owned())?;
+                    let canonical = validate_vst3_bundle_path(Path::new(raw))?;
+                    Some(canonical.to_string_lossy().into_owned())
+                }
+                PluginFormat::AudioUnit => None,
+            };
+            (state, _) = reduce(
+                &state,
+                Event::AddPluginSlot {
+                    output_id: oid,
+                    slot: PluginSlot {
+                        plugin_id,
+                        display_name,
+                        format,
+                        status: PluginSlotStatus::Healthy,
+                        bundle_path: validated_bundle,
+                        state_b64: None,
+                    },
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::RemovePluginSlot {
             output_id,
             slot_index,
         } => {
             let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
-            let out = state
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == oid)
-                .ok_or_else(|| "unknown output".to_owned())?;
-            if slot_index < out.chain.len() {
-                out.chain.remove(slot_index);
-            }
+            (state, _) = reduce(
+                &state,
+                Event::RemovePluginSlot {
+                    output_id: oid,
+                    slot_index,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::TogglePluginSlotBypass {
             output_id,
             slot_index,
         } => {
             let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
-            let out = state
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == oid)
-                .ok_or_else(|| "unknown output".to_owned())?;
-            if let Some(slot) = out.chain.get_mut(slot_index) {
-                slot.status = match slot.status {
-                    PluginSlotStatus::Healthy => PluginSlotStatus::Bypassed,
-                    PluginSlotStatus::Bypassed => PluginSlotStatus::Healthy,
-                    other => other,
-                };
-            }
+            (state, _) = reduce(
+                &state,
+                Event::TogglePluginSlotBypass {
+                    output_id: oid,
+                    slot_index,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::MovePluginSlot {
             output_id,
@@ -254,15 +274,15 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
             to_index,
         } => {
             let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
-            let out = state
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == oid)
-                .ok_or_else(|| "unknown output".to_owned())?;
-            if from_index < out.chain.len() && to_index < out.chain.len() {
-                let item = out.chain.remove(from_index);
-                out.chain.insert(to_index, item);
-            }
+            (state, _) = reduce(
+                &state,
+                Event::MovePluginSlot {
+                    output_id: oid,
+                    from_index,
+                    to_index,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::SaveChainPreset { name, output_id } => {
             let oid = OutputId::new(output_id).map_err(|e| format!("{e:?}"))?;
@@ -297,7 +317,8 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
             .map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::DeleteChainPreset { name } => {
-            state.presets.retain(|p| p.name != name);
+            (state, _) =
+                reduce(&state, Event::DeletePreset { name }).map_err(|e| format!("{e:?}"))?;
         }
         UiCommand::UnblockPlugin { plugin_id } => {
             (state, _) =
@@ -311,9 +332,10 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
     }
 
     state.validate().map_err(|e| format!("{e:?}"))?;
-    persist_state(&state);
     ctrl.set_state(state, claim_override)
-        .map_err(|e| format!("{e:?}"))
+        .map_err(|e| format!("{e:?}"))?;
+    persist_state(ctrl.state());
+    Ok(())
 }
 
 /// The device whose volume the UI shows: the running one, else the selection.
@@ -329,7 +351,8 @@ mod tests {
     use sz_model::AppState;
 
     fn volume(scalar: f32) -> Result<(), String> {
-        let mut ctrl = LiveController::new(AppState::initial(), false);
+        let tmp = std::env::temp_dir().join(format!("sound-zero-cmd-test-{}", std::process::id()));
+        let mut ctrl = LiveController::new_with_data_dir(AppState::initial(), false, tmp);
         apply_ui_command(&mut ctrl, UiCommand::SetDeviceVolume { scalar })
     }
 

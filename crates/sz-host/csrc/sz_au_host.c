@@ -9,7 +9,6 @@
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreFoundation/CoreFoundation.h>
-#include <os/workgroup.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -218,9 +217,17 @@ void sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_
     ts.mSampleTime = (Float64)inst->sample_time;
     inst->sample_time += (uint64_t)n;
 
-    if (AudioUnitRender(inst->unit, &flags, &ts, 0, n, inst->abl) == noErr) {
-        memcpy(left, inst->out_l, (size_t)n * sizeof(float));
-        memcpy(right, inst->out_r, (size_t)n * sizeof(float));
+    if (AudioUnitRender(inst->unit, &flags, &ts, 0, n, inst->abl) == noErr &&
+        inst->abl->mNumberBuffers >= 2) {
+        const size_t req_bytes = (size_t)n * sizeof(float);
+        const AudioBuffer *b0 = &inst->abl->mBuffers[0];
+        const AudioBuffer *b1 = &inst->abl->mBuffers[1];
+        if (b0->mData && b0->mDataByteSize >= req_bytes) {
+            memcpy(left, b0->mData, req_bytes);
+        }
+        if (b1->mData && b1->mDataByteSize >= req_bytes) {
+            memcpy(right, b1->mData, req_bytes);
+        }
     }
     inst->cur_in_l = NULL;
     inst->cur_in_r = NULL;
@@ -275,13 +282,6 @@ bool sz_au_set_param(sz_au_instance_t *inst, uint32_t param_id, float value) {
     if (!inst || !inst->unit) return false;
     return AudioUnitSetParameter(inst->unit, (AudioUnitParameterID)param_id,
                                  kAudioUnitScope_Global, 0, value, 0) == noErr;
-}
-
-bool sz_au_set_workgroup(sz_au_instance_t *inst, void *os_workgroup) {
-    if (!inst || !inst->unit || !os_workgroup) return false;
-    os_workgroup_t wg = (os_workgroup_t)os_workgroup;
-    return AudioUnitSetProperty(inst->unit, kAudioOutputUnitProperty_OSWorkgroup,
-                                kAudioUnitScope_Global, 0, &wg, sizeof(wg)) == noErr;
 }
 
 bool sz_au_open_editor(sz_au_instance_t *inst, const char *title) {

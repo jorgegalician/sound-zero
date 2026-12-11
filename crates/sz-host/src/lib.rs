@@ -10,12 +10,12 @@ use crate::ffi::{
     RawAuInstance, RawPluginDesc, RawVst3Instance, sz_au_close, sz_au_close_editor,
     sz_au_count_plugins, sz_au_free_bytes, sz_au_get_state, sz_au_latency_frames,
     sz_au_list_plugins, sz_au_open, sz_au_open_editor, sz_au_process_rt, sz_au_set_param,
-    sz_au_set_state, sz_au_set_workgroup, sz_vst3_close, sz_vst3_close_editor, sz_vst3_free_bytes,
-    sz_vst3_get_state, sz_vst3_latency_frames, sz_vst3_open, sz_vst3_open_editor,
-    sz_vst3_param_count, sz_vst3_param_info, sz_vst3_perform_edit, sz_vst3_process_rt,
-    sz_vst3_scan_bundle, sz_vst3_set_state,
+    sz_au_set_state, sz_vst3_close, sz_vst3_close_editor, sz_vst3_free_bytes, sz_vst3_get_state,
+    sz_vst3_latency_frames, sz_vst3_open, sz_vst3_open_editor, sz_vst3_param_count,
+    sz_vst3_param_info, sz_vst3_perform_edit, sz_vst3_process_rt, sz_vst3_scan_bundle,
+    sz_vst3_set_state,
 };
-use core::ffi::{CStr, c_char, c_void};
+use core::ffi::{CStr, c_char};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use sz_engine::AudioProcessor;
@@ -83,6 +83,7 @@ unsafe impl Sync for BackendHandle {}
 /// Live native AU or VST3 effect instance implementing `sz_engine::AudioProcessor`.
 pub struct HostedPlugin {
     descriptor: PluginDescriptor,
+    rt_id: CString,
     handle: BackendHandle,
 }
 
@@ -122,8 +123,10 @@ impl HostedPlugin {
                         code,
                     });
                 }
+                let rt_id = CString::new(desc.id.as_str()).unwrap_or_default();
                 Ok(Self {
                     descriptor: desc.clone(),
+                    rt_id,
                     handle: BackendHandle::Au(raw),
                 })
             }
@@ -152,8 +155,10 @@ impl HostedPlugin {
                         code,
                     });
                 }
+                let rt_id = CString::new(desc.id.as_str()).unwrap_or_default();
                 Ok(Self {
                     descriptor: desc.clone(),
+                    rt_id,
                     handle: BackendHandle::Vst3(raw),
                 })
             }
@@ -211,21 +216,6 @@ impl HostedPlugin {
     pub fn set_au_param(&self, param_id: u32, value: f32) -> bool {
         match self.handle {
             BackendHandle::Au(inst) => unsafe { sz_au_set_param(inst, param_id, value) },
-            BackendHandle::Vst3(_) => false,
-        }
-    }
-
-    /// Forwards the active `CoreAudio` real-time `os_workgroup_t` to AU plug-ins so internal
-    /// helper threads join the audio thread's real-time scheduling deadline under CPU spikes.
-    ///
-    /// # Safety
-    /// `os_workgroup` must be null or a valid retained `os_workgroup_t` pointer.
-    pub unsafe fn set_audio_workgroup(&self, os_workgroup: *mut c_void) -> bool {
-        if os_workgroup.is_null() {
-            return false;
-        }
-        match self.handle {
-            BackendHandle::Au(inst) => unsafe { sz_au_set_workgroup(inst, os_workgroup) },
             BackendHandle::Vst3(_) => false,
         }
     }
@@ -291,6 +281,7 @@ impl AudioProcessor for SharedHostedProcessor {
         if n == 0 {
             return;
         }
+        let _rt_guard = crate::safe_mode::RtPluginExecGuard::enter(&self.0.rt_id);
         match self.0.handle {
             BackendHandle::Au(inst) => unsafe {
                 sz_au_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n);
@@ -314,6 +305,7 @@ impl AudioProcessor for HostedPlugin {
         if n == 0 {
             return;
         }
+        let _rt_guard = crate::safe_mode::RtPluginExecGuard::enter(&self.rt_id);
         match self.handle {
             BackendHandle::Au(inst) => unsafe {
                 sz_au_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n);

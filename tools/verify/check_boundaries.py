@@ -97,6 +97,13 @@ def check_crate_attributes_and_rt(errors: list[str]) -> None:
                     if tok in code_only:
                         errors.append(f"{rs}: RT-forbidden token '{tok}' found in {crate}")
 
+        # Invariant I9 (Zero Network): no crate may use std::net:: in non-test code.
+        for rs in (ROOT / "crates" / crate / "src").rglob("*.rs"):
+            src = rs.read_text(encoding="utf-8")
+            code_only = src.split("#[cfg(test)]", 1)[0]
+            if "std::net::" in code_only:
+                errors.append(f"{rs}: Invariant I9 violation — 'std::net::' found in {crate}")
+
 
 def check_file_sizes(errors: list[str]) -> None:
     scan_dirs = [ROOT / "crates", ROOT / "driver", ROOT / "app" / "Sources"]
@@ -105,7 +112,15 @@ def check_file_sizes(errors: list[str]) -> None:
         if not base.exists():
             continue
         for path in base.rglob("*"):
-            if "build" in path.parts or path.suffix not in {".rs", ".c", ".h", ".swift"}:
+            if "build" in path.parts or path.suffix not in {
+                ".rs",
+                ".c",
+                ".h",
+                ".cpp",
+                ".hpp",
+                ".mm",
+                ".swift",
+            }:
                 continue
             lines = path.read_text(encoding="utf-8").splitlines()
             if len(lines) > MAX_SOURCE_LINES:

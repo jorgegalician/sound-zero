@@ -15,7 +15,21 @@ is_visible() {
     system_profiler SPAudioDataType 2>/dev/null | grep -q "Sound Zero"
 }
 
-"$CLI" run --buffer 64 >/tmp/sz_kill9_test.log 2>&1 &
+if [[ -n "${SZ_TEST_DEVICE:-}" ]]; then
+    DEVICE="$SZ_TEST_DEVICE"
+else
+    # Pick the current macOS default output device UID (or first real output device) so this
+    # works on Apple Silicon built-in speakers ("MacBook Pro Speakers") as well as USB/BT devices.
+    DEVICE="$("$CLI" devices | awk '$1 == "*" { print $NF; exit }')"
+    if [[ -z "$DEVICE" ]]; then
+        DEVICE="$("$CLI" devices | awk 'NR > 1 && $NF != "" { print $NF; exit }')"
+    fi
+fi
+if [[ -z "$DEVICE" ]]; then
+    echo "FAIL: no real audio output device found via '$CLI devices'" >&2
+    exit 1
+fi
+"$CLI" run --device "$DEVICE" --buffer 64 >/tmp/sz_kill9_test.log 2>&1 &
 PID=$!
 trap 'kill -9 "$PID" 2>/dev/null || true' EXIT
 

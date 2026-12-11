@@ -46,13 +46,20 @@ fn measure_chain_peak(chain: &mut [Box<dyn AudioProcessor>], freq_hz: f64, block
     peak
 }
 
+fn temp_data_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("sound-zero-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
 #[test]
-fn preset_recall_applies_saved_state_to_reused_live_plugin() {
+fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
     let Some(initial_slot) = find_apple_lowpass_slot(None) else {
         return;
     };
     let primary = OutputId::primary();
-    let mut pool = PluginPool::default();
+    let data_dir = temp_data_dir("preset-recall");
+    let mut pool = PluginPool::with_data_dir(data_dir.clone());
 
     let mut chain = pool.build_chain(
         &primary,
@@ -82,16 +89,22 @@ fn preset_recall_applies_saved_state_to_reused_live_plugin() {
     };
     assert_ne!(open_hex, filtered_hex);
 
-    // Recall 20 kHz preset on the already-loaded slot: must reuse the same live Arc AND apply 20 kHz.
+    // Recall 20 kHz preset on the already-loaded slot: must swap in a fresh configured instance
+    // (never mutating a live RT-active instance via `set_state_bytes`) AND apply 20 kHz.
     let mut open_slot = initial_slot.clone();
     open_slot.state_b64 = Some(open_hex);
-    let mut chain_open = pool.build_chain(&primary, &[open_slot], &[], SampleRate::HZ_48000);
-    let Some(reused_arc) = pool.get_live(&primary, 0) else {
+    let mut chain_open = pool.build_chain(
+        &primary,
+        std::slice::from_ref(&open_slot),
+        &[],
+        SampleRate::HZ_48000,
+    );
+    let Some(recalled_arc) = pool.get_live(&primary, 0) else {
         return;
     };
     assert!(
-        Arc::ptr_eq(&live_arc, &reused_arc),
-        "preset recall must reuse live plugin instance so open editors stay alive"
+        !Arc::ptr_eq(&live_arc, &recalled_arc),
+        "preset recall must swap in a fresh configured instance so RT process_rt never races setState"
     );
     let recalled_open = measure_chain_peak(&mut chain_open, 4_000.0, 48);
     assert!(
@@ -99,19 +112,31 @@ fn preset_recall_applies_saved_state_to_reused_live_plugin() {
         "recalled 20 kHz preset must pass 4 kHz tone, got {recalled_open}"
     );
 
-    // Now recall 200 Hz preset on the same reused slot: 4 kHz tone must drop sharply.
+    // Rebuilding with unchanged state reuses the live instance so open editors stay alive.
+    let _chain_same = pool.build_chain(&primary, &[open_slot], &[], SampleRate::HZ_48000);
+    let Some(reused_same_arc) = pool.get_live(&primary, 0) else {
+        return;
+    };
+    assert!(
+        Arc::ptr_eq(&recalled_arc, &reused_same_arc),
+        "unchanged slot must reuse live plugin instance so open editors stay alive"
+    );
+
+    // Now recall 200 Hz preset: swaps in a fresh instance and 4 kHz tone must drop sharply.
     let mut filtered_slot = initial_slot;
     filtered_slot.state_b64 = Some(filtered_hex);
     let mut chain_cut = pool.build_chain(&primary, &[filtered_slot], &[], SampleRate::HZ_48000);
-    let Some(reused_arc_2) = pool.get_live(&primary, 0) else {
+    let Some(recalled_arc_2) = pool.get_live(&primary, 0) else {
         return;
     };
-    assert!(Arc::ptr_eq(&live_arc, &reused_arc_2));
+    assert!(!Arc::ptr_eq(&recalled_arc, &recalled_arc_2));
     let recalled_cut = measure_chain_peak(&mut chain_cut, 4_000.0, 64);
     assert!(
         recalled_cut < recalled_open * 0.05,
         "recalled 200 Hz preset must attenuate 4 kHz (open={recalled_open}, cut={recalled_cut})"
     );
+    drop(pool);
+    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
@@ -123,7 +148,8 @@ fn sleep_preserves_unsaved_live_plugin_edits_across_pool_reload() {
     if let Some(primary_out) = state.outputs.first_mut() {
         primary_out.chain.push(slot);
     }
-    let mut ctrl = LiveController::new(state, false);
+    let data_dir = temp_data_dir("sleep-reload");
+    let mut ctrl = LiveController::new_with_data_dir(state, false, data_dir.clone());
     let primary = OutputId::primary();
 
     // Load the plugin into the controller's live pool, then simulate an unsaved live edit (200 Hz).
@@ -162,4 +188,52 @@ fn sleep_preserves_unsaved_live_plugin_edits_across_pool_reload() {
         peak < 0.005,
         "rebuilt plugin after sleep/wake must retain 200 Hz live edit, got peak={peak}"
     );
+    drop(ctrl);
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency() {
+    let Some(slot) = find_apple_lowpass_slot(None) else {
+        return;
+    };
+    let mut state = AppState::initial();
+    let sec_id = OutputId::new("secondary-test").ok();
+    let Some(sec_id) = sec_id else { return };
+    if let Some(primary) = state.outputs.first_mut() {
+        primary.chain.push(slot.clone());
+    }
+    state.outputs.push(sz_model::OutputNode {
+        id: sec_id.clone(),
+        name: "Secondary".to_owned(),
+        channels: sz_protocol::ChannelPair::PAIR_5_6,
+        sources: vec![sz_model::InputId::system()],
+        chain: vec![slot],
+        bypassed: false,
+        is_primary: false,
+    });
+    let data_dir = temp_data_dir("sweep-secondary");
+    let mut pool = PluginPool::with_data_dir(data_dir.clone());
+
+    let _ = LiveController::compile_graph(&state, &mut pool, SampleRate::HZ_48000);
+    assert!(pool.get_live(&OutputId::primary(), 0).is_some());
+    assert!(pool.get_live(&sec_id, 0).is_some());
+    assert!(!data_dir.join("active_plugins.txt").exists());
+
+    // Global bypass reports 0 active latency.
+    state.global_bypass = true;
+    assert_eq!(pool.max_latency_frames(&state), 0);
+    state.global_bypass = false;
+
+    // Removing the secondary output sweeps its pooled live instance during compile_graph.
+    state.outputs.retain(|o| o.id != sec_id);
+    let _ = LiveController::compile_graph(&state, &mut pool, SampleRate::HZ_48000);
+    assert!(pool.get_live(&OutputId::primary(), 0).is_some());
+    assert!(
+        pool.get_live(&sec_id, 0).is_none(),
+        "removed secondary output must be swept from PluginPool::live"
+    );
+
+    drop(pool);
+    let _ = std::fs::remove_dir_all(&data_dir);
 }

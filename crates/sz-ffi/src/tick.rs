@@ -154,21 +154,32 @@ pub(crate) struct UiSync {
     sent_device_revision: u64,
 }
 
-/// `delta = true` for the 20 Hz UI tick; `delta = false` (full snapshot) for `control.sock`
-/// clients, which never disturbs what the UI is known to hold.
+/// `delta = true` for the 20 Hz UI tick (advances controller + volume-keys mirror);
+/// `delta = false` for read-only `control.sock` snapshots (never mutates controller state,
+/// consumes world events, or resets UI meter peaks).
 pub(crate) fn build_tick_json(
     controller: &mut LiveController,
     sync: &mut UiSync,
     quit_requested: bool,
     delta: bool,
 ) -> Option<String> {
-    let snap = controller.tick();
+    let snap = if delta {
+        controller.tick()
+    } else {
+        controller.snapshot_readonly()
+    };
     sync.cache.refresh_if_stale();
     let device = crate::commands::volume_target_uid(controller).and_then(|uid| {
         let d = sync.cache.devices.iter().find(|d| d.uid == uid)?;
         Some((d.device_id, d.hardware_volume?))
     });
-    let device_volume = controller.sync_device_volume(device).map(VolumeScalar::get);
+    let device_volume = if delta {
+        controller.sync_device_volume(device).map(VolumeScalar::get)
+    } else {
+        controller
+            .read_device_volume_readonly(device)
+            .map(VolumeScalar::get)
+    };
     let state = controller.state();
     let send_state = !delta || sync.sent_state.as_ref() != Some(state);
     let send_devices = !delta || sync.sent_device_revision != sync.cache.revision;

@@ -74,17 +74,24 @@ static kern_return_t mach_exchange(mach_port_t service,
 
 static void *pulse_thread_fn(void *arg) {
     sz_ca_session_t *s = (sz_ca_session_t *)arg;
+    mach_timebase_info_data_t tb = {0};
+    mach_timebase_info(&tb);
+    const double tps = tb.numer ? (1e9 * (double)tb.denom / (double)tb.numer) : 1e9;
+    const uint64_t start_ticks = mach_absolute_time();
+    const uint64_t pre_io_grace = (uint64_t)((double)SZ_ATTACH_GRACE_MS * 1e-3 * tps);
     uint64_t last_cb = 0;
     bool io_seen = false;
     while (atomic_load_explicit(&s->pulsing, memory_order_acquire)) {
+        const uint64_t now = mach_absolute_time();
         const uint64_t cb = atomic_load_explicit(&s->callbacks, memory_order_acquire);
         if (cb > 0) {
             io_seen = true;
         }
-        if (!io_seen || cb != last_cb) {
+        const bool within_pre_io = !io_seen && now >= start_ticks && (now - start_ticks) < pre_io_grace;
+        if (within_pre_io || (io_seen && cb != last_cb)) {
             last_cb = cb;
             atomic_store_explicit((_Atomic uint64_t *)&s->block->app.app_pulse_ticks,
-                                  mach_absolute_time(),
+                                  now,
                                   memory_order_release);
         }
         usleep(150000);
@@ -132,11 +139,15 @@ int32_t sz_link_attach_block(sz_ca_session_t *s, uint32_t *out_owner_uid) {
     if (reply.msg.status != SZ_ATTACH_OK) {
         return (int32_t)reply.msg.status;
     }
+    s->attached = true;
     for (int i = 0; i < 200; ++i) {
         if (atomic_load_explicit((_Atomic uint32_t *)&s->block->driver.driver_attached,
                                  memory_order_acquire) != 0) {
             atomic_store_explicit(&s->pulsing, true, memory_order_release);
-            pthread_create(&s->pulse_thread, NULL, pulse_thread_fn, s);
+            if (pthread_create(&s->pulse_thread, NULL, pulse_thread_fn, s) != 0) {
+                atomic_store_explicit(&s->pulsing, false, memory_order_release);
+                return -3;
+            }
             return 0;
         }
         usleep(10000);
@@ -148,7 +159,7 @@ void sz_link_detach_block(sz_ca_session_t *s) {
     if (atomic_exchange(&s->pulsing, false)) {
         pthread_join(s->pulse_thread, NULL);
     }
-    if (s->block && s->mem_entry != MACH_PORT_NULL) {
+    if (s->attached && s->block && s->mem_entry != MACH_PORT_NULL) {
         atomic_store_explicit((_Atomic uint32_t *)&s->block->app.clean_detach,
                               1u,
                               memory_order_release);
@@ -159,6 +170,7 @@ void sz_link_detach_block(sz_ca_session_t *s) {
             mach_port_deallocate(mach_task_self(), svc);
         }
     }
+    s->attached = false;
     if (s->mem_entry != MACH_PORT_NULL) {
         mach_port_deallocate(mach_task_self(), s->mem_entry);
         s->mem_entry = MACH_PORT_NULL;

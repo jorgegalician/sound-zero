@@ -6,7 +6,7 @@
 mod plugins_cmd;
 mod run_cmd;
 
-use crate::plugins_cmd::{cmd_internal_scan_vst3, cmd_probe_plugin, cmd_scan_plugins};
+use crate::plugins_cmd::{cmd_probe_plugin, cmd_scan_plugins};
 use crate::run_cmd::cmd_run;
 use std::env;
 use std::process::ExitCode;
@@ -108,7 +108,6 @@ fn main() -> ExitCode {
         "probe-attach" => cmd_probe_attach(),
         "scan-plugins" => cmd_scan_plugins(rest),
         "probe-plugin" => cmd_probe_plugin(rest),
-        "_scan-vst3-bundle" => cmd_internal_scan_vst3(rest),
         "run" => cmd_run(rest),
         _ => {
             print_usage();

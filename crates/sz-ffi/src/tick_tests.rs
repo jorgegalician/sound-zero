@@ -57,14 +57,90 @@ fn airpods_volume_is_sent_and_internal_fields_stay_private() {
 }
 
 #[test]
-fn swift_models_declare_the_volume_fields() {
-    let swift = include_str!("../../../app/Sources/SoundZeroApp/SoundZeroModels.swift");
-    assert!(
-        swift.contains("let has_volume: Bool"),
-        "DeviceModel.has_volume missing"
-    );
-    assert!(
-        swift.contains("let device_volume: Float?"),
-        "TickPayloadModel.device_volume missing"
-    );
+fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
+    use std::path::PathBuf;
+    use std::process::Command;
+    use sz_model::AppState;
+
+    let state = AppState::initial();
+    let devices = [
+        device("Babyface", 12, None),
+        device("AirPods", 2, Some(HardwareVolume::Stereo)),
+    ];
+    let payload = TickPayload {
+        state: Some(&state),
+        active_device_uid: Some("AirPods-uid".to_owned()),
+        devices: Some(&devices),
+        device_volume: Some(0.5),
+        telemetry: TelemetryDto::from_session(&SessionTelemetry::default()),
+        meters: vec![MeterDto {
+            left_channel: 0,
+            right_channel: 1,
+            peak_dbfs: -12.0,
+            lufs_short: -18.5,
+        }],
+        recovery_events: vec!["ok".to_owned()],
+        last_error: None,
+        driver_installed: true,
+        quit_requested: false,
+    };
+    let json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let models_path = root.join("app/Sources/SoundZeroApp/SoundZeroModels.swift");
+    let pid = std::process::id();
+    let harness_src = std::env::temp_dir().join(format!("sz_swift_schema_{pid}.swift"));
+    let harness_bin = std::env::temp_dir().join(format!("sz_swift_schema_{pid}"));
+    let json_file = std::env::temp_dir().join(format!("sz_swift_schema_{pid}.json"));
+
+    std::fs::write(&json_file, &json).map_err(|e| e.to_string())?;
+    let driver_swift = r#"
+import Foundation
+
+@main
+struct VerifySchema {
+    static func main() throws {
+        let url = URL(fileURLWithPath: CommandLine.arguments[1])
+        let data = try Data(contentsOf: url)
+        let decoded = try JSONDecoder().decode(TickPayloadModel.self, from: data)
+        precondition(decoded.device_volume == 0.5, "device_volume mismatch")
+        precondition(decoded.devices?.count == 2, "devices count mismatch")
+        precondition(decoded.devices?[0].has_volume == false, "Babyface has_volume mismatch")
+        precondition(decoded.devices?[1].has_volume == true, "AirPods has_volume mismatch")
+        precondition(decoded.state != nil, "state missing")
+        precondition(decoded.meters.count == 1, "meters mismatch")
+    }
+}
+"#;
+    std::fs::write(&harness_src, driver_swift).map_err(|e| e.to_string())?;
+
+    let compile = Command::new("swiftc")
+        .arg(&models_path)
+        .arg(&harness_src)
+        .arg("-o")
+        .arg(&harness_bin)
+        .output()
+        .map_err(|e| format!("failed to invoke swiftc: {e}"))?;
+    let _ = std::fs::remove_file(&harness_src);
+    if !compile.status.success() {
+        let _ = std::fs::remove_file(&json_file);
+        return Err(format!(
+            "swiftc schema check failed: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        ));
+    }
+
+    let run = Command::new(&harness_bin)
+        .arg(&json_file)
+        .output()
+        .map_err(|e| format!("failed to run swift schema harness: {e}"))?;
+    let _ = std::fs::remove_file(&harness_bin);
+    let _ = std::fs::remove_file(&json_file);
+    if !run.status.success() {
+        return Err(format!(
+            "Swift JSONDecoder failed to decode TickPayload: {}",
+            String::from_utf8_lossy(&run.stderr)
+        ));
+    }
+    Ok(())
 }

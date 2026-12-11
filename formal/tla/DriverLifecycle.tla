@@ -6,11 +6,17 @@
 \* Mirrors the implementation:
 \*   - App pulse thread (`sz_mach_link.c`) writes `app_pulse_ticks` every 150 ms
 \*     (modelled as "at least every HeartbeatPeriod ticks" while the app runs).
+\*   - App RT IOProc (`sz_ca_engine.c`) writes `clock_heartbeat_ticks` every 200 ms once IO starts.
 \*   - Driver `sz_app_is_alive`: before the first pulse the session is alive only inside the
-\*     attach grace window (SZ_ATTACH_GRACE_MS); afterwards a pulse must be <= HeartbeatTimeout
-\*     old (SZ_HEARTBEAT_TIMEOUT_MS); a clean detach is never alive.
-\*   - Driver watch thread polls visibility every 150 ms while the device is visible
-\*     (modelled conservatively as "at least every WatchPoll ticks", 250 ms).
+\*     attach grace window (SZ_ATTACH_GRACE_MS); afterwards `app_pulse_ticks` must be <= HeartbeatTimeout
+\*     old (SZ_HEARTBEAT_TIMEOUT_MS), AND once RT IO has started `clock_heartbeat_ticks` must also be
+\*     <= HeartbeatTimeout old (detecting RT plug-in hangs), whereas before RT IO starts (`~rtStarted`)
+\*     the pre-IO window expires at MaxSilenceRecovery; a clean detach is never alive.
+\*   - Driver watch thread polls visibility every 150 ms whenever attached (modelled conservatively
+\*     as at least every WatchPoll) and only refreshes `driver_pulse_ticks` while visible.
+\*   - Reconciler observes `systemOutputIsSZ` and `deviceVisible` directly from CoreAudio,
+\*     so external user switches, RT stalls, or `coreaudiod` restarts are detected and reconciled
+\*     without ever reclaiming onto a hidden virtual device.
 \*   - A successful attach runs `sz_update_visibility` inside the grace window => device visible.
 \*   - `coreaudiod` restart drops the driver's attachment, hides the device, and macOS moves
 \*     system output away from Sound Zero; the app must re-attach and re-claim output.
@@ -28,26 +34,31 @@ CONSTANTS
 
 VARIABLES
     now,
-    appState,           \* "running" | "crashed" (crash or hang: no more pulses) | "clean_quit"
+    appState,           \* "running" | "rt_hung" (pulse alive, RT stalled) | "crashed" | "clean_quit"
     attached,           \* driver holds this app's shared block
     attachTime,
-    pulsed,             \* app has pulsed at least once in this attachment
+    pulsed,             \* app has pulsed (`app_pulse_ticks != 0`) in this attachment
     lastHeartbeat,
+    rtStarted,          \* RT IOProc has published (`clock_heartbeat_ticks != 0`) in this attachment
+    lastClockHb,
     lastCheck,          \* last driver visibility evaluation
     crashTime,
     restarts,
     deviceVisible,
     systemOutputIsSZ
 
-vars == <<now, appState, attached, attachTime, pulsed, lastHeartbeat, lastCheck, crashTime,
-          restarts, deviceVisible, systemOutputIsSZ>>
+vars == <<now, appState, attached, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb,
+          lastCheck, crashTime, restarts, deviceVisible, systemOutputIsSZ>>
 
 \* Driver-side liveness predicate (`sz_app_is_alive`).
 Alive ==
     /\ attached
     /\ appState # "clean_quit"
-    /\ IF pulsed THEN now - lastHeartbeat <= HeartbeatTimeout
-                 ELSE now - attachTime < AttachGrace
+    /\ IF pulsed THEN
+           /\ now - lastHeartbeat <= HeartbeatTimeout
+           /\ IF rtStarted THEN now - lastClockHb <= HeartbeatTimeout
+                           ELSE now - attachTime < MaxSilenceRecovery
+       ELSE now - attachTime < AttachGrace
 
 Init ==
     /\ now = 0
@@ -56,6 +67,8 @@ Init ==
     /\ attachTime = 0
     /\ pulsed = TRUE
     /\ lastHeartbeat = 0
+    /\ rtStarted = TRUE
+    /\ lastClockHb = 0
     /\ lastCheck = 0
     /\ crashTime = 0
     /\ restarts = 0
@@ -63,25 +76,40 @@ Init ==
     /\ systemOutputIsSZ = TRUE
 
 \* Time advances one tick, but never past a deadline a live thread is guaranteed to meet:
-\* a running, attached app pulses within HeartbeatPeriod; a visible device is re-checked
-\* within WatchPoll.
+\* a running or rt_hung attached app pulses within HeartbeatPeriod; a healthy running app
+\* starts RT IO within HeartbeatPeriod after attach; a visible device is re-checked within WatchPoll.
 Tick ==
     /\ now < MaxTime
-    /\ (appState = "running" /\ attached) =>
+    /\ (appState \in {"running", "rt_hung"} /\ attached) =>
            now + 1 - (IF pulsed THEN lastHeartbeat ELSE attachTime) <= HeartbeatPeriod
+    /\ (appState = "running" /\ attached /\ ~rtStarted) =>
+           now + 1 - attachTime <= HeartbeatPeriod
     /\ deviceVisible => now + 1 - lastCheck <= WatchPoll
     /\ now' = now + 1
-    /\ UNCHANGED <<appState, attached, attachTime, pulsed, lastHeartbeat, lastCheck, crashTime,
-                   restarts, deviceVisible, systemOutputIsSZ>>
+    /\ UNCHANGED <<appState, attached, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb,
+                   lastCheck, crashTime, restarts, deviceVisible, systemOutputIsSZ>>
 
+\* Pulse thread updates `app_pulse_ticks`; if RT IO is running and healthy, `clock_heartbeat_ticks`
+\* advances alongside it; if `rt_hung`, only `app_pulse_ticks` advances.
 SendHeartbeat ==
-    /\ appState = "running"
+    /\ appState \in {"running", "rt_hung"}
     /\ attached
     /\ ~(pulsed /\ lastHeartbeat = now)
     /\ pulsed' = TRUE
     /\ lastHeartbeat' = now
-    /\ UNCHANGED <<now, appState, attached, attachTime, lastCheck, crashTime, restarts,
+    /\ lastClockHb' = IF (appState = "running" /\ rtStarted) THEN now ELSE lastClockHb
+    /\ UNCHANGED <<now, appState, attached, attachTime, rtStarted, lastCheck, crashTime, restarts,
                    deviceVisible, systemOutputIsSZ>>
+
+\* RT IOProc publishes its first `clock_heartbeat_ticks` after attach (exiting pre-IO window).
+StartRtIO ==
+    /\ appState = "running"
+    /\ attached
+    /\ ~rtStarted
+    /\ rtStarted' = TRUE
+    /\ lastClockHb' = now
+    /\ UNCHANGED <<now, appState, attached, attachTime, pulsed, lastHeartbeat, lastCheck, crashTime,
+                   restarts, deviceVisible, systemOutputIsSZ>>
 
 \* Driver watch thread (or attach thread) re-evaluates visibility; hiding makes macOS fall back.
 DriverCheck ==
@@ -89,16 +117,25 @@ DriverCheck ==
     /\ lastCheck' = now
     /\ deviceVisible' = Alive
     /\ systemOutputIsSZ' = (systemOutputIsSZ /\ Alive)
-    /\ UNCHANGED <<now, appState, attached, attachTime, pulsed, lastHeartbeat, crashTime,
-                   restarts>>
+    /\ UNCHANGED <<now, appState, attached, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb,
+                   crashTime, restarts>>
 
-\* App crashes or hangs (SIGKILL, deadlock): pulses stop, attachment remains until expiry.
+\* App crashes (SIGKILL, deadlock): both pulse and RT heartbeats stop.
 AppCrash ==
     /\ appState = "running"
     /\ appState' = "crashed"
     /\ crashTime' = now
-    /\ UNCHANGED <<now, attached, attachTime, pulsed, lastHeartbeat, lastCheck, restarts,
-                   deviceVisible, systemOutputIsSZ>>
+    /\ UNCHANGED <<now, attached, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb,
+                   lastCheck, restarts, deviceVisible, systemOutputIsSZ>>
+
+\* RT plug-in hangs: pulse thread stays alive, but RT `clock_heartbeat_ticks` freezes (or never starts).
+AppRtHang ==
+    /\ appState = "running"
+    /\ attached
+    /\ appState' = "rt_hung"
+    /\ crashTime' = now
+    /\ UNCHANGED <<now, attached, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb,
+                   lastCheck, restarts, deviceVisible, systemOutputIsSZ>>
 
 \* Clean quit: app restores system output, sets clean_detach, detaches => driver hides at once.
 AppCleanQuit ==
@@ -107,7 +144,8 @@ AppCleanQuit ==
     /\ attached' = FALSE
     /\ deviceVisible' = FALSE
     /\ systemOutputIsSZ' = FALSE
-    /\ UNCHANGED <<now, attachTime, pulsed, lastHeartbeat, lastCheck, crashTime, restarts>>
+    /\ UNCHANGED <<now, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb, lastCheck,
+                   crashTime, restarts>>
 
 \* coreaudiod restarts: driver reloads hidden & unattached; macOS picks another output.
 CoreAudioRestart ==
@@ -117,7 +155,8 @@ CoreAudioRestart ==
     /\ deviceVisible' = FALSE
     /\ systemOutputIsSZ' = FALSE
     /\ lastCheck' = now
-    /\ UNCHANGED <<now, appState, attachTime, pulsed, lastHeartbeat, crashTime>>
+    /\ UNCHANGED <<now, appState, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb,
+                   crashTime>>
 
 \* Running app (re)attaches; the driver unhides inside the attach grace window and wakes the
 \* watch thread. Without this unhide the app would be wedged after a coreaudiod restart.
@@ -127,6 +166,8 @@ AppAttach ==
     /\ attached' = TRUE
     /\ attachTime' = now
     /\ pulsed' = FALSE
+    /\ rtStarted' = FALSE
+    /\ lastClockHb' = 0
     /\ deviceVisible' = TRUE
     /\ lastCheck' = now
     /\ UNCHANGED <<now, appState, lastHeartbeat, crashTime, restarts, systemOutputIsSZ>>
@@ -137,18 +178,18 @@ AppClaimOutput ==
     /\ deviceVisible
     /\ ~systemOutputIsSZ
     /\ systemOutputIsSZ' = TRUE
-    /\ UNCHANGED <<now, appState, attached, attachTime, pulsed, lastHeartbeat, lastCheck,
-                   crashTime, restarts, deviceVisible>>
+    /\ UNCHANGED <<now, appState, attached, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb,
+                   lastCheck, crashTime, restarts, deviceVisible>>
 
-\* User/launchd relaunches the app once the old device is hidden; it must attach again.
+\* User/launchd relaunches (or controller reopens after RT hang) once the old device is hidden.
 AppRelaunch ==
-    /\ appState \in {"crashed", "clean_quit"}
+    /\ appState \in {"crashed", "rt_hung", "clean_quit"}
     /\ ~deviceVisible
     /\ appState' = "running"
     /\ attached' = FALSE
     /\ crashTime' = 0
-    /\ UNCHANGED <<now, attachTime, pulsed, lastHeartbeat, lastCheck, restarts, deviceVisible,
-                   systemOutputIsSZ>>
+    /\ UNCHANGED <<now, attachTime, pulsed, lastHeartbeat, rtStarted, lastClockHb, lastCheck,
+                   restarts, deviceVisible, systemOutputIsSZ>>
 
 \* Stuttering terminal state once finite time horizon is reached.
 Done ==
@@ -158,8 +199,10 @@ Done ==
 Next ==
     \/ Tick
     \/ SendHeartbeat
+    \/ StartRtIO
     \/ DriverCheck
     \/ AppCrash
+    \/ AppRtHang
     \/ AppCleanQuit
     \/ CoreAudioRestart
     \/ AppAttach
@@ -169,9 +212,10 @@ Next ==
 
 TypeOK ==
     /\ now \in 0..MaxTime
-    /\ appState \in {"running", "crashed", "clean_quit"}
+    /\ appState \in {"running", "rt_hung", "crashed", "clean_quit"}
     /\ attached \in BOOLEAN
     /\ pulsed \in BOOLEAN
+    /\ rtStarted \in BOOLEAN
     /\ restarts \in 0..MaxRestarts
     /\ deviceVisible \in BOOLEAN
     /\ systemOutputIsSZ \in BOOLEAN
@@ -184,13 +228,15 @@ CleanQuitRestoresImmediately ==
 NoDanglingSystemOutput ==
     systemOutputIsSZ => deviceVisible
 
-\* Safety 3 (Invariant I1): a crashed/hung app's device is hidden within the heartbeat timeout
-\* (or attach grace) plus one watch poll, and never later than MaxSilenceRecovery after the crash.
+\* Safety 3 (Invariant I1): a crashed or RT-hung app's device is hidden within the heartbeat timeout
+\* (or attach/pre-IO grace) plus one watch poll, and never later than MaxSilenceRecovery after crash/RT hang.
 BoundedSilenceOnCrash ==
-    (appState = "crashed" /\ deviceVisible) =>
+    (appState \in {"crashed", "rt_hung"} /\ deviceVisible) =>
         /\ (pulsed => now - lastHeartbeat <= HeartbeatTimeout + WatchPoll)
+        /\ ((pulsed /\ rtStarted) => now - lastClockHb <= HeartbeatTimeout + WatchPoll)
+        /\ ((pulsed /\ ~rtStarted) => now - attachTime <= MaxSilenceRecovery + WatchPoll)
         /\ (~pulsed => now - attachTime <= AttachGrace + WatchPoll)
-        /\ (now - crashTime <= MaxSilenceRecovery)
+        /\ ((appState = "crashed" \/ rtStarted) => now - crashTime <= MaxSilenceRecovery)
 
 \* Liveness: a running app always regains system output (unless it stops running), including
 \* after coreaudiod restarts and attach-grace expiry.
@@ -199,6 +245,7 @@ RoutingRecovers ==
 
 Fairness ==
     /\ WF_vars(SendHeartbeat)
+    /\ WF_vars(StartRtIO)
     /\ WF_vars(DriverCheck)
     /\ WF_vars(AppAttach)
     /\ WF_vars(AppClaimOutput)

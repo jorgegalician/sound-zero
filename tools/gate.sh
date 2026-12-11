@@ -39,16 +39,27 @@ clang -std=c11 -Wall -Wextra -Werror \
 /tmp/sound_zero_abi_check
 rm -f /tmp/sound_zero_abi_check
 
-clang -std=c11 -Wall -Wextra -Werror \
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I driver/include -I driver/src \
     driver/src/driver_clock.c driver/tests/test_driver_logic.c \
     -lm -o /tmp/sound_zero_driver_tests
 /tmp/sound_zero_driver_tests
 rm -f /tmp/sound_zero_driver_tests
 
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I driver/include -I driver/src \
+    driver/src/driver_clock.c driver/src/driver_volume.c \
+    driver/src/driver_props.c driver/src/driver_security.c \
+    driver/tests/test_driver_units.c \
+    -framework CoreFoundation -framework Security -lm \
+    -o /tmp/sound_zero_driver_unit_tests
+/tmp/sound_zero_driver_unit_tests
+rm -f /tmp/sound_zero_driver_unit_tests
+
 ./tools/build-driver.sh
 
 step "Layer 3 & 5: Rust tests (integration, proptest, differential, snapshot, RT alloc trap, DST simulation)"
+cargo build -p sz-host --bin sz-vst3-scanner
 cargo test --workspace
 
 step "Layer 4: Z3 SMT formal invariant proofs"

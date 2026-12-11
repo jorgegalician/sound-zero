@@ -1,35 +1,19 @@
 //! Plug-in scanning, out-of-process VST3 inspection, and tone-through-plug-in probing commands.
 //! Thread: Main thread.
 
-use std::env;
-use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 use sz_engine::meters::linear_to_dbfs;
 use sz_host::scanner::{
-    OutOfProcessOutcome, list_au_plugins, list_vst3_bundle_paths, probe_plugin_with_tone,
-    run_isolated_child, scan_vst3_bundle_in_process,
+    find_vst3_scanner_helper, list_au_plugins, list_vst3_bundle_paths, list_vst3_plugins_safe,
+    probe_plugin_with_tone, probe_vst3_bundle_out_of_process, validate_vst3_bundle_path,
 };
 use sz_host::{HostFormat, PluginDescriptor};
 use sz_model::{PluginFormat, PluginSlot, PluginSlotStatus};
 use sz_protocol::SampleRate;
 
-/// Internal child entrypoint invoked by `scan-plugins` to isolate third-party `.vst3` loads (I7).
-pub(crate) fn cmd_internal_scan_vst3(args: &[String]) -> ExitCode {
-    let Some(path) = args.first() else {
-        return ExitCode::from(2);
-    };
-    let descs = scan_vst3_bundle_in_process(Path::new(path));
-    if let Ok(json) = serde_json::to_string(&descs) {
-        println!("{json}");
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
-}
-
 /// Discovers AU + VST3 effects matching optional case-insensitive `filter`.
-/// VST3 bundles are scanned in isolated child processes so crashes never kill the host (I7).
+/// VST3 bundles are validated and scanned out-of-process via the unprivileged `sz-vst3-scanner`
+/// helper binary (never in-process under HAL-authorized `com.soundzero.cli`, Invariant I7 & I8).
 pub(crate) fn discover_plugins(
     filter: Option<&str>,
     format: Option<HostFormat>,
@@ -54,39 +38,35 @@ pub(crate) fn discover_plugins(
     }
 
     if format.is_none() || format == Some(HostFormat::Vst3) {
-        let exe = env::current_exe().ok();
-        for bundle in list_vst3_bundle_paths() {
-            let path_str = bundle.to_string_lossy();
-            if let Some(ref q) = needle
-                && !path_str.to_lowercase().contains(q)
-            {
-                continue;
-            }
-            let descs = if let Some(ref self_exe) = exe {
-                match run_isolated_child(
-                    self_exe,
-                    &["_scan-vst3-bundle", &path_str],
-                    Duration::from_secs(10),
-                ) {
-                    OutOfProcessOutcome::Passed(stdout) => {
-                        serde_json::from_str::<Vec<PluginDescriptor>>(stdout.trim())
-                            .unwrap_or_default()
+        if let Some(helper) = find_vst3_scanner_helper() {
+            for bundle in list_vst3_bundle_paths() {
+                let path_str = bundle.to_string_lossy();
+                if let Some(ref q) = needle
+                    && !path_str.to_lowercase().contains(q)
+                {
+                    continue;
+                }
+                let Ok(canonical) = validate_vst3_bundle_path(&bundle) else {
+                    continue;
+                };
+                match probe_vst3_bundle_out_of_process(&helper, &canonical) {
+                    Ok(descs) => {
+                        for d in descs {
+                            if matches_name(&d.name, &d.vendor, &d.bundle_path) {
+                                found.push(d);
+                            }
+                        }
                     }
-                    OutOfProcessOutcome::CrashedOrFailed { exit_code, .. } => {
-                        eprintln!(
-                            "  [safe-mode] isolated scanner caught failure on '{path_str}' (exit={exit_code:?})"
-                        );
-                        Vec::new()
-                    }
-                    OutOfProcessOutcome::TimedOut => {
-                        eprintln!("  [safe-mode] isolated scanner timed out on '{path_str}'");
-                        Vec::new()
+                    Err(err) => {
+                        eprintln!("  [safe-mode] {err}");
                     }
                 }
-            } else {
-                scan_vst3_bundle_in_process(&bundle)
-            };
-            for d in descs {
+            }
+        } else {
+            eprintln!(
+                "  [safe-mode] sz-vst3-scanner helper not found; using metadata-only VST3 listing"
+            );
+            for d in list_vst3_plugins_safe() {
                 if matches_name(&d.name, &d.vendor, &d.bundle_path) {
                     found.push(d);
                 }
