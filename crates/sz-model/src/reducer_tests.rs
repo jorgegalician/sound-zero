@@ -23,6 +23,7 @@ fn secondary_output_on_babyface_outs_5_6_works_and_rejects_overlap() {
                 name: "Analyzer 5/6".to_owned(),
                 channels: ChannelPair::PAIR_5_6,
                 sources: vec![InputId::system()],
+                mirror_primary: false,
             },
         ) {
             Ok(pair) => pair,
@@ -40,6 +41,7 @@ fn secondary_output_on_babyface_outs_5_6_works_and_rejects_overlap() {
                 name: "Bad".to_owned(),
                 channels: ChannelPair::PAIR_5_6,
                 sources: vec![InputId::system()],
+                mirror_primary: false,
             },
         );
         assert!(matches!(
@@ -50,6 +52,7 @@ fn secondary_output_on_babyface_outs_5_6_works_and_rejects_overlap() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn output_channels_sources_unblock_and_learned_safety_preserve_invariants() {
     let mut state = AppState::initial();
     if let (Ok(sec_id), Ok(hw_id), Ok(dev_uid)) = (
@@ -77,6 +80,7 @@ fn output_channels_sources_unblock_and_learned_safety_preserve_invariants() {
                     name: "Analyzer".to_owned(),
                     channels: ChannelPair::PAIR_5_6,
                     sources: vec![InputId::system()],
+                    mirror_primary: false,
                 }
             )
             .map(|(s, _)| state = s)
@@ -265,6 +269,7 @@ fn presets_fallback_bypass_and_removal_contracts() -> Result<(), DomainError> {
             name: "Sub".to_owned(),
             channels: ChannelPair::PAIR_5_6,
             sources: vec![InputId::system()],
+            mirror_primary: false,
         },
     )?;
     (state, _) = reduce(&state, Event::RemoveSecondaryOutput { id: sec_id })?;
@@ -293,7 +298,7 @@ fn presets_fallback_bypass_and_removal_contracts() -> Result<(), DomainError> {
 proptest! {
     #[test]
     fn arbitrary_event_sequences_preserve_state_invariants(
-        ops in proptest::collection::vec(0u8..11, 1..60),
+        ops in proptest::collection::vec(0u8..15, 1..60),
     ) {
         let mut state = AppState::initial();
         for (idx, op) in ops.into_iter().enumerate() {
@@ -314,6 +319,7 @@ proptest! {
                         name: "Secondary".to_owned(),
                         channels,
                         sources: vec![InputId::system()],
+                        mirror_primary: false,
                     }
                 }
                 5 => {
@@ -335,11 +341,40 @@ proptest! {
                     let Ok(channels) = ChannelPair::new(pair_left) else { continue };
                     Event::SetOutputChannels { output_id: OutputId::primary(), channels }
                 }
+                10 => {
+                    let Some(out) = state.outputs.get(idx % state.outputs.len()) else { continue };
+                    Event::SetOutputMirror { output_id: out.id.clone(), mirror_primary: idx % 2 == 0 }
+                }
+                11 => {
+                    let Some(input) = state.inputs.get(idx % state.inputs.len()) else { continue };
+                    Event::SetInputBypass { input_id: input.id.clone(), bypassed: idx % 2 == 0 }
+                }
+                12 => {
+                    let Some(input) = state.inputs.get(idx % state.inputs.len()) else { continue };
+                    let Ok(channels) = ChannelPair::new(u16::try_from((idx % 4) * 2).unwrap_or(0)) else { continue };
+                    Event::SetInputChannels { input_id: input.id.clone(), channels }
+                }
+                13 => {
+                    let Some(input) = state.inputs.get(idx % state.inputs.len()) else { continue };
+                    Event::AddPluginSlot {
+                        owner: ChainOwner::Input(input.id.clone()),
+                        slot: PluginSlot {
+                            plugin_id: if idx % 3 == 0 { "au.bad.plugin" } else { "au.ok" }.to_owned(),
+                            display_name: "P".to_owned(),
+                            format: crate::PluginFormat::AudioUnit,
+                            status: PluginSlotStatus::Healthy,
+                            bundle_path: None,
+                            state_b64: None,
+                        },
+                    }
+                }
                 _ => Event::WorldCoreAudioRestarted,
             };
 
             if let Ok((next, _)) = reduce(&state, ev) {
                 prop_assert!(next.validate().is_ok());
+                prop_assert!(next.inputs.iter().filter(|i| i.id != InputId::system()).count() <= crate::MAX_HARDWARE_INPUTS);
+                prop_assert!(!next.outputs.iter().any(|o| o.is_primary && o.mirror_primary));
                 state = next;
             }
         }

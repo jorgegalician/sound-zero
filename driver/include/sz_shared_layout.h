@@ -22,10 +22,11 @@
 #define SZ_DRIVER_BUNDLE_ID "com.soundzero.driver"
 
 #define SZ_SHARED_MAGIC 0x4F525A53u /* "SZRO" little-endian */
-#define SZ_PROTOCOL_VERSION 1u
+#define SZ_PROTOCOL_VERSION 2u
 
 #define SZ_RING_FRAMES 32768u /* 1 << 15 (~682 ms at 48 kHz) */
 #define SZ_CHANNELS 2u
+#define SZ_MAX_CLIENTS 128u /* HAL clients (app audio connections) with per-app level and gain */
 
 #define SZ_MIN_SAMPLE_RATE_HZ 8000u
 #define SZ_MAX_SAMPLE_RATE_HZ 192000u
@@ -85,12 +86,30 @@ typedef struct sz_driver_state {
     uint8_t _pad[72];
 } sz_driver_state_t;
 
+/* One HAL client: an app's audio connection to the Sound Zero device (32 bytes).
+ * Driver-written: `client_id` (0 = free), `pid`, `generation` (bumped on every assign/free) and
+ * the per-side peaks (raised by the IO thread, swapped to 0 by the app when it reads them).
+ * App-written: `gain_bits` (f32, clamped to 0..1 by the driver) and the `gain_generation` it was
+ * set for. The driver applies the gain only while `gain_generation == generation`, so a gain
+ * never outlives the client it was meant for. */
+typedef struct sz_client_slot {
+    uint32_t client_id;
+    int32_t pid;
+    uint32_t generation;
+    uint32_t peak_left_bits;
+    uint32_t peak_right_bits;
+    uint32_t gain_generation;
+    uint32_t gain_bits;
+    uint32_t _pad;
+} sz_client_slot_t;
+
 /* Full shared memory block mapped by both `SoundZero.driver` and `Sound Zero`. */
 typedef struct sz_shared_block {
     sz_shared_header_t header;
     sz_app_state_t app;
     sz_driver_state_t driver;
     float ring[SZ_RING_FRAMES * SZ_CHANNELS];
+    sz_client_slot_t clients[SZ_MAX_CLIENTS];
 } sz_shared_block_t;
 
 _Static_assert(sizeof(sz_shared_header_t) == 128, "sz_shared_header_t size mismatch");
@@ -99,7 +118,11 @@ _Static_assert(sizeof(sz_driver_state_t) == 128, "sz_driver_state_t size mismatc
 _Static_assert(offsetof(sz_shared_block_t, app) == 128, "app offset mismatch");
 _Static_assert(offsetof(sz_shared_block_t, driver) == 256, "driver offset mismatch");
 _Static_assert(offsetof(sz_shared_block_t, ring) == 384, "ring offset mismatch");
-_Static_assert(sizeof(sz_shared_block_t) == 384 + (SZ_RING_FRAMES * SZ_CHANNELS * sizeof(float)),
+_Static_assert(sizeof(sz_client_slot_t) == 32, "sz_client_slot_t size mismatch");
+_Static_assert(offsetof(sz_shared_block_t, clients) == 384 + (SZ_RING_FRAMES * SZ_CHANNELS * sizeof(float)),
+               "clients offset mismatch");
+_Static_assert(sizeof(sz_shared_block_t) ==
+                   384 + (SZ_RING_FRAMES * SZ_CHANNELS * sizeof(float)) + SZ_MAX_CLIENTS * 32,
                "sz_shared_block_t total size mismatch");
 
 typedef enum sz_attach_status {

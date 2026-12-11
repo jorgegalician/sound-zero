@@ -280,6 +280,7 @@ void *sz_attach_thread(void *arg) {
         atomic_store(&g_latency, 0u);
         uint32_t old_slot = 0;
         sz_shared_block_t *old = sz_block_swap_begin(&g_blocks, fresh, &old_slot);
+        sz_clients_publish_all(fresh); /* clients connected before this app attached */
         const mach_vm_size_t old_size = current_size;
         current_size = fresh ? (mach_vm_size_t)m.msg.size : 0;
 

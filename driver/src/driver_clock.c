@@ -293,3 +293,39 @@ sz_shared_block_t *sz_block_swap_begin(sz_block_table_t *tbl, sz_shared_block_t 
 bool sz_block_slot_drained(const sz_block_table_t *tbl, uint32_t slot) {
     return atomic_load_explicit(&tbl->slots[slot & 1u].refs, memory_order_seq_cst) == 0u;
 }
+
+/* Raises a non-negative f32 peak stored as bits (non-negative floats order like their bits).
+ * Bounded retries keep the IO thread wait-free if the app is swapping the peak at the same time. */
+static void raise_peak_bits(uint32_t *bits, float peak) {
+    uint32_t want = 0;
+    memcpy(&want, &peak, sizeof(want));
+    uint32_t cur = atomic_load_explicit((_Atomic uint32_t *)bits, memory_order_relaxed);
+    for (int tries = 0; tries < 4 && want > cur; ++tries) {
+        if (atomic_compare_exchange_weak_explicit((_Atomic uint32_t *)bits, &cur, want,
+                                                  memory_order_relaxed, memory_order_relaxed)) {
+            return;
+        }
+    }
+}
+
+void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *buf, uint32_t frames) {
+    const bool mine = atomic_load_explicit((const _Atomic uint32_t *)&slot->gain_generation,
+                                           memory_order_acquire) == generation;
+    const float gain = mine ? sz_volume_from_bits(atomic_load_explicit(
+                                  (const _Atomic uint32_t *)&slot->gain_bits, memory_order_relaxed))
+                            : 1.0f;
+    float peak_l = 0.0f;
+    float peak_r = 0.0f;
+    for (uint32_t f = 0; f < frames; ++f) {
+        const float l = buf[2u * f] * gain;
+        const float r = buf[2u * f + 1u] * gain;
+        if (gain != 1.0f) {
+            buf[2u * f] = l;
+            buf[2u * f + 1u] = r;
+        }
+        peak_l = fmaxf(peak_l, fabsf(l)); /* fmaxf drops NaN samples */
+        peak_r = fmaxf(peak_r, fabsf(r));
+    }
+    raise_peak_bits(&slot->peak_left_bits, peak_l);
+    raise_peak_bits(&slot->peak_right_bits, peak_r);
+}

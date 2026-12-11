@@ -16,7 +16,7 @@ Every invariant is enforced by at least one automated check (type system, static
 |---|---|---|
 | **I1** | **The Mac never stays silent.** On clean quit, the virtual device hides and system output restores immediately. On crash, `kill -9`, or hang, the driver hides itself within 2 s so macOS falls back to a real output. | TLA+ model (`formal/tla/DriverLifecycle.tla`) + deterministic simulation (`sz-sim`) + `kill -9` integration harness. |
 | **I2** | **The audio thread never waits or allocates.** No locks, no heap allocation, no file/network I/O, no logging, no ObjC/Swift calls on the real-time thread. | `#![no_std]` with no `alloc` on `sz-protocol` & `sz-dsp`, strict RT boundary lint, debug/test global allocation trap in `sz-engine`. |
-| **I3** | **The HAL driver stays tiny and cannot crash `coreaudiod`.** Every value read from shared memory is bounds-checked and clamped before use. | Two-sided C/Rust ABI parity test (`crates/sz-protocol/tests/c_abi_parity.rs`), Z3 clamping proofs, driver C tests with NaN/garbage injection, 1,400-line driver ceiling (D11). *Planned (not yet implemented): Kani harnesses, libFuzzer harness on shared-memory decoding.* |
+| **I3** | **The HAL driver stays tiny and cannot crash `coreaudiod`.** Every value read from shared memory is bounds-checked and clamped before use. | Two-sided C/Rust ABI parity test (`crates/sz-protocol/tests/c_abi_parity.rs`), Z3 clamping proofs, driver C tests with NaN/garbage injection, 1,550-line driver ceiling (D11, D14). *Planned (not yet implemented): Kani harnesses, libFuzzer harness on shared-memory decoding.* |
 | **I4** | **Zero resampling on the main path.** The virtual output follows the physical interface's hardware clock; added latency stays `<= 2.0 ms` at 64 frames / 48 kHz on USB/Thunderbolt interfaces. | Clock-model property tests, Z3 latency proof over steady-state wired safety offsets and inductive `[floor, 2048]` bounds (Proof 4), `LatencyBreakdown` test. Added latency is the safety offset alone (it already includes the hardware buffer). *Planned: hardware loopback latency probe (manual measurement today).* |
 | **I5** | **Nothing touches system sound output before explicit user consent.** | Pure state machine initial state (`Unclaimed`), first-run integration test. |
 | **I6** | **Single writer for state; every persisted state migrates cleanly.** One control thread mutates state via a pure reducer; schemas are versioned and golden-tested. | `sz-model` purity (`#![forbid(unsafe_code)]`, no IO/threads), `insta` snapshot + migration tests. |
@@ -38,6 +38,7 @@ Every invariant is enforced by at least one automated check (type system, static
 | **Outputs** | **Primary output pair** + **Secondary output pair(s)** on the same interface (e.g. analyzer on outs 5/6, or secondary monitors on 3/4) | Each output has an optional plug-in chain (or raw unprocessed pass-through) and independent bypass. No two outputs may claim overlapping channels (enforced by types). |
 | **Outputs** | **Device volume** slider (workspace primary output + menu bar) and **macOS volume keys** (via the driver's volume control, D11), both driving the output device's own `VolumeScalar` | Only for consumer outputs with their own volume (Bluetooth/AirPods, built-in, AirPlay, HDMI/DisplayPort, <= 2 channels). Audio interfaces show a disabled slider: level stays on the hardware. Never a digital gain. |
 | **Plug-ins** | **AU** (native macOS AudioToolbox/AVFoundation) + **VST3** (MIT Steinberg VST3 SDK 3.8+) hosting | Out-of-process scanning, native `NSView` editor windows, stereo / dual-mono / mono slot layouts, crash blocklist, HAL IOProc workgroup propagation. Zero JUCE dependency. |
+| **Apps** | **Per-app volume** for apps playing through Sound Zero, with per-app level meters and favourites (D14) | Attenuate-only gain applied by the driver per HAL client; keyed by bundle id. |
 | **Presets & Shortcuts** | Named chain presets (save, recall, duplicate, modified indicator) + **macOS Shortcuts** (`AppIntents`) | Load preset, toggle global bypass, toggle output bypass. |
 | **Monitoring** | Global bypass, per-output bypass, peak (with hold) & LUFS-S level metering, dropout counter, diagnostics export | Clean, accurate metering; no built-in EQ/Gain plugins required. |
 | **UI** | Native macOS 15+ SwiftUI overhaul: menu-bar first + compact horizontal signal-flow workspace (`Inputs -> Chains -> Outputs`), adaptive Light & Dark mode | Apple HIG materials, VoiceOver accessibility, Reduce Motion support. English-only in v1. |
@@ -45,7 +46,7 @@ Every invariant is enforced by at least one automated check (type system, static
 ### Explicitly out of scope for v1
 
 - Multi-device outputs with a second resampled clock
-- Per-app volume, per-app mute, and per-app plug-in chains
+- Per-app plug-in chains and per-app routing (per-app volume moved into v1 by D14)
 - Virtual microphone output (`Sound Zero Mic`)
 - Built-in Gain / parametric EQ plug-ins and listen-mode crossovers (mono/L/R/side/bands)
 - Spanish localization (English-only in v1; strings still centralized for clean future addition)

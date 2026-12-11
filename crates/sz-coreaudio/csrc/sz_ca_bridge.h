@@ -210,4 +210,28 @@ void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *session, sz_ca_tele
 void sz_ca_install_stop_signals(void);
 bool sz_ca_stop_requested(void);
 
+/* Per-app levels and gains (`sz_ca_clients.c`, Main thread). */
+typedef struct sz_ca_client {
+    uint32_t slot;
+    uint32_t generation;
+    int32_t pid;
+    float peak_left;
+    float peak_right;
+    uint32_t gain_generation; /* what the app last wrote, read back so a fresh block is rewritten */
+    float gain;
+} sz_ca_client_t;
+
+typedef struct sz_ca_app_identity {
+    char bundle_id[256];
+    char name[128];
+    char bundle_path[1024];
+} sz_ca_app_identity_t;
+
+/* Connected clients with their peaks since the previous call (peaks reset on read). */
+uint32_t sz_ca_session_take_clients(sz_ca_session_t *session, sz_ca_client_t *out, uint32_t max);
+/* Gain for the client in `slot`; ignored by the driver once that slot's generation moves on. */
+void sz_ca_session_set_client_gain(sz_ca_session_t *session, uint32_t slot, uint32_t generation,
+                                   float gain);
+bool sz_ca_app_identity(int32_t pid, sz_ca_app_identity_t *out);
+
 #endif /* SOUND_ZERO_CA_BRIDGE_H */

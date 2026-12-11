@@ -10,10 +10,13 @@ use sz_host::scanner::{
     find_vst3_scanner_helper, probe_vst3_bundle_out_of_process, validate_vst3_bundle_path,
 };
 use sz_host::{HostFormat, HostedPlugin, PluginDescriptor, SharedHostedProcessor};
-use sz_model::{AppState, OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
+use sz_model::{ChainOwner, PluginFormat, PluginSlot, PluginSlotStatus};
 use sz_protocol::SampleRate;
 
-pub type SlotKey = (OutputId, usize, String);
+pub type SlotKey = (ChainOwner, usize, String);
+
+#[path = "plugin_pool_latency.rs"]
+mod latency;
 
 #[derive(Debug)]
 struct LiveSlot {
@@ -61,7 +64,7 @@ impl PluginPool {
 
     pub fn build_chain(
         &mut self,
-        output_id: &OutputId,
+        owner: &ChainOwner,
         slots: &[PluginSlot],
         blocked: &[String],
         rate: SampleRate,
@@ -76,7 +79,7 @@ impl PluginPool {
         let prev_keys: Vec<SlotKey> = self
             .live
             .keys()
-            .filter(|(oid, _, _)| oid == output_id)
+            .filter(|(oid, _, _)| oid == owner)
             .cloned()
             .collect();
         for k in prev_keys {
@@ -89,7 +92,7 @@ impl PluginPool {
             if blocked.contains(&slot.plugin_id) {
                 continue;
             }
-            let key = (output_id.clone(), idx, slot.plugin_id.clone());
+            let key = (owner.clone(), idx, slot.plugin_id.clone());
             // Never call `set_state_bytes` on a live `Arc<HostedPlugin>` while the RT audio thread
             // may be running `process_rt`: only reuse an existing instance when its state is
             // unchanged; otherwise open a fresh configured instance and swap via `TripleBuffer`.
@@ -158,13 +161,13 @@ impl PluginPool {
         chain
     }
 
-    /// Sweeps plug-ins belonging to outputs that were removed from `AppState`, closing their
+    /// Sweeps plug-ins belonging to nodes that were removed from `AppState`, closing their
     /// editor windows before dropping their pool handles.
-    pub fn retain_outputs(&mut self, active_output_ids: &[OutputId]) {
+    pub fn retain_owners(&mut self, active: &[ChainOwner]) {
         let stale_keys: Vec<SlotKey> = self
             .live
             .keys()
-            .filter(|(oid, _, _)| !active_output_ids.contains(oid))
+            .filter(|(oid, _, _)| !active.contains(oid))
             .cloned()
             .collect();
         for k in stale_keys {
@@ -178,10 +181,10 @@ impl PluginPool {
         self.last_load_error.as_deref()
     }
 
-    pub fn get_live(&self, output_id: &OutputId, slot_index: usize) -> Option<Arc<HostedPlugin>> {
+    pub fn get_live(&self, owner: &ChainOwner, slot_index: usize) -> Option<Arc<HostedPlugin>> {
         self.live
             .iter()
-            .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)
+            .find(|((oid, idx, _), _)| oid == owner && *idx == slot_index)
             .map(|(_, entry)| Arc::clone(&entry.plugin))
     }
 
@@ -226,31 +229,6 @@ impl PluginPool {
         }
     }
 
-    /// Maximum active plug-in latency across all non-bypassed outputs and healthy slots.
-    pub fn max_latency_frames(&self, state: &AppState) -> u32 {
-        if state.global_bypass {
-            return 0;
-        }
-        let mut max_lat = 0_u32;
-        for out in &state.outputs {
-            if out.bypassed {
-                continue;
-            }
-            let mut sum = 0_u32;
-            for (idx, slot) in out.chain.iter().enumerate() {
-                if slot.status != PluginSlotStatus::Healthy {
-                    continue;
-                }
-                let key = (out.id.clone(), idx, slot.plugin_id.clone());
-                if let Some(entry) = self.live.get(&key) {
-                    sum = sum.saturating_add(entry.plugin.latency_frames());
-                }
-            }
-            max_lat = max_lat.max(sum);
-        }
-        max_lat
-    }
-
     pub fn clear(&mut self) {
         for entry in self.live.values() {
             entry.plugin.close_editor();
@@ -259,35 +237,35 @@ impl PluginPool {
         clear_active_plugins_sentinel(&self.data_dir);
     }
 
-    pub fn open_editor(&self, output_id: &OutputId, slot_index: usize, title: &str) -> bool {
+    pub fn open_editor(&self, owner: &ChainOwner, slot_index: usize, title: &str) -> bool {
         self.live
             .iter()
-            .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)
+            .find(|((oid, idx, _), _)| oid == owner && *idx == slot_index)
             .is_some_and(|(_, entry)| {
                 let _guard = SafeLoadGuard::enter(&self.data_dir, &entry.plugin.descriptor().id);
                 entry.plugin.open_editor(title)
             })
     }
 
-    pub fn capture_state_hex(&self, output_id: &OutputId, slot_index: usize) -> Option<String> {
+    pub fn capture_state_hex(&self, owner: &ChainOwner, slot_index: usize) -> Option<String> {
         let (_, entry) = self
             .live
             .iter()
-            .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)?;
+            .find(|((oid, idx, _), _)| oid == owner && *idx == slot_index)?;
         let _guard = SafeLoadGuard::enter(&self.data_dir, &entry.plugin.descriptor().id);
         entry.plugin.get_state_bytes().map(|b| encode_hex(&b))
     }
 
     pub fn capture_and_sync_state_hex(
         &mut self,
-        output_id: &OutputId,
+        owner: &ChainOwner,
         slot_index: usize,
     ) -> Option<String> {
         let data_dir = self.data_dir.clone();
         let (_, entry) = self
             .live
             .iter_mut()
-            .find(|((oid, idx, _), _)| oid == output_id && *idx == slot_index)?;
+            .find(|((oid, idx, _), _)| oid == owner && *idx == slot_index)?;
         let _guard = SafeLoadGuard::enter(&data_dir, &entry.plugin.descriptor().id);
         let hex = entry.plugin.get_state_bytes().map(|b| encode_hex(&b))?;
         entry.last_applied_state = Some(hex.clone());

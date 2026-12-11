@@ -3,40 +3,70 @@ import CSoundZeroFFI
 import Foundation
 import Observation
 
+/// Header/settings view of the session telemetry. Excludes the callback counter so it only
+/// changes (and invalidates views) when something a person can see changes.
+struct HealthModel: Equatable {
+    var sampleRate: Double = 48_000
+    var bufferFrames: UInt32 = 64
+    var safetyFrames: UInt32 = 96
+    var lateCallbacks: UInt64 = 0
+    var driverHolding = false
+    var isWireless = false
+
+    init() {}
+
+    init(_ t: TelemetryModel) {
+        sampleRate = t.sample_rate
+        bufferFrames = t.buffer_frames
+        safetyFrames = t.applied_safety_frames
+        lateCallbacks = t.late_callbacks
+        driverHolding = t.driver_holding
+        isWireless = t.is_wireless ?? false
+    }
+
+    /// Invariant I4: the safety offset already includes the hardware buffer, so it alone is the
+    /// added latency (see `TelemetryModel.addedLatencyMs`).
+    var addedLatencyMs: Double {
+        sampleRate > 0 ? Double(safetyFrames) * 1000 / sampleRate : 0
+    }
+}
+
+/// Single Main-thread owner of the FFI handle. Views observe narrow slices: `state` and `devices`
+/// change only on model/device deltas, `health` only when a visible figure changes. Meter levels
+/// bypass Observation entirely (`MeterFeed`), so a meter tick never re-renders SwiftUI.
 @MainActor
 @Observable
 final class SoundZeroStore {
     static let shared = SoundZeroStore()
 
-    var state: AppStateModel?
-    var activeDeviceUid: String?
-    var devices: [DeviceModel] = []
-    var deviceVolume: Float?
-    var telemetry: TelemetryModel = .empty
-    var meters: [MeterModel] = []
-    var pluginCatalog: [PluginCatalogItem] = []
-    var lastStatusNote: String?
-    var lastError: String?
-    var driverInstalled: Bool = true
-    var peakHoldDb: [UInt16: Float] = [:]
+    private(set) var state: AppStateModel?
+    private(set) var activeDeviceUid: String?
+    private(set) var devices: [DeviceModel] = []
+    private(set) var deviceVolume: Float?
+    private(set) var health = HealthModel()
+    private(set) var lastError: String?
+    private(set) var driverInstalled = true
+    private(set) var pluginCatalog: [PluginCatalogItem] = []
+    /// The APPS list without its levels (those go to `meters`), so it changes only when an app
+    /// starts, stops, or its volume or star changes.
+    private(set) var apps: [AppRowModel] = []
+    /// Last chain preset applied or saved on Main this session (the footer's selection).
+    var selectedPreset: String?
 
-    private var handle: OpaquePointer?
-    private var timer: Timer?
-    private var peakHoldTimestamps: [UInt16: Date] = [:]
-    private var fullPluginCatalog: [PluginCatalogItem] = []
-    private var pluginQuery = ""
-    private var catalogLoad: Task<Void, Never>?
-    private var searchDebounce: Task<Void, Never>?
+    @ObservationIgnored let meters = MeterFeed()
+    @ObservationIgnored private var handle: OpaquePointer?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var timerInterval: TimeInterval = 0
+    @ObservationIgnored private var panelVisible = false
+    @ObservationIgnored private var boostUntil = Date.distantPast
+    @ObservationIgnored private var fullPluginCatalog: [PluginCatalogItem] = []
+    @ObservationIgnored private var pluginQuery = ""
+    @ObservationIgnored private var catalogLoad: Task<Void, Never>?
 
     private init() {
         handle = sz_app_new()
         tick()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.tick()
-            }
-        }
-        timer?.tolerance = 0.005
+        reschedule()
     }
 
     func shutdown() {
@@ -48,32 +78,62 @@ final class SoundZeroStore {
         }
     }
 
+    /// Called by the panel controller when the popover/floating window appears or goes away.
+    func setPanelVisible(_ visible: Bool) {
+        guard visible != panelVisible else { return }
+        panelVisible = visible
+        if visible { tick() }
+        reschedule()
+    }
+
+    private func reschedule() {
+        guard handle != nil else { return }
+        let wanted = TickPolicy.interval(
+            panelVisible: panelVisible, now: Date(), boostUntil: boostUntil,
+            appVolumesSet: !(state?.app_volumes ?? [:]).isEmpty
+        )
+        guard wanted != timerInterval || timer == nil else { return }
+        timer?.invalidate()
+        timerInterval = wanted
+        let t = Timer(timeInterval: wanted, repeats: true) { _ in
+            MainActor.assumeIsolated { SoundZeroStore.shared.tick() }
+        }
+        t.tolerance = wanted * 0.1
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
     func tick() {
         guard let h = handle, let ptr = sz_app_tick_json(h) else { return }
         defer { sz_string_free(ptr) }
-        let json = String(cString: ptr)
-        guard let data = json.data(using: .utf8) else { return }
+        let data = Data(bytes: ptr, count: strlen(ptr))
+        let payload: TickPayloadModel
         do {
-            let payload = try JSONDecoder().decode(TickPayloadModel.self, from: data)
-            // Only assign what changed: every @Observable write invalidates dependent views.
-            if let newState = payload.state { state = newState }
-            if let newDevices = payload.devices { devices = newDevices }
-            if deviceVolume != payload.device_volume { deviceVolume = payload.device_volume }
-            if activeDeviceUid != payload.active_device_uid { activeDeviceUid = payload.active_device_uid }
-            if lastError != payload.last_error { lastError = payload.last_error }
-            if driverInstalled != payload.driver_installed { driverInstalled = payload.driver_installed }
-            telemetry = payload.telemetry
-            meters = payload.meters
-            updatePeakHolds(payload.meters)
-            if let ev = payload.recovery_events.last, ev != lastStatusNote {
-                lastStatusNote = ev
-            }
-            if payload.quit_requested == true {
-                shutdown()
-                NSApp.terminate(nil)
-            }
+            payload = try JSONDecoder().decode(TickPayloadModel.self, from: data)
         } catch {
             lastError = "State decode error: \(error.localizedDescription)"
+            return
+        }
+        // Only assign what changed: every @Observable write invalidates dependent views.
+        if let newState = payload.state { state = newState }
+        if let newDevices = payload.devices { devices = newDevices }
+        if deviceVolume != payload.device_volume { deviceVolume = payload.device_volume }
+        if activeDeviceUid != payload.active_device_uid { activeDeviceUid = payload.active_device_uid }
+        if lastError != payload.last_error { lastError = payload.last_error }
+        if driverInstalled != payload.driver_installed { driverInstalled = payload.driver_installed }
+        let newHealth = HealthModel(payload.telemetry)
+        boostUntil = TickPolicy.boostUntil(
+            previous: boostUntil, now: Date(),
+            lateBefore: health.lateCallbacks, lateNow: newHealth.lateCallbacks
+        )
+        if newHealth != health { health = newHealth }
+        let newApps = payload.apps.map(AppRowModel.init)
+        if newApps != apps { apps = newApps }
+        if panelVisible { meters.ingest(payload.meters, apps: payload.apps) }
+        reschedule()
+        if payload.quit_requested == true {
+            shutdown()
+            NSApp.terminate(nil)
         }
     }
 
@@ -89,7 +149,7 @@ final class SoundZeroStore {
         return rc == 0
     }
 
-    /// Scans installed AU/VST3 plug-ins once per picker opening, off the Main thread.
+    /// Scans installed AU/VST3 plug-ins once per search opening, off the Main thread.
     func refreshPluginCatalog() {
         pluginQuery = ""
         catalogLoad?.cancel()
@@ -103,39 +163,31 @@ final class SoundZeroStore {
         }
     }
 
-    /// Debounced in-memory filter over the cached catalog (no disk scan per keystroke).
+    /// In-memory filter over the cached catalog (no disk scan per keystroke). Synchronous, so the
+    /// list Return picks from always matches the text in the field.
     func searchPlugins(filter: String) {
         pluginQuery = filter
-        searchDebounce?.cancel()
-        searchDebounce = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
-            self?.applyPluginFilter()
-        }
+        applyPluginFilter()
     }
 
     private func applyPluginFilter() {
-        let q = pluginQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        pluginCatalog = q.isEmpty
-            ? fullPluginCatalog
-            : fullPluginCatalog.filter {
-                $0.name.lowercased().contains(q) || $0.vendor.lowercased().contains(q)
-            }
+        pluginCatalog = PluginSearchPolicy.rank(fullPluginCatalog, query: pluginQuery)
     }
 
     private nonisolated static func loadPluginCatalog() -> [PluginCatalogItem] {
         guard let ptr = sz_app_list_plugins_json(nil) else { return [] }
         defer { sz_string_free(ptr) }
-        let json = String(cString: ptr)
-        guard let data = json.data(using: .utf8),
-              let items = try? JSONDecoder().decode([PluginCatalogItem].self, from: data)
-        else { return [] }
-        return items
+        let data = Data(bytes: ptr, count: strlen(ptr))
+        return (try? JSONDecoder().decode([PluginCatalogItem].self, from: data)) ?? []
     }
 
-    func meter(forLeftChannel left: UInt16) -> MeterModel? {
-        meters.first(where: { $0.left_channel == left })
+    func exportDiagnosticsJson() -> String? {
+        guard let h = handle, let ptr = sz_app_diagnostics_json(h) else { return nil }
+        defer { sz_string_free(ptr) }
+        return String(cString: ptr)
     }
+
+    // MARK: - Derived
 
     var outputDevices: [DeviceModel] {
         devices.filter { $0.output_channels >= 2 }
@@ -153,172 +205,7 @@ final class SoundZeroStore {
         state?.global_bypass ?? false
     }
 
-    func grantConsentAndStart(deviceUid: String, claimSystemOutput: Bool = true) {
-        dispatch([
-            "cmd": "GrantConsentAndStart",
-            "device_uid": deviceUid,
-            "claim_system_output": claimSystemOutput,
-        ])
-    }
-
-    func selectDevice(_ uid: String) {
-        dispatch(["cmd": "SelectDevice", "device_uid": uid])
-    }
-
-    func setBufferFrames(_ frames: UInt32) {
-        dispatch(["cmd": "SetBufferFrames", "frames": frames])
-    }
-
-    func setDeviceVolume(_ scalar: Float) {
-        dispatch(["cmd": "SetDeviceVolume", "scalar": min(max(scalar, 0), 1)])
-    }
-
-    func setGlobalBypass(_ bypassed: Bool) {
-        dispatch(["cmd": "SetGlobalBypass", "bypassed": bypassed])
-    }
-
-    func setOutputBypass(outputId: String, bypassed: Bool) {
-        dispatch(["cmd": "SetOutputBypass", "output_id": outputId, "bypassed": bypassed])
-    }
-
-    func setSecondaryOutput(enabled: Bool, leftChannel: UInt16, name: String) {
-        dispatch([
-            "cmd": "SetSecondaryOutput",
-            "enabled": enabled,
-            "left_channel": leftChannel,
-            "name": name,
-        ])
-    }
-
-    func setHardwareInput(enabled: Bool, leftChannel: UInt16, name: String) {
-        dispatch([
-            "cmd": "SetHardwareInput",
-            "enabled": enabled,
-            "left_channel": leftChannel,
-            "name": name,
-        ])
-    }
-
-    func addPlugin(outputId: String, item: PluginCatalogItem) {
-        var cmd: [String: Any] = [
-            "cmd": "AddPluginSlot",
-            "output_id": outputId,
-            "plugin_id": item.id,
-            "display_name": item.name,
-            "format": item.format,
-        ]
-        if !item.bundle_path.isEmpty {
-            cmd["bundle_path"] = item.bundle_path
-        }
-        dispatch(cmd)
-    }
-
-    func removePlugin(outputId: String, index: Int) {
-        dispatch(["cmd": "RemovePluginSlot", "output_id": outputId, "slot_index": index])
-    }
-
-    func togglePluginBypass(outputId: String, index: Int) {
-        dispatch(["cmd": "TogglePluginSlotBypass", "output_id": outputId, "slot_index": index])
-    }
-
-    func movePlugin(outputId: String, from: Int, to: Int) {
-        dispatch([
-            "cmd": "MovePluginSlot", "output_id": outputId, "from_index": from, "to_index": to,
-        ])
-    }
-
-    func openPluginEditor(outputId: String, index: Int) {
-        dispatch(["cmd": "OpenPluginEditor", "output_id": outputId, "slot_index": index])
-    }
-
-    func savePreset(name: String, outputId: String = "primary") {
-        dispatch(["cmd": "SaveChainPreset", "name": name, "output_id": outputId])
-    }
-
-    func applyPreset(name: String, outputId: String = "primary") {
-        dispatch(["cmd": "ApplyChainPreset", "name": name, "output_id": outputId])
-    }
-
-    func deletePreset(name: String) {
-        dispatch(["cmd": "DeleteChainPreset", "name": name])
-    }
-
-    func duplicatePreset(sourceName: String, newName: String) {
-        dispatch([
-            "cmd": "DuplicateChainPreset",
-            "source_name": sourceName,
-            "new_name": newName,
-        ])
-    }
-
-    func setOutputChannels(outputId: String, leftChannel: UInt16) {
-        dispatch([
-            "cmd": "SetOutputChannels",
-            "output_id": outputId,
-            "left_channel": leftChannel,
-        ])
-    }
-
-    func addSecondaryOutput(id: String, leftChannel: UInt16, name: String) {
-        dispatch([
-            "cmd": "AddSecondaryOutput",
-            "id": id,
-            "left_channel": leftChannel,
-            "name": name,
-        ])
-    }
-
-    func removeSecondaryOutput(id: String) {
-        dispatch(["cmd": "RemoveSecondaryOutput", "id": id])
-    }
-
-    func setOutputSource(outputId: String, inputId: String, enabled: Bool) {
-        dispatch([
-            "cmd": "SetOutputSource",
-            "output_id": outputId,
-            "input_id": inputId,
-            "enabled": enabled,
-        ])
-    }
-
-    func unblockPlugin(_ pluginId: String) {
-        dispatch(["cmd": "UnblockPlugin", "plugin_id": pluginId])
-    }
-
-    func handleSleep() {
-        dispatch(["cmd": "HandleSleep"])
-    }
-
-    func handleWake() {
-        dispatch(["cmd": "HandleWake"])
-    }
-
-    func persistLiveState() {
-        dispatch(["cmd": "PersistLiveState"])
-    }
-
-    func exportDiagnosticsJson() -> String? {
-        guard let h = handle, let ptr = sz_app_diagnostics_json(h) else { return nil }
-        defer { sz_string_free(ptr) }
-        return String(cString: ptr)
-    }
-
-    func resetPeakHold(leftChannel: UInt16) {
-        peakHoldDb[leftChannel] = -120
-        peakHoldTimestamps[leftChannel] = Date()
-    }
-
-    private func updatePeakHolds(_ readings: [MeterModel]) {
-        let now = Date()
-        for m in readings {
-            let cur = peakHoldDb[m.left_channel] ?? -120
-            let ts = peakHoldTimestamps[m.left_channel] ?? .distantPast
-            if m.peak_dbfs >= cur {
-                peakHoldDb[m.left_channel] = m.peak_dbfs
-                peakHoldTimestamps[m.left_channel] = now
-            } else if now.timeIntervalSince(ts) > 2.0 {
-                peakHoldDb[m.left_channel] = max(m.peak_dbfs, cur - 0.8)
-            }
-        }
+    var hardwareInputs: [InputNodeModel] {
+        state?.inputs.filter { $0.hardwareChannels != nil } ?? []
     }
 }

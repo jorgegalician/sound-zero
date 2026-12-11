@@ -1,6 +1,6 @@
 /*
- * Host-side unit tests for `driver_clock.c`, `driver_volume.c`, `driver_props.c`, and
- * `driver_security.c`, compiled with ASan + UBSan in `./tools/gate.sh`.
+ * Host-side unit tests for `driver_clock.c`, `driver_volume.c`, `driver_props.c`,
+ * `driver_security.c` and `driver_clients.c`, compiled with ASan + UBSan in `./tools/gate.sh`.
  */
 
 #include "driver_internal.h"
@@ -232,12 +232,104 @@ static void test_security_visibility(void) {
     free(blk);
 }
 
+static float f32_of(uint32_t bits) {
+    float v = 0.0f;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static void set_gain(sz_client_slot_t *s, float gain) {
+    uint32_t bits = 0;
+    memcpy(&bits, &gain, sizeof(bits));
+    s->gain_bits = bits;
+    s->gain_generation = s->generation;
+}
+
+static void fill(float *buf, uint32_t frames, float l, float r) {
+    for (uint32_t f = 0; f < frames; ++f) {
+        buf[2u * f] = l;
+        buf[2u * f + 1u] = r;
+    }
+}
+
+static void test_clients(void) {
+    sz_shared_block_t *blk = calloc(1, sizeof(*blk));
+    assert(blk != NULL);
+    uint32_t old_slot = 0;
+    (void)sz_block_swap_begin(&g_blocks, blk, &old_slot);
+    float buf[2 * 64];
+    sz_client_slot_t *s0 = &blk->clients[0];
+
+    /* A new client is published with its pid and plays at unity until the app sets a gain. */
+    AudioServerPlugInClientInfo music = {.mClientID = 7, .mProcessID = 123};
+    assert(sz_clients_add(SZ_OBJ_DEVICE, &music) == kAudioHardwareNoError);
+    assert(s0->client_id == 7 && s0->pid == 123 && s0->generation != 0);
+    fill(buf, 64, 0.5f, -0.25f);
+    sz_clients_process_output(7, buf, 64);
+    assert(buf[0] == 0.5f && buf[1] == -0.25f);
+    assert(f32_of(s0->peak_left_bits) == 0.5f && f32_of(s0->peak_right_bits) == 0.25f);
+
+    /* The app's gain applies; peaks are measured after it. */
+    s0->peak_left_bits = s0->peak_right_bits = 0;
+    set_gain(s0, 0.5f);
+    fill(buf, 64, 0.5f, -0.25f);
+    sz_clients_process_output(7, buf, 64);
+    assert(buf[126] == 0.25f && buf[127] == -0.125f);
+    assert(f32_of(s0->peak_left_bits) == 0.25f);
+
+    /* Garbage gains are clamped to 0..1: never amplified, NaN mutes, NaN samples never peak. */
+    set_gain(s0, 4.0f);
+    fill(buf, 64, 0.5f, 0.5f);
+    sz_clients_process_output(7, buf, 64);
+    assert(buf[0] == 0.5f);
+    set_gain(s0, NAN);
+    sz_clients_process_output(7, buf, 64);
+    assert(buf[0] == 0.0f);
+    set_gain(s0, 1.0f);
+    s0->peak_left_bits = 0;
+    buf[0] = NAN;
+    sz_clients_process_output(7, buf, 64);
+    assert(f32_of(s0->peak_left_bits) == 0.0f);
+
+    /* A gain set for a client never applies to the next client in the same slot. */
+    set_gain(s0, 0.0f);
+    const uint32_t old_gen = s0->generation;
+    assert(sz_clients_remove(SZ_OBJ_DEVICE, &music) == kAudioHardwareNoError);
+    assert(s0->client_id == 0 && s0->generation != old_gen);
+    AudioServerPlugInClientInfo safari = {.mClientID = 9, .mProcessID = 456};
+    assert(sz_clients_add(SZ_OBJ_DEVICE, &safari) == kAudioHardwareNoError);
+    assert(s0->client_id == 9 && s0->gain_generation == old_gen);
+    fill(buf, 64, 0.5f, 0.5f);
+    sz_clients_process_output(9, buf, 64);
+    assert(buf[0] == 0.5f);
+
+    /* Unknown clients, wrong objects and a full table are harmless. */
+    sz_clients_process_output(4242, buf, 64);
+    assert(sz_clients_add(SZ_OBJ_STREAM, &safari) == kAudioHardwareBadObjectError);
+    for (UInt32 id = 100; id < 100 + SZ_MAX_CLIENTS; ++id) {
+        AudioServerPlugInClientInfo c = {.mClientID = id, .mProcessID = 1};
+        assert(sz_clients_add(SZ_OBJ_DEVICE, &c) == kAudioHardwareNoError);
+    }
+    sz_clients_process_output(100 + SZ_MAX_CLIENTS - 1, buf, 64);
+
+    /* A fresh attach republishes every connected client. */
+    sz_shared_block_t *fresh = calloc(1, sizeof(*fresh));
+    assert(fresh != NULL);
+    sz_clients_publish_all(fresh);
+    assert(fresh->clients[0].client_id == 9 && fresh->clients[0].pid == 456);
+    free(fresh);
+
+    (void)sz_block_swap_begin(&g_blocks, NULL, &old_slot);
+    free(blk);
+}
+
 int main(void) {
     g_log = os_log_create(SZ_DRIVER_BUNDLE_ID, "test");
     g_host = &g_mock_host;
     test_clock_p0_p1_hardening();
     test_volume_and_props();
     test_security_visibility();
-    printf("driver_volume, driver_props, driver_security & clock unit tests passed.\n");
+    test_clients();
+    printf("driver_volume, driver_props, driver_security, driver_clients & clock unit tests passed.\n");
     return 0;
 }

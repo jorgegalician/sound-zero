@@ -2,6 +2,7 @@
 //! `sz-host`) and the native macOS `SwiftUI` app (`app/`).
 //! Thread: Main thread only.
 
+mod command_events;
 mod commands;
 pub mod control_server;
 mod schema;

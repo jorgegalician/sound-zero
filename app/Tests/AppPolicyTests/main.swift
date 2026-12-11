@@ -1,0 +1,72 @@
+import Foundation
+
+// Compiled by tools/verify/test_app_policies.sh together with UIPolicies.swift and
+// SoundZeroModels.swift (no SwiftUI/AppKit), so the app's pure rules run in the gate.
+
+var failures = 0
+func check(_ ok: Bool, _ what: String, line: Int = #line) {
+    if !ok {
+        failures += 1
+        print("FAIL line \(line): \(what)")
+    }
+}
+
+func item(_ name: String, _ vendor: String = "Vendor") -> PluginCatalogItem {
+    PluginCatalogItem(id: name, name: name, vendor: vendor, format: "AudioUnit", bundle_path: "")
+}
+
+// MARK: - Plug-in search: Return never inserts an arbitrary plug-in.
+
+check(PluginSearchPolicy.pickOnReturn(query: "", usedArrows: false, highlighted: 0, resultCount: 9) == nil,
+      "empty query + no arrows must not insert the first catalog item (the 3348 TAPE regression)")
+check(PluginSearchPolicy.pickOnReturn(query: "   ", usedArrows: false, highlighted: 0, resultCount: 9) == nil,
+      "whitespace-only query counts as empty")
+check(PluginSearchPolicy.pickOnReturn(query: "", usedArrows: true, highlighted: 2, resultCount: 9) == 2,
+      "an arrow-picked result inserts")
+check(PluginSearchPolicy.pickOnReturn(query: "pro", usedArrows: false, highlighted: 0, resultCount: 3) == 0,
+      "a typed query inserts the highlighted result")
+check(PluginSearchPolicy.pickOnReturn(query: "pro", usedArrows: false, highlighted: 0, resultCount: 0) == nil,
+      "no results: nothing to insert")
+check(PluginSearchPolicy.pickOnReturn(query: "pro", usedArrows: true, highlighted: 5, resultCount: 3) == nil,
+      "stale highlight beyond the results is ignored")
+
+// MARK: - Plug-in search ranking.
+
+let catalog = [item("3348 TAPE"), item("AUDynamicsProcessor", "Apple"), item("Clarity Vx Pro"),
+               item("Pro-Q 4", "FabFilter"), item("EQuilibrium", "DMG Audio"), item("Pro-L 2", "FabFilter")]
+check(PluginSearchPolicy.rank(catalog, query: "").map(\.name) == catalog.map(\.name),
+      "empty query keeps the catalog order")
+check(PluginSearchPolicy.rank(catalog, query: "pro").map(\.name)
+      == ["Pro-Q 4", "Pro-L 2", "Clarity Vx Pro", "AUDynamicsProcessor"],
+      "name prefix, then word prefix, then substring")
+check(PluginSearchPolicy.rank(catalog, query: "  PRO ").first?.name == "Pro-Q 4",
+      "query is trimmed and case-insensitive")
+check(PluginSearchPolicy.rank(catalog, query: "fabfilter").map(\.name) == ["Pro-Q 4", "Pro-L 2"],
+      "vendor matches")
+check(PluginSearchPolicy.rank(catalog, query: "zzz").isEmpty, "no match → empty")
+
+// MARK: - Tick rate: 2 Hz closed, 20 Hz open, 20 Hz for 3 s after new dropouts.
+
+let t0 = Date(timeIntervalSince1970: 1_000)
+check(TickPolicy.interval(panelVisible: true, now: t0, boostUntil: .distantPast) == 0.05, "open → 20 Hz")
+check(TickPolicy.interval(panelVisible: false, now: t0, boostUntil: .distantPast) == 0.5, "closed → 2 Hz")
+check(TickPolicy.interval(panelVisible: false, now: t0, boostUntil: .distantPast, appVolumesSet: true) == 0.1,
+      "closed with an app turned down → 10 Hz, so new clients get their volume within 100 ms")
+check(TickPolicy.interval(panelVisible: true, now: t0, boostUntil: .distantPast, appVolumesSet: true) == 0.05,
+      "open stays 20 Hz")
+let boosted = TickPolicy.boostUntil(previous: .distantPast, now: t0, lateBefore: 4, lateNow: 5)
+check(boosted == t0.addingTimeInterval(3), "a new dropout boosts for 3 s")
+check(TickPolicy.interval(panelVisible: false, now: t0.addingTimeInterval(2.9), boostUntil: boosted) == 0.05,
+      "closed but boosted → 20 Hz")
+check(TickPolicy.interval(panelVisible: false, now: t0.addingTimeInterval(3.1), boostUntil: boosted) == 0.5,
+      "boost expires → back to 2 Hz")
+check(TickPolicy.boostUntil(previous: boosted, now: t0.addingTimeInterval(1), lateBefore: 5, lateNow: 5) == boosted,
+      "no new dropouts → deadline unchanged")
+check(TickPolicy.boostUntil(previous: .distantPast, now: t0, lateBefore: 9, lateNow: 0) == .distantPast,
+      "counter reset (new session) is not a dropout")
+
+if failures > 0 {
+    print("\(failures) app policy check(s) failed")
+    exit(1)
+}
+print("App policy checks passed.")

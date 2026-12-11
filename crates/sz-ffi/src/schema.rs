@@ -4,9 +4,8 @@
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
-use sz_coreaudio::plugin_pool::app_support_dir;
 use sz_model::storage::{deserialize_and_migrate, serialize_state};
-use sz_model::{AppState, PluginFormat};
+use sz_model::{AppState, ChainOwner, PluginFormat};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd")]
@@ -28,15 +27,12 @@ pub(crate) enum UiCommand {
         output_id: String,
         bypassed: bool,
     },
-    SetSecondaryOutput {
-        enabled: bool,
-        left_channel: u16,
-        name: String,
-    },
     AddSecondaryOutput {
         id: String,
         left_channel: u16,
         name: String,
+        #[serde(default)]
+        mirror_primary: bool,
     },
     RemoveSecondaryOutput {
         id: String,
@@ -50,33 +46,49 @@ pub(crate) enum UiCommand {
         input_id: String,
         enabled: bool,
     },
-    SetHardwareInput {
-        enabled: bool,
+    SetOutputMirror {
+        output_id: String,
+        mirror_primary: bool,
+    },
+    /// Adds a hardware input pair; it plays through the primary output until unticked there.
+    AddHardwareInput {
+        id: String,
         left_channel: u16,
         name: String,
     },
+    RemoveInput {
+        id: String,
+    },
+    SetInputChannels {
+        input_id: String,
+        left_channel: u16,
+    },
+    SetInputBypass {
+        input_id: String,
+        bypassed: bool,
+    },
     AddPluginSlot {
-        output_id: String,
+        chain: ChainOwner,
         plugin_id: String,
         display_name: String,
         format: PluginFormat,
         bundle_path: Option<String>,
     },
     RemovePluginSlot {
-        output_id: String,
+        chain: ChainOwner,
         slot_index: usize,
     },
     TogglePluginSlotBypass {
-        output_id: String,
+        chain: ChainOwner,
         slot_index: usize,
     },
     MovePluginSlot {
-        output_id: String,
+        chain: ChainOwner,
         from_index: usize,
         to_index: usize,
     },
     OpenPluginEditor {
-        output_id: String,
+        chain: ChainOwner,
         slot_index: usize,
     },
     SaveChainPreset {
@@ -97,6 +109,15 @@ pub(crate) enum UiCommand {
     UnblockPlugin {
         plugin_id: String,
     },
+    /// Per-app volume, 0..1 (attenuates only).
+    SetAppVolume {
+        app_id: String,
+        volume: f32,
+    },
+    SetAppFavorite {
+        app_id: String,
+        favorite: bool,
+    },
     /// Moves the output device's own hardware volume (never a digital gain).
     SetDeviceVolume {
         scalar: f32,
@@ -106,8 +127,21 @@ pub(crate) enum UiCommand {
     PersistLiveState,
 }
 
+/// Where `state.json` lives. Unit tests get a per-process temp dir so a test that dispatches a
+/// command can never overwrite the user's real state.
+fn state_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join(format!("sound-zero-ffi-test-{}", std::process::id()))
+    }
+    #[cfg(not(test))]
+    {
+        sz_coreaudio::plugin_pool::app_support_dir()
+    }
+}
+
 pub(crate) fn state_file_path() -> PathBuf {
-    app_support_dir().join("state.json")
+    state_dir().join("state.json")
 }
 
 pub(crate) fn load_persisted_state() -> AppState {
@@ -119,7 +153,7 @@ pub(crate) fn load_persisted_state() -> AppState {
 }
 
 pub(crate) fn persist_state(state: &AppState) {
-    let dir = app_support_dir();
+    let dir = state_dir();
     let _ = fs::create_dir_all(&dir);
     let Ok(json) = serialize_state(state) else {
         return;

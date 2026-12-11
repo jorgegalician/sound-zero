@@ -5,7 +5,7 @@ Checks:
 1. Strict downward-only Cargo workspace dependency DAG.
 2. `#![no_std]` and `#![forbid(unsafe_code)]` guarantees on pure/RT crates.
 3. Zero RT-forbidden blocking/alloc/IO APIs in RT crates.
-4. Soft 400-line ceiling on source files + 1,400-line total budget on `driver/src/` (Invariant I3, D11).
+4. Soft 400-line ceiling on source files + 1,550-line total budget on `driver/src/` (Invariant I3, D11, D14).
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ RT_FORBIDDEN_TOKENS = [
 ]
 
 MAX_SOURCE_LINES = 400
-MAX_DRIVER_TOTAL_LINES = 1400
+MAX_DRIVER_TOTAL_LINES = 1550
 
 
 def check_crate_dag(errors: list[str]) -> None:

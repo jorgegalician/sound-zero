@@ -15,7 +15,9 @@ use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::plugin_pool::PluginPool;
 use sz_engine::CompiledGraph;
 use sz_model::reducer::{Event, reduce};
-use sz_model::{AppState, InputId, OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
+use sz_model::{
+    AppState, ChainOwner, InputId, OutputId, PluginFormat, PluginSlot, PluginSlotStatus,
+};
 use sz_protocol::{ChannelPair, SampleRate};
 
 #[derive(serde::Deserialize)]
@@ -97,6 +99,7 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
             name: "Secondary 5/6".to_owned(),
             channels: ChannelPair::PAIR_5_6,
             sources: vec![InputId::system()],
+            mirror_primary: false,
         },
     )
     .map_err(|e| format!("{e:?}"))?;
@@ -141,7 +144,7 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
     //    Primary 1/2 must drop > 24 dB on 4 kHz tone while Secondary 5/6 stays at unity (0.10)
     //    and unused channels 3/4 stay bit-exact silence (0.0) — proving zero summing into 1/2!
     let live = pool
-        .get_live(&OutputId::primary(), 0)
+        .get_live(&ChainOwner::Output(OutputId::primary()), 0)
         .ok_or_else(|| "live pooled plugin instance missing".to_owned())?;
     assert!(live.set_au_param(0, 200.0), "set cutoff 200Hz");
     let (p_filtered, mid_ch, s_clean) = run_graph_sine(&mut graph, 4_000.0, 64);
@@ -158,6 +161,33 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
         "Secondary 5/6 must stay clean unity 0.10, got {s_clean}"
     );
 
+    // 4b. "Mirror main" on 3/4 hears Main after Main's plug-in: the same live lowpass, no
+    //     second instance, while 5/6 (fed from System Audio) stays clean.
+    let (mirrored, _) = reduce(
+        &state,
+        Event::AddSecondaryOutput {
+            id: OutputId::new("mirror").map_err(|e| format!("{e:?}"))?,
+            name: "Mirror 3/4".to_owned(),
+            channels: ChannelPair::PAIR_3_4,
+            sources: vec![InputId::system()],
+            mirror_primary: true,
+        },
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let (mut graph_mirror, _, _) =
+        LiveController::compile_graph(&mirrored, &mut pool, SampleRate::HZ_48000);
+    let (p_m, mirror_ch, s_m) = run_graph_sine(&mut graph_mirror, 4_000.0, 64);
+    assert!(
+        p_m < 0.006 && mirror_ch < 0.006,
+        "Main and its mirror must both be lowpassed, got {p_m} / {mirror_ch}"
+    );
+    assert!(
+        mirror_ch > 0.0,
+        "Mirror must carry Main's signal, not silence"
+    );
+    assert!((s_m - 0.1).abs() < 0.01, "5/6 must stay clean, got {s_m}");
+    drop(graph_mirror);
+
     // 5. Bypass slot -> recompile (pool keeps live instance!) -> Primary 1/2 returns to exact
     //    unity 0.10 (NOT 0.20, proving Secondary 5/6 NEVER sums into Primary 1/2!).
     if let Some(slot) = state.outputs.first_mut().and_then(|o| o.chain.first_mut()) {
@@ -166,7 +196,8 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
     let (mut graph_bypassed, _, _) =
         LiveController::compile_graph(&state, &mut pool, SampleRate::HZ_48000);
     assert!(
-        pool.get_live(&OutputId::primary(), 0).is_some(),
+        pool.get_live(&ChainOwner::Output(OutputId::primary()), 0)
+            .is_some(),
         "live plugin instance must remain retained across bypass swap"
     );
     let (p_unity, _, s_unity) = run_graph_sine(&mut graph_bypassed, 4_000.0, 16);
@@ -183,7 +214,7 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
     //    drop the old PluginPool completely, and prove the 200 Hz lowpass curve survives restart!
     if let Some(slot) = state.outputs.first_mut().and_then(|o| o.chain.first_mut()) {
         slot.status = PluginSlotStatus::Healthy;
-        slot.state_b64 = pool.capture_state_hex(&OutputId::primary(), 0);
+        slot.state_b64 = pool.capture_state_hex(&ChainOwner::Output(OutputId::primary()), 0);
         assert!(
             slot.state_b64.as_ref().is_some_and(|h| !h.is_empty()),
             "must capture non-empty hex state from live plug-in"

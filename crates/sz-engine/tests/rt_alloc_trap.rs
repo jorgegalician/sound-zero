@@ -8,7 +8,9 @@ use std::sync::Arc;
 use sz_dsp::StereoMeterState;
 use sz_engine::diag::{DiagEvent, DiagKind, DiagRing};
 use sz_engine::meters::AtomicOutputMeter;
-use sz_engine::{CompiledGraph, CompiledOutput, LinearGainProcessor};
+use sz_engine::{
+    CompiledGraph, CompiledInput, CompiledOutput, InputSource, LinearGainProcessor, OutputFeed,
+};
 use sz_protocol::{ChannelPair, SampleRate};
 
 struct CountingAlloc;
@@ -40,31 +42,58 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations() {
     let primary_meter = Arc::new(AtomicOutputMeter::new(ChannelPair::PAIR_1_2));
     let secondary_meter = Arc::new(AtomicOutputMeter::new(ChannelPair::PAIR_5_6));
+    let mirror_meter = Arc::new(AtomicOutputMeter::new(ChannelPair::PAIR_3_4));
+    let mic_meter = Arc::new(AtomicOutputMeter::new(ChannelPair::PAIR_1_2));
+    let rate = SampleRate::HZ_48000;
 
     let mut graph = CompiledGraph::new(
-        SampleRate::HZ_48000,
+        rate,
         64,
         false,
         vec![
-            // Primary monitors 1/2: System Audio + Hardware Input 0 through -6 dB gain (~0.5)
+            CompiledInput {
+                source: InputSource::System,
+                bypassed: false,
+                chain: Vec::new(),
+                meter: StereoMeterState::new(rate),
+                atomic_meter: None,
+            },
+            // Hardware input 0 runs its own -6 dB chain before any output hears it.
+            CompiledInput {
+                source: InputSource::Hardware(0),
+                bypassed: false,
+                chain: vec![Box::new(LinearGainProcessor { gain: 0.5 })],
+                meter: StereoMeterState::new(rate),
+                atomic_meter: Some(Arc::clone(&mic_meter)),
+            },
+        ],
+        vec![
+            // Primary monitors 1/2: System Audio + processed Hardware Input through -6 dB.
             CompiledOutput {
                 channels: ChannelPair::PAIR_1_2,
                 bypassed: false,
-                reads_system: true,
-                hardware_input_indices: vec![0],
+                feed: OutputFeed::Inputs(vec![0, 1]),
                 chain: vec![Box::new(LinearGainProcessor { gain: 0.5 })],
-                meter: StereoMeterState::new(SampleRate::HZ_48000),
+                meter: StereoMeterState::new(rate),
                 atomic_meter: Some(Arc::clone(&primary_meter)),
             },
-            // Secondary analyzer 5/6: unprocessed System Audio copy (Babyface outs 5/6 use case)
+            // Secondary analyzer 5/6: unprocessed System Audio copy.
             CompiledOutput {
                 channels: ChannelPair::PAIR_5_6,
                 bypassed: false,
-                reads_system: true,
-                hardware_input_indices: Vec::new(),
+                feed: OutputFeed::Inputs(vec![0]),
                 chain: Vec::new(),
-                meter: StereoMeterState::new(SampleRate::HZ_48000),
+                meter: StereoMeterState::new(rate),
                 atomic_meter: Some(Arc::clone(&secondary_meter)),
+            },
+            // Phones 3/4 mirror Main after Main's chain, then apply their own +6 dB.
+            CompiledOutput {
+                channels: ChannelPair::PAIR_3_4,
+                bypassed: false,
+                feed: OutputFeed::MirrorFirst,
+                chain: vec![Box::new(LinearGainProcessor { gain: 2.0 })],
+                meter: StereoMeterState::new(rate),
+                atomic_meter: Some(Arc::clone(&mirror_meter)),
             },
         ],
     );
@@ -103,15 +132,19 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
         "Real-time audio path allocated {allocs} times (violates I2)"
     );
 
-    // Primary 1/2 got (0.4 + 0.2) * 0.5 = 0.3
-    assert!((ch0[0] - 0.3).abs() < 1e-6);
-    // Secondary analyzer 5/6 got raw system 0.4
+    // Mic input: 0.2 * 0.5 = 0.1. Primary 1/2: (0.4 + 0.1) * 0.5 = 0.25.
+    assert!((ch0[0] - 0.25).abs() < 1e-6);
+    // Secondary analyzer 5/6 got raw system 0.4.
     assert!((ch4[0] - 0.4).abs() < 1e-6);
+    // Mirror 3/4 got Main's post-chain 0.25, then its own x2.
+    assert!((ch2[0] - 0.5).abs() < 1e-6 && (ch3[0] - 0.5).abs() < 1e-6);
+    assert!((mic_meter.take_snapshot().peak_left - 0.1).abs() < 1e-6);
+    assert!((mirror_meter.take_snapshot().peak_right - 0.5).abs() < 1e-6);
 
     // Atomic meters captured peaks and finite LUFS-S without allocating on audio thread.
     let pm = primary_meter.take_snapshot();
     let sm = secondary_meter.take_snapshot();
-    assert!((pm.peak_left - 0.3).abs() < 1e-6);
+    assert!((pm.peak_left - 0.25).abs() < 1e-6);
     assert!((sm.peak_left - 0.4).abs() < 1e-6);
     assert!(pm.lufs_short.is_finite() && pm.lufs_short > -30.0);
     assert!(diag.pop().is_some());

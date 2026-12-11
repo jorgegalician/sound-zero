@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::volume::{HardwareVolume, VolumeScalar};
 use sz_coreaudio::{device_list_generation, list_devices};
+use sz_engine::meters::linear_to_dbfs;
 use sz_model::AppState;
 
 pub(crate) const DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/SoundZero.driver";
@@ -41,10 +42,29 @@ pub(crate) struct DeviceDto {
 
 #[derive(Serialize)]
 struct MeterDto {
-    left_channel: u16,
-    right_channel: u16,
+    /// The input or output node id.
+    id: String,
     peak_dbfs: f32,
+    /// Per-side peaks for the UI's stereo meter (`peak_dbfs` is their max).
+    peak_left_dbfs: f32,
+    peak_right_dbfs: f32,
     lufs_short: f32,
+}
+
+/// One app in the APPS row.
+#[derive(Serialize)]
+struct AppDto {
+    /// Bundle id (`proc:<name>` outside an app bundle); the key for volume and star.
+    id: String,
+    name: String,
+    /// The `.app` path, for the icon; absent for bare processes.
+    bundle_path: Option<String>,
+    peak_left_dbfs: f32,
+    peak_right_dbfs: f32,
+    /// Slider position 0..1.
+    volume: f32,
+    playing: bool,
+    favorite: bool,
 }
 
 #[derive(Serialize)]
@@ -84,6 +104,7 @@ struct TickPayload<'a> {
     device_volume: Option<f32>,
     telemetry: TelemetryDto,
     meters: Vec<MeterDto>,
+    apps: Vec<AppDto>,
     recovery_events: Vec<String>,
     last_error: Option<String>,
     driver_installed: bool,
@@ -199,10 +220,25 @@ pub(crate) fn build_tick_json(
             .meters
             .into_iter()
             .map(|m| MeterDto {
-                left_channel: m.channels.left(),
-                right_channel: m.channels.right(),
-                peak_dbfs: m.peak_dbfs,
-                lufs_short: m.lufs_short,
+                id: m.node_id,
+                peak_dbfs: m.reading.peak_dbfs,
+                peak_left_dbfs: linear_to_dbfs(m.reading.peak_left),
+                peak_right_dbfs: linear_to_dbfs(m.reading.peak_right),
+                lufs_short: m.reading.lufs_short,
+            })
+            .collect(),
+        apps: snap
+            .apps
+            .into_iter()
+            .map(|a| AppDto {
+                id: a.app_id,
+                name: a.name,
+                bundle_path: a.bundle_path,
+                peak_left_dbfs: linear_to_dbfs(a.peak_left),
+                peak_right_dbfs: linear_to_dbfs(a.peak_right),
+                volume: a.volume,
+                playing: a.playing,
+                favorite: a.favorite,
             })
             .collect(),
         recovery_events: snap.recovery_events,

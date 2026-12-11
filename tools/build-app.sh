@@ -31,6 +31,9 @@ cp "$ROOT/app/.build/release/SoundZero" "$APP/Contents/MacOS/SoundZero"
 cp "$ROOT/target/release/szctl" "$APP/Contents/MacOS/szctl"
 cp "$ROOT/target/release/sz-vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
 cp -R "$ROOT/driver/build/SoundZero.driver" "$APP/Contents/Resources/SoundZero.driver"
+# Michroma + Schibsted Grotesk (SIL OFL 1.1, licence texts ship alongside), loaded through
+# ATSApplicationFontsPath.
+cp -R "$ROOT/app/Resources/Fonts" "$APP/Contents/Resources/Fonts"
 
 ICONSET="$ROOT/build/AppIcon.iconset"
 rm -rf "$ICONSET"
@@ -54,6 +57,8 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSUIElement</key><true/>
+    <key>ATSApplicationFontsPath</key><string>Fonts</string>
     <key>NSMicrophoneUsageDescription</key><string>Sound Zero captures audio from your hardware audio interface inputs so you can route and process them.</string>
 </dict>
 </plist>

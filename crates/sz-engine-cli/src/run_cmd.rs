@@ -194,6 +194,7 @@ fn build_desired_state(
                 name: "Secondary".to_owned(),
                 channels: sec_pair,
                 sources: vec![InputId::system()],
+                mirror_primary: false,
             },
         )
         .map_err(|e| format!("{e:?}"))?;
@@ -272,11 +273,8 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
                 .iter()
                 .map(|m| {
                     format!(
-                        "ch{}/{}={:.1}dB({:.1}LUFS)",
-                        m.channels.left() + 1,
-                        m.channels.right() + 1,
-                        m.peak_dbfs,
-                        m.lufs_short
+                        "{}={:.1}dB({:.1}LUFS)",
+                        m.node_id, m.reading.peak_dbfs, m.reading.lufs_short
                     )
                 })
                 .collect::<Vec<_>>()

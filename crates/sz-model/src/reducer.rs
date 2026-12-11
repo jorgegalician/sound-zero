@@ -1,12 +1,14 @@
 //! Deterministic state reducer: `(AppState, Event) -> Result<(AppState, Vec<Effect>), DomainError>`.
 //! Thread: Main thread (pure function).
 
+#[path = "reducer_nodes.rs"]
+mod nodes;
 #[path = "reducer_ops.rs"]
 mod ops;
 
 use crate::{
-    AppState, ChainPreset, ConsentState, DeviceUid, DomainError, InputId, InputKind, InputNode,
-    OutputId, OutputNode, PluginSlot, PluginSlotStatus,
+    AppState, AppVolume, ChainOwner, ChainPreset, ConsentState, DeviceUid, DomainError, InputId,
+    OutputId, PluginSlot, PluginSlotStatus,
 };
 use serde::{Deserialize, Serialize};
 use sz_protocol::{BufferFrames, ChannelPair, SampleRate};
@@ -34,11 +36,24 @@ pub enum Event {
     RemoveInput {
         id: InputId,
     },
+    SetInputChannels {
+        input_id: InputId,
+        channels: ChannelPair,
+    },
+    SetInputBypass {
+        input_id: InputId,
+        bypassed: bool,
+    },
     AddSecondaryOutput {
         id: OutputId,
         name: String,
         channels: ChannelPair,
         sources: Vec<InputId>,
+        mirror_primary: bool,
+    },
+    SetOutputMirror {
+        output_id: OutputId,
+        mirror_primary: bool,
     },
     RemoveSecondaryOutput {
         id: OutputId,
@@ -65,19 +80,19 @@ pub enum Event {
         output_id: OutputId,
     },
     AddPluginSlot {
-        output_id: OutputId,
+        owner: ChainOwner,
         slot: PluginSlot,
     },
     RemovePluginSlot {
-        output_id: OutputId,
+        owner: ChainOwner,
         slot_index: usize,
     },
     TogglePluginSlotBypass {
-        output_id: OutputId,
+        owner: ChainOwner,
         slot_index: usize,
     },
     MovePluginSlot {
-        output_id: OutputId,
+        owner: ChainOwner,
         from_index: usize,
         to_index: usize,
     },
@@ -93,6 +108,14 @@ pub enum Event {
     },
     WorldDeviceDisconnected {
         device_uid: DeviceUid,
+    },
+    SetAppVolume {
+        app_id: String,
+        volume: AppVolume,
+    },
+    SetAppFavorite {
+        app_id: String,
+        favorite: bool,
     },
     WorldCoreAudioRestarted,
 }
@@ -160,30 +183,14 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             effects.push(Effect::PersistState);
         }
         Event::AddHardwareInput { id, name, channels } => {
-            if next.inputs.iter().any(|i| i.id == id) {
-                return Err(DomainError::DuplicateInputId(id.as_str().to_owned()));
-            }
-            next.inputs.push(InputNode {
-                id,
-                name,
-                kind: InputKind::Hardware { channels },
-                chain: Vec::new(),
-            });
-            effects.push(Effect::RebuildAudioGraph);
-            effects.push(Effect::PersistState);
+            nodes::add_hardware_input(&mut next, &mut effects, id, name, channels)?;
         }
-        Event::RemoveInput { id } => {
-            if id == InputId::system() {
-                return Err(DomainError::CannotRemoveSystemInput);
-            }
-            let before = next.inputs.len();
-            next.inputs.retain(|i| i.id != id);
-            if next.inputs.len() == before {
-                return Err(DomainError::UnknownInput(id.as_str().to_owned()));
-            }
-            for out in &mut next.outputs {
-                out.sources.retain(|s| s != &id);
-            }
+        Event::RemoveInput { id } => nodes::remove_input(&mut next, &mut effects, &id)?,
+        Event::SetInputChannels { input_id, channels } => {
+            nodes::set_input_channels(&mut next, &mut effects, &input_id, channels)?;
+        }
+        Event::SetInputBypass { input_id, bypassed } => {
+            nodes::input_mut(&mut next, &input_id)?.bypassed = bypassed;
             effects.push(Effect::RebuildAudioGraph);
             effects.push(Effect::PersistState);
         }
@@ -192,32 +199,28 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             name,
             channels,
             sources,
-        } => {
-            for existing in &next.outputs {
-                if existing.id == id {
-                    return Err(DomainError::DuplicateOutputId(id.as_str().to_owned()));
-                }
-                if existing.channels.overlaps(channels) {
-                    return Err(DomainError::OverlappingOutputChannels {
-                        first: existing.channels,
-                        second: channels,
-                    });
-                }
-            }
-            for src in &sources {
-                if !next.inputs.iter().any(|i| &i.id == src) {
-                    return Err(DomainError::UnknownInput(src.as_str().to_owned()));
-                }
-            }
-            next.outputs.push(OutputNode {
+            mirror_primary,
+        } => nodes::add_secondary_output(
+            &mut next,
+            &mut effects,
+            nodes::NewOutput {
                 id,
                 name,
                 channels,
-                is_primary: false,
-                bypassed: false,
                 sources,
-                chain: Vec::new(),
-            });
+                mirror_primary,
+            },
+        )?,
+        Event::SetOutputMirror {
+            output_id,
+            mirror_primary,
+        } => {
+            let out = next
+                .outputs
+                .iter_mut()
+                .find(|o| o.id == output_id)
+                .ok_or_else(|| DomainError::UnknownOutput(output_id.as_str().to_owned()))?;
+            out.mirror_primary = mirror_primary;
             effects.push(Effect::RebuildAudioGraph);
             effects.push(Effect::PersistState);
         }
@@ -361,23 +364,27 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             effects.push(Effect::ReconnectDriver);
             effects.push(Effect::RebuildAudioGraph);
         }
-        Event::AddPluginSlot { output_id, slot } => {
-            ops::add_plugin_slot(&mut next, &mut effects, &output_id, slot)?;
+        Event::AddPluginSlot { owner, slot } => {
+            ops::add_plugin_slot(&mut next, &mut effects, &owner, slot)?;
         }
-        Event::RemovePluginSlot {
-            output_id,
-            slot_index,
-        } => ops::remove_plugin_slot(&mut next, &mut effects, &output_id, slot_index)?,
-        Event::TogglePluginSlotBypass {
-            output_id,
-            slot_index,
-        } => ops::toggle_plugin_slot_bypass(&mut next, &mut effects, &output_id, slot_index)?,
+        Event::RemovePluginSlot { owner, slot_index } => {
+            ops::remove_plugin_slot(&mut next, &mut effects, &owner, slot_index)?;
+        }
+        Event::TogglePluginSlotBypass { owner, slot_index } => {
+            ops::toggle_plugin_slot_bypass(&mut next, &mut effects, &owner, slot_index)?;
+        }
         Event::MovePluginSlot {
-            output_id,
+            owner,
             from_index,
             to_index,
-        } => ops::move_plugin_slot(&mut next, &mut effects, &output_id, from_index, to_index)?,
+        } => ops::move_plugin_slot(&mut next, &mut effects, &owner, from_index, to_index)?,
         Event::DeletePreset { name } => ops::delete_preset(&mut next, &mut effects, &name),
+        Event::SetAppVolume { app_id, volume } => {
+            nodes::set_app_volume(&mut next, &mut effects, app_id, volume)?;
+        }
+        Event::SetAppFavorite { app_id, favorite } => {
+            nodes::set_app_favorite(&mut next, &mut effects, app_id, favorite)?;
+        }
     }
 
     next.validate()?;
@@ -387,3 +394,7 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
 #[cfg(test)]
 #[path = "reducer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reducer_input_tests.rs"]
+mod input_tests;

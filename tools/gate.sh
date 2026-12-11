@@ -49,7 +49,7 @@ rm -f /tmp/sound_zero_driver_tests
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I driver/include -I driver/src \
     driver/src/driver_clock.c driver/src/driver_volume.c \
-    driver/src/driver_props.c driver/src/driver_security.c \
+    driver/src/driver_props.c driver/src/driver_security.c driver/src/driver_clients.c \
     driver/tests/test_driver_units.c \
     -framework CoreFoundation -framework Security -lm \
     -o /tmp/sound_zero_driver_unit_tests
@@ -61,6 +61,9 @@ rm -f /tmp/sound_zero_driver_unit_tests
 step "Layer 3 & 5: Rust tests (integration, proptest, differential, snapshot, RT alloc trap, DST simulation)"
 cargo build -p sz-host --bin sz-vst3-scanner
 cargo test --workspace
+
+step "Layer 3: App UI policy tests (search Return rule, ranking, tick rate)"
+./tools/verify/test_app_policies.sh
 
 step "Layer 4: Z3 SMT formal invariant proofs"
 SMT_FILE="formal/smt/verify_invariants.smt2"

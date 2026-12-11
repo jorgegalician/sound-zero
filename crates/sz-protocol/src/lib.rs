@@ -18,7 +18,7 @@ pub use types::{
 /// Shared memory magic bytes: `"SZRO"` in little-endian.
 pub const SHARED_MAGIC: u32 = 0x4F52_5A53;
 /// Shared memory ABI version. Bump on any layout change.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub const SERVICE_NAME: &str = "com.soundzero.driver";
 pub const DEVICE_UID: &str = "com.soundzero.device";
@@ -36,6 +36,11 @@ pub const DEFAULT_SAFETY_OFFSET_FRAMES: u32 = 96;
 /// Default lock-free SPSC ring capacity (power of two: 32,768 frames, ~682 ms at 48 kHz).
 pub const DEFAULT_RING_CAPACITY_FRAMES: u32 = 32_768;
 pub const RING_CHANNELS: u32 = 2;
+/// HAL client slots (per-app level and gain) after the ring (`SZ_MAX_CLIENTS`).
+pub const MAX_CLIENTS: u32 = 128;
+/// Byte offset of `clients` in `sz_shared_block_t`: the 384-byte prefix plus the ring.
+pub const CLIENTS_OFFSET: u64 =
+    384 + DEFAULT_RING_CAPACITY_FRAMES as u64 * RING_CHANNELS as u64 * 4;
 
 /// Heartbeat and startup-grace deadlines enforced by the HAL driver (Invariant I1: <= 2 seconds).
 pub const ATTACH_GRACE_MS: u64 = 1_000;

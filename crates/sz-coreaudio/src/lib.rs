@@ -3,6 +3,7 @@
 //! to `sz_engine::CompiledGraph` via wait-free `TripleBuffer` handoff.
 //! Thread: Control/Main thread for API calls; `rt_process_trampoline` runs on Audio thread.
 
+pub mod clients;
 pub mod controller;
 pub mod graph_compiler;
 pub mod handoff;

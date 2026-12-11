@@ -47,6 +47,9 @@ int main(void) {
     FIELD(sz_shared_block_t, app);
     FIELD(sz_shared_block_t, driver);
     CONST("ring_offset", offsetof(sz_shared_block_t, ring));
+    CONST("clients_offset", offsetof(sz_shared_block_t, clients));
+    CONST("MAX_CLIENTS", SZ_MAX_CLIENTS);
+    CONST("client_slot_size", sizeof(sz_client_slot_t));
     CONST("SHARED_MAGIC", SZ_SHARED_MAGIC);
     CONST("PROTOCOL_VERSION", SZ_PROTOCOL_VERSION);
     CONST("RING_FRAMES", SZ_RING_FRAMES);

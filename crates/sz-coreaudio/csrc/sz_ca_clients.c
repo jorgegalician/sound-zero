@@ -1,0 +1,111 @@
+/*
+ * Sound Zero — per-app levels and gains over the driver's client table, and pid -> app identity.
+ * Thread: Main thread (UI tick). Reads driver-written slot fields atomically; writes only the
+ * app-owned `gain_bits` / `gain_generation`.
+ */
+
+#include "sz_ca_bridge.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
+#include <libproc.h>
+#include <stdio.h>
+#include <string.h>
+
+static float take_peak(uint32_t *bits) {
+    const uint32_t b = atomic_exchange_explicit((_Atomic uint32_t *)bits, 0u, memory_order_relaxed);
+    float v = 0.0f;
+    memcpy(&v, &b, sizeof(v));
+    return (v >= 0.0f && v <= 64.0f) ? v : 0.0f;
+}
+
+uint32_t sz_ca_session_take_clients(sz_ca_session_t *s, sz_ca_client_t *out, uint32_t max) {
+    if (!s || !s->block || !out) return 0;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < SZ_MAX_CLIENTS && n < max; ++i) {
+        sz_client_slot_t *slot = &s->block->clients[i];
+        const uint32_t id = atomic_load_explicit((_Atomic uint32_t *)&slot->client_id,
+                                                 memory_order_acquire);
+        if (id == 0) continue;
+        out[n] = (sz_ca_client_t){
+            .slot = i,
+            .generation = atomic_load_explicit((_Atomic uint32_t *)&slot->generation,
+                                               memory_order_relaxed),
+            .pid = atomic_load_explicit((_Atomic int32_t *)&slot->pid, memory_order_relaxed),
+            .peak_left = take_peak(&slot->peak_left_bits),
+            .peak_right = take_peak(&slot->peak_right_bits),
+            .gain_generation = atomic_load_explicit((_Atomic uint32_t *)&slot->gain_generation,
+                                                    memory_order_relaxed),
+        };
+        const uint32_t g = atomic_load_explicit((_Atomic uint32_t *)&slot->gain_bits,
+                                                memory_order_relaxed);
+        memcpy(&out[n].gain, &g, sizeof(g));
+        n += 1;
+    }
+    return n;
+}
+
+void sz_ca_session_set_client_gain(sz_ca_session_t *s, uint32_t slot, uint32_t generation,
+                                   float gain) {
+    if (!s || !s->block || slot >= SZ_MAX_CLIENTS) return;
+    uint32_t bits = 0;
+    memcpy(&bits, &gain, sizeof(bits));
+    sz_client_slot_t *c = &s->block->clients[slot];
+    atomic_store_explicit((_Atomic uint32_t *)&c->gain_bits, bits, memory_order_relaxed);
+    atomic_store_explicit((_Atomic uint32_t *)&c->gain_generation, generation,
+                          memory_order_release);
+}
+
+static void copy_cf(CFStringRef str, char *dst, uint32_t cap) {
+    if (!str || !CFStringGetCString(str, dst, cap, kCFStringEncodingUTF8)) dst[0] = 0;
+}
+
+/* The app a process plays for: its "responsible" process (Safari for its WebKit audio process,
+ * Chrome for its helpers), then the outermost `.app` around that executable. Without an app
+ * bundle, the executable name stands in for both id and name. */
+bool sz_ca_app_identity(int32_t pid, sz_ca_app_identity_t *out) {
+    if (!out || pid <= 0) return false;
+    memset(out, 0, sizeof(*out));
+    typedef pid_t (*responsible_fn)(pid_t);
+    static responsible_fn responsible = NULL;
+    static bool looked_up = false;
+    if (!looked_up) {
+        responsible = (responsible_fn)dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
+        looked_up = true;
+    }
+    const pid_t owner = responsible ? responsible(pid) : pid;
+    char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+    if (proc_pidpath(owner > 0 ? owner : pid, path, sizeof(path)) <= 0 &&
+        proc_pidpath(pid, path, sizeof(path)) <= 0) {
+        return false;
+    }
+    char *app = strstr(path, ".app/");
+    if (!app) {
+        const char *base = strrchr(path, '/');
+        base = base ? base + 1 : path;
+        snprintf(out->bundle_id, sizeof(out->bundle_id), "proc:%s", base);
+        snprintf(out->name, sizeof(out->name), "%s", base);
+        return true;
+    }
+    app[4] = 0;
+    snprintf(out->bundle_path, sizeof(out->bundle_path), "%s", path);
+    const char *base = strrchr(path, '/');
+    snprintf(out->name, sizeof(out->name), "%.*s", (int)(strlen(base ? base + 1 : path) - 4),
+             base ? base + 1 : path);
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path,
+                                                           (CFIndex)strlen(path), true);
+    CFBundleRef bundle = url ? CFBundleCreate(NULL, url) : NULL;
+    if (bundle) {
+        copy_cf(CFBundleGetIdentifier(bundle), out->bundle_id, sizeof(out->bundle_id));
+        CFTypeRef display = CFBundleGetValueForInfoDictionaryKey(bundle, CFSTR("CFBundleDisplayName"));
+        if (!display) display = CFBundleGetValueForInfoDictionaryKey(bundle, kCFBundleNameKey);
+        if (display && CFGetTypeID(display) == CFStringGetTypeID()) {
+            copy_cf((CFStringRef)display, out->name, sizeof(out->name));
+        }
+        CFRelease(bundle);
+    }
+    if (url) CFRelease(url);
+    if (!out->bundle_id[0]) snprintf(out->bundle_id, sizeof(out->bundle_id), "path:%s", path);
+    if (!out->name[0]) snprintf(out->name, sizeof(out->name), "App");
+    return true;
+}

@@ -22,7 +22,7 @@ struct ApplySoundZeroPresetIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        SoundZeroStore.shared.applyPreset(name: presetName, outputId: "primary")
+        SoundZeroStore.shared.applyPreset(name: presetName)
         return .result()
     }
 }

@@ -71,6 +71,12 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
 void sz_clock_reanchor(sz_clock_state_t *clock_state, uint64_t now_ticks);
 void sz_ring_write_mix(sz_shared_block_t *block, int64_t start_sample, const float *interleaved_stereo, uint32_t frames);
 
+/* Per-app gain & peaks for one HAL client's interleaved stereo buffer (IO thread, lock-free).
+ * The gain (clamped to 0..1, so a client is never amplified) applies only while the app set it
+ * for this `generation`; otherwise the client plays at unity. */
+void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *interleaved_stereo,
+                     uint32_t frames);
+
 /* Volume control: scalar 0..1 <-> dB on a square-root taper over -64..0 dB. Never applied to audio. */
 #define SZ_VOLUME_MIN_DB (-64.0f)
 float sz_volume_sanitize(float v);
@@ -123,6 +129,12 @@ extern _Atomic(bool) g_volume_settable;
 extern _Atomic(uint32_t) g_app_volume_seq;
 OSStatus sz_volume_set_prop(const AudioObjectPropertyAddress *a, UInt32 size, const void *data);
 void sz_volume_poll_app(const sz_shared_block_t *blk);
+
+/* Per-app client table (`driver_clients.c`). */
+OSStatus sz_clients_add(AudioObjectID dev, const AudioServerPlugInClientInfo *ci);
+OSStatus sz_clients_remove(AudioObjectID dev, const AudioServerPlugInClientInfo *ci);
+void sz_clients_publish_all(sz_shared_block_t *blk);
+void sz_clients_process_output(UInt32 client_id, float *interleaved_stereo, UInt32 frames);
 #endif
 
 #endif /* SOUND_ZERO_DRIVER_INTERNAL_H */

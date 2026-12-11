@@ -148,3 +148,25 @@
 (assert (not (and (in-range (sanitize raw)) (in-range db-to-scalar))))
 (check-sat) ; expected: unsat
 (pop)
+
+; ---------------------------------------------------------------------------
+; Proof 7: Per-app gain rule (Invariant I3, D14)
+; `driver_clock.c`: sz_client_apply multiplies a client's samples by
+;   g = (gain_generation == generation) ? sz_volume_from_bits(gain_bits) : 1.
+; For ALL generations and ALL 32-bit gain patterns the app may write: g is a finite value in
+; [0, 1] (so with round-to-nearest |x * g| <= |x|: a client is never amplified and no NaN/inf
+; enters the mix), and a gain set for an earlier client in the slot is never applied (g = 1).
+; ---------------------------------------------------------------------------
+(push)
+(declare-const gain-bits (_ BitVec 32))
+(declare-const gain-gen (_ BitVec 32))
+(declare-const gen (_ BitVec 32))
+(define-fun zero () Float32 ((_ to_fp 8 24) RNE 0.0))
+(define-fun one () Float32 ((_ to_fp 8 24) RNE 1.0))
+(define-fun raw () Float32 ((_ to_fp 8 24) gain-bits))
+(define-fun sanitized () Float32 (ite (fp.geq raw zero) (ite (fp.leq raw one) raw one) zero))
+(define-fun g () Float32 (ite (= gain-gen gen) sanitized one))
+(assert (not (and (not (fp.isNaN g)) (fp.geq g zero) (fp.leq g one)
+                  (=> (not (= gain-gen gen)) (fp.eq g one)))))
+(check-sat) ; expected: unsat
+(pop)

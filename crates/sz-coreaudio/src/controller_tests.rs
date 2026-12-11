@@ -3,7 +3,7 @@ use crate::plugin_pool::PluginPool;
 use std::sync::Arc;
 use sz_engine::AudioProcessor;
 use sz_host::scanner::list_au_plugins;
-use sz_model::{AppState, OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
+use sz_model::{AppState, ChainOwner, OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
 use sz_protocol::SampleRate;
 
 fn find_apple_lowpass_slot(state_b64: Option<String>) -> Option<PluginSlot> {
@@ -57,7 +57,7 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
     let Some(initial_slot) = find_apple_lowpass_slot(None) else {
         return;
     };
-    let primary = OutputId::primary();
+    let primary = ChainOwner::Output(OutputId::primary());
     let data_dir = temp_data_dir("preset-recall");
     let mut pool = PluginPool::with_data_dir(data_dir.clone());
 
@@ -150,7 +150,7 @@ fn sleep_preserves_unsaved_live_plugin_edits_across_pool_reload() {
     }
     let data_dir = temp_data_dir("sleep-reload");
     let mut ctrl = LiveController::new_with_data_dir(state, false, data_dir.clone());
-    let primary = OutputId::primary();
+    let primary = ChainOwner::Output(OutputId::primary());
 
     // Load the plugin into the controller's live pool, then simulate an unsaved live edit (200 Hz).
     let _ = LiveController::compile_graph(&ctrl.state, &mut ctrl.plugins, SampleRate::HZ_48000);
@@ -198,8 +198,11 @@ fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency(
         return;
     };
     let mut state = AppState::initial();
-    let sec_id = OutputId::new("secondary-test").ok();
-    let Some(sec_id) = sec_id else { return };
+    let Some(sec_id) = OutputId::new("secondary-test").ok() else {
+        return;
+    };
+    let sec_owner = ChainOwner::Output(sec_id.clone());
+    let primary_owner = ChainOwner::Output(OutputId::primary());
     if let Some(primary) = state.outputs.first_mut() {
         primary.chain.push(slot.clone());
     }
@@ -211,13 +214,14 @@ fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency(
         chain: vec![slot],
         bypassed: false,
         is_primary: false,
+        mirror_primary: false,
     });
     let data_dir = temp_data_dir("sweep-secondary");
     let mut pool = PluginPool::with_data_dir(data_dir.clone());
 
     let _ = LiveController::compile_graph(&state, &mut pool, SampleRate::HZ_48000);
-    assert!(pool.get_live(&OutputId::primary(), 0).is_some());
-    assert!(pool.get_live(&sec_id, 0).is_some());
+    assert!(pool.get_live(&primary_owner, 0).is_some());
+    assert!(pool.get_live(&sec_owner, 0).is_some());
     assert!(!data_dir.join("active_plugins.txt").exists());
 
     // Global bypass reports 0 active latency.
@@ -228,9 +232,9 @@ fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency(
     // Removing the secondary output sweeps its pooled live instance during compile_graph.
     state.outputs.retain(|o| o.id != sec_id);
     let _ = LiveController::compile_graph(&state, &mut pool, SampleRate::HZ_48000);
-    assert!(pool.get_live(&OutputId::primary(), 0).is_some());
+    assert!(pool.get_live(&primary_owner, 0).is_some());
     assert!(
-        pool.get_live(&sec_id, 0).is_none(),
+        pool.get_live(&sec_owner, 0).is_none(),
         "removed secondary output must be swept from PluginPool::live"
     );
 

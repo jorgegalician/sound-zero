@@ -14,6 +14,9 @@ use sz_protocol::{BufferFrames, ChannelPair, SampleRate};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
+/// Hardware inputs the IO layer can capture at once (`SZ_MAX_HW_INPUTS` in the C bridge).
+pub const MAX_HARDWARE_INPUTS: usize = 4;
+
 /// User consent to take over macOS system sound output (Invariant I5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConsentState {
@@ -82,6 +85,63 @@ impl OutputId {
     }
 }
 
+/// Which node a plug-in chain belongs to: an output or an input.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChainOwner {
+    Output(OutputId),
+    Input(InputId),
+}
+
+impl ChainOwner {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Output(id) => id.as_str(),
+            Self::Input(id) => id.as_str(),
+        }
+    }
+}
+
+/// One app's volume in thousandths of full scale (0..=1000). Per-app volume only attenuates: the
+/// driver clamps the gain to 0..1 as well (Z3 Proof 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u16", into = "u16")]
+pub struct AppVolume(u16);
+
+impl AppVolume {
+    pub const FULL: Self = Self(1000);
+
+    /// `None` unless `scalar` is a finite value in 0..=1.
+    pub fn from_scalar(scalar: f32) -> Option<Self> {
+        if !(0.0..=1.0).contains(&scalar) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(Self((scalar * 1000.0).round() as u16))
+    }
+
+    pub fn scalar(self) -> f32 {
+        f32::from(self.0) / 1000.0
+    }
+}
+
+impl TryFrom<u16> for AppVolume {
+    type Error = &'static str;
+
+    fn try_from(v: u16) -> Result<Self, Self::Error> {
+        if v <= 1000 {
+            Ok(Self(v))
+        } else {
+            Err("app volume above full scale")
+        }
+    }
+}
+
+impl From<AppVolume> for u16 {
+    fn from(v: AppVolume) -> Self {
+        v.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PluginFormat {
     AudioUnit,
@@ -122,6 +182,9 @@ pub struct InputNode {
     pub name: String,
     pub kind: InputKind,
     pub chain: Vec<PluginSlot>,
+    /// Skips this input's own chain (the outputs still receive its raw signal).
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub bypassed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +196,10 @@ pub struct OutputNode {
     pub bypassed: bool,
     pub sources: Vec<InputId>,
     pub chain: Vec<PluginSlot>,
+    /// Plays the primary output's signal after the primary's chain (then its own chain) instead
+    /// of mixing `sources`. Never set on the primary itself.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub mirror_primary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +225,12 @@ pub struct AppState {
     /// Learned tightest glitch-free safety offset (frames) keyed by hardware `device_uid`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub learned_safety_offsets: BTreeMap<String, u32>,
+    /// Per-app volume keyed by the app's bundle id; apps not listed play at full scale.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub app_volumes: BTreeMap<String, AppVolume>,
+    /// Bundle ids starred to stay in the APPS list while silent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorite_apps: Vec<String>,
 }
 
 impl AppState {
@@ -176,6 +249,7 @@ impl AppState {
                 name: "System Audio".to_owned(),
                 kind: InputKind::System,
                 chain: Vec::new(),
+                bypassed: false,
             }],
             outputs: vec![OutputNode {
                 id: OutputId::primary(),
@@ -185,15 +259,46 @@ impl AppState {
                 bypassed: false,
                 sources: vec![InputId::system()],
                 chain: Vec::new(),
+                mirror_primary: false,
             }],
             presets: Vec::new(),
             blocked_plugin_ids: Vec::new(),
             learned_safety_offsets: BTreeMap::new(),
+            app_volumes: BTreeMap::new(),
+            favorite_apps: Vec::new(),
         }
     }
 
     /// Checks all structural invariants on `AppState`.
     /// Every transition from `reducer::reduce` must preserve `validate().is_ok()`.
+    /// The plug-in chain owned by `owner`, if that node exists.
+    pub fn chain(&self, owner: &ChainOwner) -> Option<&[PluginSlot]> {
+        match owner {
+            ChainOwner::Output(id) => self
+                .outputs
+                .iter()
+                .find(|o| &o.id == id)
+                .map(|o| &o.chain[..]),
+            ChainOwner::Input(id) => self
+                .inputs
+                .iter()
+                .find(|i| &i.id == id)
+                .map(|i| &i.chain[..]),
+        }
+    }
+
+    /// Every chain with its owner: inputs first, then outputs.
+    pub fn chains_mut(&mut self) -> impl Iterator<Item = (ChainOwner, &mut Vec<PluginSlot>)> {
+        self.inputs
+            .iter_mut()
+            .map(|i| (ChainOwner::Input(i.id.clone()), &mut i.chain))
+            .chain(
+                self.outputs
+                    .iter_mut()
+                    .map(|o| (ChainOwner::Output(o.id.clone()), &mut o.chain)),
+            )
+    }
+
     pub fn validate(&self) -> Result<(), DomainError> {
         if self.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(DomainError::UnsupportedSchema(self.schema_version));
@@ -224,13 +329,44 @@ impl AppState {
             }
         }
 
-        // Hardware input channel pairs must not duplicate input IDs.
+        // Input IDs are unique, and never reuse an output ID (chains are addressed by either).
         for (i, a) in self.inputs.iter().enumerate() {
             for b in self.inputs.iter().skip(i + 1) {
                 if a.id == b.id {
                     return Err(DomainError::DuplicateInputId(a.id.as_str().to_owned()));
                 }
             }
+            if self.outputs.iter().any(|o| o.id.as_str() == a.id.as_str()) {
+                return Err(DomainError::DuplicateInputId(a.id.as_str().to_owned()));
+            }
+        }
+
+        let hardware: Vec<ChannelPair> = self
+            .inputs
+            .iter()
+            .filter_map(|i| match i.kind {
+                InputKind::Hardware { channels } => Some(channels),
+                InputKind::System => None,
+            })
+            .collect();
+        if hardware.len() > MAX_HARDWARE_INPUTS {
+            return Err(DomainError::TooManyHardwareInputs(hardware.len()));
+        }
+        for (i, a) in hardware.iter().enumerate() {
+            if let Some(b) = hardware.iter().skip(i + 1).find(|b| a.overlaps(**b)) {
+                return Err(DomainError::OverlappingInputChannels {
+                    first: *a,
+                    second: *b,
+                });
+            }
+        }
+
+        if self
+            .outputs
+            .iter()
+            .any(|o| o.is_primary && o.mirror_primary)
+        {
+            return Err(DomainError::PrimaryCannotMirror);
         }
 
         Ok(())
@@ -249,7 +385,13 @@ pub enum DomainError {
     UnknownPreset(String),
     CannotRemovePrimaryOutput,
     CannotRemoveSystemInput,
+    PrimaryCannotMirror,
+    TooManyHardwareInputs(usize),
     OverlappingOutputChannels {
+        first: ChannelPair,
+        second: ChannelPair,
+    },
+    OverlappingInputChannels {
         first: ChannelPair,
         second: ChannelPair,
     },

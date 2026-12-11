@@ -3,6 +3,7 @@
 //! `PluginPool` (live AU/VST3 instances & editor windows), and `AudioSession`.
 //! Thread: Main thread only (single writer of state, Invariant I6).
 
+use crate::graph_compiler::{NodeMeter, NodeMeterReading};
 use crate::graph_compiler::{format_controller_error, hardware_input_pairs};
 use crate::plugin_pool::{PluginPool, app_support_dir};
 use crate::{
@@ -10,11 +11,9 @@ use crate::{
     WORLD_EVT_DEVICE_DIED, WORLD_EVT_DEVICES_CHANGED, WORLD_EVT_RATE_CHANGED,
     WORLD_EVT_STREAM_CONFIG_CHANGED, list_devices,
 };
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sz_dsp::{SafetyOffsetTuner, compute_safety_floor};
 use sz_engine::CompiledGraph;
-use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
 use sz_model::reconciler::{ReconcileAction, reconcile};
 use sz_model::reducer::{Event, reduce};
 use sz_model::{AppState, DeviceUid};
@@ -24,9 +23,11 @@ use sz_protocol::{BufferFrames, ChannelPair, SafetyOffsetFrames, SampleRate};
 pub struct ControllerSnapshot {
     pub active_device_uid: Option<String>,
     pub telemetry: SessionTelemetry,
-    pub meters: Vec<OutputMeterReading>,
+    pub meters: Vec<NodeMeterReading>,
     pub recovery_events: Vec<String>,
     pub last_error: Option<String>,
+    /// Apps playing through Sound Zero, or starred (empty in read-only snapshots).
+    pub apps: Vec<apps::AppLevel>,
 }
 
 /// Single-writer controller reconciling desired `AppState` against live macOS `CoreAudio`.
@@ -36,7 +37,7 @@ pub struct LiveController {
     session: Option<AudioSession>,
     active_uid: Option<DeviceUid>,
     claim_output: bool,
-    meters: Vec<Arc<AtomicOutputMeter>>,
+    meters: Vec<NodeMeter>,
     plugins: PluginPool,
     tuner: SafetyOffsetTuner,
     last_callbacks: u64,
@@ -45,6 +46,7 @@ pub struct LiveController {
     last_reconcile_attempt: Option<Instant>,
     sleeping: bool,
     volume_settle: crate::volume::VolumeSettle,
+    apps: apps::AppTracker,
 }
 
 impl LiveController {
@@ -73,6 +75,7 @@ impl LiveController {
             last_reconcile_attempt: None,
             sleeping: false,
             volume_settle: crate::volume::VolumeSettle::default(),
+            apps: apps::AppTracker::default(),
         }
     }
 
@@ -144,7 +147,7 @@ impl LiveController {
         state: &AppState,
         pool: &mut PluginPool,
         rate: SampleRate,
-    ) -> (CompiledGraph, Vec<ChannelPair>, Vec<Arc<AtomicOutputMeter>>) {
+    ) -> (CompiledGraph, Vec<ChannelPair>, Vec<NodeMeter>) {
         crate::graph_compiler::compile_graph(state, pool, rate)
     }
 
@@ -339,8 +342,10 @@ impl LiveController {
             .session
             .as_ref()
             .map_or_else(SessionTelemetry::default, AudioSession::telemetry);
-        let meters = self.meters.iter().map(|m| m.take_snapshot()).collect();
+        let meters = self.meters.iter().map(NodeMeter::take).collect();
+        let apps = self.sync_apps();
         ControllerSnapshot {
+            apps,
             active_device_uid: self.active_uid.as_ref().map(|u| u.as_str().to_owned()),
             telemetry,
             meters,
@@ -382,6 +387,8 @@ impl LiveController {
     }
 }
 
+#[path = "controller_apps.rs"]
+pub mod apps;
 #[path = "controller_volume.rs"]
 mod volume_keys;
 #[path = "controller_world.rs"]

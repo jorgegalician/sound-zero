@@ -6,58 +6,116 @@ use crate::CoreAudioError;
 use crate::plugin_pool::PluginPool;
 use std::sync::Arc;
 use sz_dsp::StereoMeterState;
-use sz_engine::meters::AtomicOutputMeter;
-use sz_engine::{CompiledGraph, CompiledOutput};
-use sz_model::{AppState, InputId, InputKind};
+use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
+use sz_engine::{CompiledGraph, CompiledInput, CompiledOutput, InputSource, OutputFeed};
+use sz_model::{AppState, ChainOwner, InputKind};
 use sz_protocol::{ChannelPair, SampleRate};
 
-/// Compiles desired `AppState` into an immutable RT `CompiledGraph`, hardware input pairs,
-/// and atomic per-output meter handles.
+/// Live meter handle for one input or output node, keyed by the node's id.
+#[derive(Debug, Clone)]
+pub struct NodeMeter {
+    pub node_id: String,
+    pub meter: Arc<AtomicOutputMeter>,
+}
+
+impl NodeMeter {
+    pub fn take(&self) -> NodeMeterReading {
+        NodeMeterReading {
+            node_id: self.node_id.clone(),
+            reading: self.meter.take_snapshot(),
+        }
+    }
+
+    pub fn peek(&self) -> NodeMeterReading {
+        NodeMeterReading {
+            node_id: self.node_id.clone(),
+            reading: self.meter.peek_snapshot(),
+        }
+    }
+}
+
+/// One node's levels since the previous read.
+#[derive(Debug, Clone)]
+pub struct NodeMeterReading {
+    pub node_id: String,
+    pub reading: OutputMeterReading,
+}
+
+/// Compiles desired `AppState` into an immutable RT `CompiledGraph`, the hardware input pairs
+/// the IO layer must capture, and one meter per input and output node.
 pub fn compile_graph(
     state: &AppState,
     pool: &mut PluginPool,
     rate: SampleRate,
-) -> (CompiledGraph, Vec<ChannelPair>, Vec<Arc<AtomicOutputMeter>>) {
+) -> (CompiledGraph, Vec<ChannelPair>, Vec<NodeMeter>) {
     pool.clear_load_error();
-    let mut hw_pairs = Vec::new();
-    let mut hw_id_to_idx: Vec<(InputId, usize)> = Vec::new();
+    let hw_pairs = hardware_input_pairs(state);
+    let mut meters = Vec::with_capacity(state.inputs.len() + state.outputs.len());
+    let mut owners = Vec::with_capacity(meters.capacity());
+    let mut meter_for = |id: &str, channels: ChannelPair| {
+        let m = Arc::new(AtomicOutputMeter::new(channels));
+        meters.push(NodeMeter {
+            node_id: id.to_owned(),
+            meter: Arc::clone(&m),
+        });
+        Some(m)
+    };
+
+    let mut inputs = Vec::with_capacity(state.inputs.len());
+    let mut hw_idx = 0_usize;
     for inp in &state.inputs {
-        if let InputKind::Hardware { channels } = inp.kind {
-            let idx = hw_pairs.len();
-            hw_pairs.push(channels);
-            hw_id_to_idx.push((inp.id.clone(), idx));
-        }
-    }
-
-    let mut outputs = Vec::with_capacity(state.outputs.len());
-    let mut meters = Vec::with_capacity(state.outputs.len());
-
-    for out in &state.outputs {
-        let reads_system = out.sources.iter().any(|s| *s == InputId::system());
-        let mut hw_indices = Vec::new();
-        for src in &out.sources {
-            if let Some((_, idx)) = hw_id_to_idx.iter().find(|(id, _)| id == src) {
-                hw_indices.push(*idx);
+        let (source, channels) = match inp.kind {
+            InputKind::System => (InputSource::System, ChannelPair::PAIR_1_2),
+            InputKind::Hardware { channels } => {
+                hw_idx += 1;
+                (InputSource::Hardware(hw_idx - 1), channels)
             }
-        }
-        let chain = pool.build_chain(&out.id, &out.chain, &state.blocked_plugin_ids, rate);
-        let atomic_meter = Arc::new(AtomicOutputMeter::new(out.channels));
-        meters.push(Arc::clone(&atomic_meter));
-        outputs.push(CompiledOutput {
-            channels: out.channels,
-            bypassed: out.bypassed,
-            reads_system,
-            hardware_input_indices: hw_indices,
+        };
+        let owner = ChainOwner::Input(inp.id.clone());
+        let chain = pool.build_chain(&owner, &inp.chain, &state.blocked_plugin_ids, rate);
+        owners.push(owner);
+        inputs.push(CompiledInput {
+            source,
+            bypassed: inp.bypassed,
             chain,
             meter: StereoMeterState::new(rate),
-            atomic_meter: Some(atomic_meter),
+            atomic_meter: meter_for(inp.id.as_str(), channels),
         });
     }
 
-    let active_output_ids: Vec<_> = state.outputs.iter().map(|o| o.id.clone()).collect();
-    pool.retain_outputs(&active_output_ids);
+    // The primary goes first: mirroring outputs copy the first output's post-chain signal.
+    let ordered = state
+        .outputs
+        .iter()
+        .filter(|o| o.is_primary)
+        .chain(state.outputs.iter().filter(|o| !o.is_primary));
+    let mut outputs = Vec::with_capacity(state.outputs.len());
+    for out in ordered {
+        let feed = if out.mirror_primary {
+            OutputFeed::MirrorFirst
+        } else {
+            OutputFeed::Inputs(
+                out.sources
+                    .iter()
+                    .filter_map(|src| state.inputs.iter().position(|i| &i.id == src))
+                    .collect(),
+            )
+        };
+        let owner = ChainOwner::Output(out.id.clone());
+        let chain = pool.build_chain(&owner, &out.chain, &state.blocked_plugin_ids, rate);
+        owners.push(owner);
+        outputs.push(CompiledOutput {
+            channels: out.channels,
+            bypassed: out.bypassed,
+            feed,
+            chain,
+            meter: StereoMeterState::new(rate),
+            atomic_meter: meter_for(out.id.as_str(), out.channels),
+        });
+    }
 
-    let graph = CompiledGraph::new(rate, 4096, state.global_bypass, outputs);
+    pool.retain_owners(&owners);
+    let graph = CompiledGraph::new(rate, 4096, state.global_bypass, inputs, outputs);
     (graph, hw_pairs, meters)
 }
 

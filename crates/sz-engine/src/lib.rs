@@ -40,12 +40,49 @@ impl AudioProcessor for LinearGainProcessor {
     }
 }
 
+/// Where an input node's signal comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputSource {
+    /// The Sound Zero driver's loopback (everything macOS plays).
+    System,
+    /// Index into the `hardware_inputs` slice passed to `process_block_rt`.
+    Hardware(usize),
+}
+
+/// One compiled input node: captured signal, then its own plug-in chain, then its meter.
+pub struct CompiledInput {
+    pub source: InputSource,
+    pub bypassed: bool,
+    pub chain: Vec<Box<dyn AudioProcessor>>,
+    pub meter: StereoMeterState,
+    pub atomic_meter: Option<Arc<AtomicOutputMeter>>,
+}
+
+impl core::fmt::Debug for CompiledInput {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CompiledInput")
+            .field("source", &self.source)
+            .field("bypassed", &self.bypassed)
+            .field("chain_len", &self.chain.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What an output plays before its own chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputFeed {
+    /// Sum of these processed inputs (indices into `CompiledGraph::inputs`).
+    Inputs(Vec<usize>),
+    /// The first output's signal after its chain ("Mirror main"). The compiler puts the primary
+    /// output first; a first output set to mirror plays silence.
+    MirrorFirst,
+}
+
 /// One compiled output branch (Primary or Secondary output pair on the active interface).
 pub struct CompiledOutput {
     pub channels: ChannelPair,
     pub bypassed: bool,
-    pub reads_system: bool,
-    pub hardware_input_indices: Vec<usize>,
+    pub feed: OutputFeed,
     pub chain: Vec<Box<dyn AudioProcessor>>,
     pub meter: StereoMeterState,
     pub atomic_meter: Option<Arc<AtomicOutputMeter>>,
@@ -56,12 +93,52 @@ impl core::fmt::Debug for CompiledOutput {
         f.debug_struct("CompiledOutput")
             .field("channels", &self.channels)
             .field("bypassed", &self.bypassed)
-            .field("reads_system", &self.reads_system)
-            .field("hardware_input_indices", &self.hardware_input_indices)
+            .field("feed", &self.feed)
             .field("chain_len", &self.chain.len())
             .field("meter", &self.meter)
             .field("has_atomic_meter", &self.atomic_meter.is_some())
             .finish()
+    }
+}
+
+#[derive(Debug)]
+struct StereoBuf {
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
+impl StereoBuf {
+    fn new(frames: usize) -> Self {
+        Self {
+            left: vec![0.0; frames],
+            right: vec![0.0; frames],
+        }
+    }
+}
+
+fn add_into(dst: &mut [f32], src: &[f32]) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d += s;
+    }
+}
+
+fn run_node(
+    chain: &mut [Box<dyn AudioProcessor>],
+    process: bool,
+    meter: &mut StereoMeterState,
+    atomic: Option<&Arc<AtomicOutputMeter>>,
+    left: &mut [f32],
+    right: &mut [f32],
+) {
+    if process {
+        for proc in chain {
+            proc.process_rt(left, right);
+        }
+    }
+    meter.reset_peaks();
+    meter.process_block(left, right);
+    if let Some(pub_meter) = atomic {
+        pub_meter.publish_rt(meter);
     }
 }
 
@@ -72,9 +149,11 @@ impl core::fmt::Debug for CompiledOutput {
 pub struct CompiledGraph {
     pub sample_rate: SampleRate,
     pub global_bypass: bool,
+    pub inputs: Vec<CompiledInput>,
     pub outputs: Vec<CompiledOutput>,
-    scratch_left: Vec<f32>,
-    scratch_right: Vec<f32>,
+    input_bufs: Vec<StereoBuf>,
+    mirror: StereoBuf,
+    scratch: StereoBuf,
 }
 
 impl CompiledGraph {
@@ -82,20 +161,28 @@ impl CompiledGraph {
         sample_rate: SampleRate,
         max_block_frames: usize,
         global_bypass: bool,
+        inputs: Vec<CompiledInput>,
         outputs: Vec<CompiledOutput>,
     ) -> Self {
         Self {
             sample_rate,
             global_bypass,
+            input_bufs: inputs
+                .iter()
+                .map(|_| StereoBuf::new(max_block_frames))
+                .collect(),
+            inputs,
             outputs,
-            scratch_left: vec![0.0; max_block_frames],
-            scratch_right: vec![0.0; max_block_frames],
+            mirror: StereoBuf::new(max_block_frames),
+            scratch: StereoBuf::new(max_block_frames),
         }
     }
 
     /// Real-time audio callback step.
-    /// Mixes configured inputs (`system` + `hardware_inputs`) into each output's channel pair
-    /// in `device_out_channels`, runs the output's plug-in chain unless bypassed, and updates meters.
+    /// 1. Each input captures its source (system loopback or a hardware pair) and runs its own
+    ///    chain unless bypassed. 2. Each output sums its inputs (or copies the first output's
+    ///    post-chain signal when mirroring), runs its chain unless bypassed, and writes its pair
+    ///    in `device_out_channels`. Every node publishes its meter.
     ///
     /// ZERO heap allocations, ZERO locks, ZERO syscalls (Invariant I2).
     pub fn process_block_rt(
@@ -108,64 +195,85 @@ impl CompiledGraph {
         let frames = system_left
             .len()
             .min(system_right.len())
-            .min(self.scratch_left.len())
-            .min(self.scratch_right.len());
+            .min(self.scratch.left.len());
+        let active = !self.global_bypass;
 
-        for out in &mut self.outputs {
+        for (inp, buf) in self.inputs.iter_mut().zip(&mut self.input_bufs) {
+            let (Some(l), Some(r)) = (buf.left.get_mut(..frames), buf.right.get_mut(..frames))
+            else {
+                continue;
+            };
+            l.fill(0.0);
+            r.fill(0.0);
+            let src = match inp.source {
+                InputSource::System => Some((system_left, system_right)),
+                InputSource::Hardware(idx) => hardware_inputs.get(idx).copied(),
+            };
+            if let Some((sl, sr)) = src {
+                add_into(l, sl);
+                add_into(r, sr);
+            }
+            run_node(
+                &mut inp.chain,
+                active && !inp.bypassed,
+                &mut inp.meter,
+                inp.atomic_meter.as_ref(),
+                l,
+                r,
+            );
+        }
+
+        let (Some(ml), Some(mr)) = (
+            self.mirror.left.get_mut(..frames),
+            self.mirror.right.get_mut(..frames),
+        ) else {
+            return;
+        };
+        ml.fill(0.0);
+        mr.fill(0.0);
+
+        for (idx, out) in self.outputs.iter_mut().enumerate() {
             let (Some(sl), Some(sr)) = (
-                self.scratch_left.get_mut(..frames),
-                self.scratch_right.get_mut(..frames),
+                self.scratch.left.get_mut(..frames),
+                self.scratch.right.get_mut(..frames),
             ) else {
                 continue;
             };
-
             sl.fill(0.0);
             sr.fill(0.0);
-
-            if out.reads_system {
-                for (dst, &src) in sl.iter_mut().zip(system_left.iter().take(frames)) {
-                    *dst += src;
-                }
-                for (dst, &src) in sr.iter_mut().zip(system_right.iter().take(frames)) {
-                    *dst += src;
-                }
-            }
-
-            for &hw_idx in &out.hardware_input_indices {
-                if let Some(&(hw_l, hw_r)) = hardware_inputs.get(hw_idx) {
-                    for (dst, &src) in sl.iter_mut().zip(hw_l.iter().take(frames)) {
-                        *dst += src;
-                    }
-                    for (dst, &src) in sr.iter_mut().zip(hw_r.iter().take(frames)) {
-                        *dst += src;
+            match &out.feed {
+                OutputFeed::Inputs(indices) => {
+                    for &i in indices {
+                        if let Some(buf) = self.input_bufs.get(i) {
+                            add_into(sl, &buf.left);
+                            add_into(sr, &buf.right);
+                        }
                     }
                 }
-            }
-
-            if !self.global_bypass && !out.bypassed {
-                for proc in &mut out.chain {
-                    proc.process_rt(sl, sr);
+                OutputFeed::MirrorFirst => {
+                    sl.copy_from_slice(ml);
+                    sr.copy_from_slice(mr);
                 }
             }
-
-            out.meter.reset_peaks();
-            out.meter.process_block(sl, sr);
-            if let Some(ref pub_meter) = out.atomic_meter {
-                pub_meter.publish_rt(&out.meter);
+            run_node(
+                &mut out.chain,
+                active && !out.bypassed,
+                &mut out.meter,
+                out.atomic_meter.as_ref(),
+                sl,
+                sr,
+            );
+            if idx == 0 {
+                ml.copy_from_slice(sl);
+                mr.copy_from_slice(sr);
             }
 
-            let left_ch = usize::from(out.channels.left());
-            let right_ch = usize::from(out.channels.right());
-            if let Some(dst_l) = device_out_channels.get_mut(left_ch) {
-                let n = frames.min(dst_l.len());
-                if let (Some(d), Some(s)) = (dst_l.get_mut(..n), sl.get(..n)) {
-                    d.copy_from_slice(s);
-                }
-            }
-            if let Some(dst_r) = device_out_channels.get_mut(right_ch) {
-                let n = frames.min(dst_r.len());
-                if let (Some(d), Some(s)) = (dst_r.get_mut(..n), sr.get(..n)) {
-                    d.copy_from_slice(s);
+            for (ch, src) in [(out.channels.left(), &*sl), (out.channels.right(), &*sr)] {
+                if let Some(dst) = device_out_channels.get_mut(usize::from(ch)) {
+                    let n = frames.min(dst.len());
+                    if let (Some(d), Some(s)) = (dst.get_mut(..n), src.get(..n)) {
+                        d.copy_from_slice(s);
+                    }
                 }
             }
         }

@@ -1,6 +1,6 @@
 # Sound Zero — UI Direction (Complete Overhaul)
 
-Status: **Direction locked (2026-12-08)** — to be refined into interactive prototypes in Stage 4.
+Status: **Superseded by D12 (2026-12-11)**: menu-bar-only panel in our own Mono · Red look. Kept for history.
 
 ## 1. What we are leaving behind
 

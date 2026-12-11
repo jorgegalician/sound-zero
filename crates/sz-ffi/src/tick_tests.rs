@@ -29,6 +29,7 @@ fn payload_json(devices: &[DeviceDto], device_volume: Option<f32>) -> serde_json
         device_volume,
         telemetry: TelemetryDto::from_session(&SessionTelemetry::default()),
         meters: Vec::new(),
+        apps: Vec::new(),
         recovery_events: Vec::new(),
         last_error: None,
         driver_installed: true,
@@ -62,7 +63,10 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
     use std::process::Command;
     use sz_model::AppState;
 
-    let state = AppState::initial();
+    let mut state = AppState::initial();
+    if let Some(input) = state.inputs.first_mut() {
+        input.bypassed = true;
+    }
     let devices = [
         device("Babyface", 12, None),
         device("AirPods", 2, Some(HardwareVolume::Stereo)),
@@ -74,10 +78,21 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
         device_volume: Some(0.5),
         telemetry: TelemetryDto::from_session(&SessionTelemetry::default()),
         meters: vec![MeterDto {
-            left_channel: 0,
-            right_channel: 1,
+            id: "system".to_owned(),
             peak_dbfs: -12.0,
+            peak_left_dbfs: -12.0,
+            peak_right_dbfs: -15.0,
             lufs_short: -18.5,
+        }],
+        apps: vec![AppDto {
+            id: "com.apple.Music".to_owned(),
+            name: "Music".to_owned(),
+            bundle_path: Some("/System/Applications/Music.app".to_owned()),
+            peak_left_dbfs: -6.0,
+            peak_right_dbfs: -7.0,
+            volume: 0.5,
+            playing: true,
+            favorite: false,
         }],
         recovery_events: vec!["ok".to_owned()],
         last_error: None,
@@ -109,6 +124,12 @@ struct VerifySchema {
         precondition(decoded.devices?[1].has_volume == true, "AirPods has_volume mismatch")
         precondition(decoded.state != nil, "state missing")
         precondition(decoded.meters.count == 1, "meters mismatch")
+        precondition(decoded.meters[0].peak_right_dbfs == -15, "stereo peak mismatch")
+        precondition(decoded.meters[0].id == "system", "meter id mismatch")
+        precondition(decoded.apps.first?.id == "com.apple.Music", "apps mismatch")
+        precondition(decoded.apps.first?.playing == true, "app playing mismatch")
+        precondition(decoded.state?.inputs[0].isBypassed == true, "input bypass mismatch")
+        precondition(decoded.state?.outputs[0].mirrorsPrimary == false, "mirror default mismatch")
     }
 }
 "#;

@@ -83,8 +83,11 @@ fn rust_table() -> BTreeMap<String, String> {
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, header);
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, app);
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, driver);
-    let consts: [(&str, u64); 13] = [
+    let consts: [(&str, u64); 16] = [
         ("ring_offset", size_of::<RawSharedBlockHeader>() as u64),
+        ("clients_offset", sz_protocol::CLIENTS_OFFSET),
+        ("MAX_CLIENTS", u64::from(sz_protocol::MAX_CLIENTS)),
+        ("client_slot_size", 32),
         ("SHARED_MAGIC", u64::from(sz_protocol::SHARED_MAGIC)),
         ("PROTOCOL_VERSION", u64::from(sz_protocol::PROTOCOL_VERSION)),
         (

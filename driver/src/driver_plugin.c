@@ -71,10 +71,15 @@ static OSStatus sz_destroy_device(AudioServerPlugInDriverRef d, AudioObjectID de
     (void)d; (void)dev;
     return kAudioHardwareUnsupportedOperationError;
 }
-static OSStatus sz_client_noop(AudioServerPlugInDriverRef d, AudioObjectID dev,
-                               const AudioServerPlugInClientInfo *ci) {
-    (void)d; (void)dev; (void)ci;
-    return kAudioHardwareNoError;
+static OSStatus sz_add_client(AudioServerPlugInDriverRef d, AudioObjectID dev,
+                              const AudioServerPlugInClientInfo *ci) {
+    (void)d;
+    return sz_clients_add(dev, ci);
+}
+static OSStatus sz_remove_client(AudioServerPlugInDriverRef d, AudioObjectID dev,
+                                 const AudioServerPlugInClientInfo *ci) {
+    (void)d;
+    return sz_clients_remove(dev, ci);
 }
 
 static OSStatus sz_perform_config_change(AudioServerPlugInDriverRef d, AudioObjectID dev,
@@ -259,7 +264,8 @@ static OSStatus sz_get_zero_ts(AudioServerPlugInDriverRef d, AudioObjectID dev, 
 static OSStatus sz_will_do_io(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 cid,
                               UInt32 op, Boolean *will_do, Boolean *in_place) {
     (void)d; (void)dev; (void)cid;
-    *will_do = (op == kAudioServerPlugInIOOperationWriteMix);
+    *will_do = (op == kAudioServerPlugInIOOperationWriteMix ||
+                op == kAudioServerPlugInIOOperationProcessOutput);
     *in_place = true;
     return kAudioHardwareNoError;
 }
@@ -271,7 +277,11 @@ static OSStatus sz_io_noop(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt
 static OSStatus sz_do_io(AudioServerPlugInDriverRef d, AudioObjectID dev, AudioObjectID stream,
                          UInt32 cid, UInt32 op, UInt32 frames,
                          const AudioServerPlugInIOCycleInfo *info, void *main_buf, void *sec_buf) {
-    (void)d; (void)dev; (void)stream; (void)cid; (void)sec_buf;
+    (void)d; (void)dev; (void)stream; (void)sec_buf;
+    if (op == kAudioServerPlugInIOOperationProcessOutput && main_buf) {
+        sz_clients_process_output(cid, (float *)main_buf, frames);
+        return kAudioHardwareNoError;
+    }
     const double st = info ? info->mOutputTime.mSampleTime : 0.0;
     if (op != kAudioServerPlugInIOOperationWriteMix || !main_buf || !info ||
         !isfinite(st) || st < -4.5e15 || st > 4.5e15) {
@@ -288,7 +298,7 @@ static OSStatus sz_do_io(AudioServerPlugInDriverRef d, AudioObjectID dev, AudioO
 
 static AudioServerPlugInDriverInterface g_iface = {
     NULL, sz_query_interface, sz_add_ref, sz_release, sz_initialize, sz_create_device,
-    sz_destroy_device, sz_client_noop, sz_client_noop, sz_perform_config_change,
+    sz_destroy_device, sz_add_client, sz_remove_client, sz_perform_config_change,
     sz_abort_config_change, sz_has_property, sz_is_settable, sz_get_prop_size, sz_get_prop,
     sz_set_prop, sz_start_io, sz_stop_io, sz_get_zero_ts, sz_will_do_io, sz_io_noop, sz_do_io,
     sz_io_noop,
