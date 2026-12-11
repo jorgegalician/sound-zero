@@ -111,12 +111,14 @@ fn drain_control_requests(a: &mut SzApp) {
 }
 
 /// Allowlist of safe remote-control commands accepted over `control.sock` (Invariant I5 & I8).
-/// Explicitly refuses consent grants (`GrantConsentAndStart`), arbitrary plugin loading
+/// Consent (`GrantConsentAndStart`) is accepted because the socket is owner-only `0600`: only the
+/// owner's own `szctl start` can send it (D15). Still refuses arbitrary plugin loading
 /// (`AddPluginSlot`), unblocking, and UI editor commands over IPC.
 fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
     matches!(
         cmd,
-        UiCommand::SelectDevice { .. }
+        UiCommand::GrantConsentAndStart { .. }
+            | UiCommand::SelectDevice { .. }
             | UiCommand::SetBufferFrames { .. }
             | UiCommand::SetGlobalBypass { .. }
             | UiCommand::SetOutputBypass { .. }

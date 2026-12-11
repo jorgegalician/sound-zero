@@ -76,6 +76,9 @@ fn print_usage() {
         "  output-bypass <id> <on|off>       Bypass a single output (e.g. primary, secondary)"
     );
     println!("  device <name-or-uid>              Switch active hardware output device");
+    println!(
+        "  start <name-or-uid>               Grant consent and start routing to a device (first run)"
+    );
     println!("  preset list                       List saved chain presets");
     println!("  preset load <name>                Apply preset to primary chain");
     println!("  preset save <name>                Save current primary chain as preset");
@@ -262,10 +265,29 @@ fn cmd_device(sock: &Path, args: &[String]) -> Result<(), String> {
     let query = args
         .get(1)
         .ok_or_else(|| "Usage: szctl device <name-or-uid>".to_owned())?;
+    let uid = resolve_device_uid(sock, query)?;
+    let req = json!({"op": "command", "payload": {"cmd": "SelectDevice", "device_uid": uid}});
+    print_human_status(&send_request(sock, &req)?);
+    Ok(())
+}
+
+/// Explicit owner consent (Invariant I5, D15): the same action as the panel's Start button.
+fn cmd_start(sock: &Path, args: &[String]) -> Result<(), String> {
+    let query = args
+        .get(1)
+        .ok_or_else(|| "Usage: szctl start <name-or-uid>".to_owned())?;
+    let uid = resolve_device_uid(sock, query)?;
+    let req = json!({"op": "command", "payload": {
+        "cmd": "GrantConsentAndStart", "device_uid": uid, "claim_system_output": true
+    }});
+    print_human_status(&send_request(sock, &req)?);
+    Ok(())
+}
+
+fn resolve_device_uid(sock: &Path, query: &str) -> Result<String, String> {
     let cur = send_request(sock, &json!({"op": "status"}))?;
     let q = query.to_lowercase();
-    let uid = cur
-        .get("devices")
+    cur.get("devices")
         .and_then(Value::as_array)
         .and_then(|arr| {
             arr.iter().find_map(|d| {
@@ -274,10 +296,7 @@ fn cmd_device(sock: &Path, args: &[String]) -> Result<(), String> {
                 (u == query || n.to_lowercase().contains(&q)).then(|| u.to_owned())
             })
         })
-        .ok_or_else(|| format!("No connected device matching '{query}'"))?;
-    let req = json!({"op": "command", "payload": {"cmd": "SelectDevice", "device_uid": uid}});
-    print_human_status(&send_request(sock, &req)?);
-    Ok(())
+        .ok_or_else(|| format!("No connected device matching '{query}'"))
 }
 
 fn cmd_preset(sock: &Path, args: &[String]) -> Result<(), String> {
@@ -340,6 +359,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "bypass" => cmd_bypass(&sock, args),
         "output-bypass" => cmd_output_bypass(&sock, args),
         "device" => cmd_device(&sock, args),
+        "start" => cmd_start(&sock, args),
         "preset" => cmd_preset(&sock, args),
         "diagnostics" => {
             let data = send_request(&sock, &json!({"op": "diagnostics"}))?;
