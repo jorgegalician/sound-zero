@@ -4,6 +4,11 @@ import SwiftUI
 enum RowMetrics {
     static let sliderWidth: CGFloat = 140
     static let deviceWidth: CGFloat = 178
+    /// Readout to the right of the slider track ("100%").
+    static let percentWidth: CGFloat = 34
+    static let percentGap: CGFloat = 6
+    /// Full volume column: track + gap + readout.
+    static var volumeColumnWidth: CGFloat { sliderWidth + percentGap + percentWidth }
 }
 
 /// Device-volume slider. It drives only the device's own volume (D10); `value == nil` means the
@@ -21,6 +26,17 @@ struct VolumeSlider: View {
         let v = dragValue ?? value
         let knob: CGFloat = 11
         let x = CGFloat(v ?? 0.86) * (width - knob)
+        HStack(spacing: RowMetrics.percentGap) {
+            track(v: v, knob: knob, x: x)
+            Text(v.map { "\(Int(($0 * 100).rounded()))%" } ?? "—")
+                .font(SZFont.ui(11).monospacedDigit())
+                .foregroundStyle(v == nil ? Palette.faint : Palette.mut)
+                .frame(width: RowMetrics.percentWidth, alignment: .trailing)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func track(v: Float?, knob: CGFloat, x: CGFloat) -> some View {
         ZStack(alignment: .leading) {
             Capsule().fill(Palette.track).frame(width: width, height: 3)
             if let v {

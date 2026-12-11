@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The 580 pt menu-bar panel: header, optional settings, one 1U row per signal, preset footer.
+/// The 620 pt menu-bar panel: header, optional settings, one 1U row per signal, preset footer.
 struct PopoverView: View {
-    static let width: CGFloat = 580
+    static let width: CGFloat = 620
     let store: SoundZeroStore
     let ui: PanelState
 
