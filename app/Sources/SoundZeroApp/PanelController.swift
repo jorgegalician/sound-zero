@@ -34,7 +34,7 @@ final class SZPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { onCancel() }
 }
 
-/// Owns the status item and the 540 pt panel. Unpinned it behaves like a popover (anchored under
+/// Owns the status item and the 580 pt panel. Unpinned it behaves like a popover (anchored under
 /// the status item, closes on an outside click or Esc); pinned it is a floating window that stays
 /// put and can be dragged by its header.
 @MainActor

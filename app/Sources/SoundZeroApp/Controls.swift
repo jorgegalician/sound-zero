@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Shared column widths for the 1U signal rows (volume slider, device dropdown).
 enum RowMetrics {
-    static let sliderWidth: CGFloat = 124
-    static let deviceWidth: CGFloat = 154
+    static let sliderWidth: CGFloat = 140
+    static let deviceWidth: CGFloat = 178
 }
 
 /// Device-volume slider. It drives only the device's own volume (D10); `value == nil` means the
