@@ -1,10 +1,11 @@
 // Sound Zero — live VoiceOver/Accessibility audit of the menu-bar panel (Stage 4 proof).
-// Run by `tools/verify/test_ax_audit_live.sh`; needs Accessibility permission for the shell.
+// Run: `swift tools/verify/ax_audit.swift` (needs Accessibility permission and an unlocked screen).
 //
 // Opens the panel through the status item, expands every row ("Expand ...") and Settings so the
 // hidden content is audited too, then walks the panel's AX tree and fails when an interactive
-// control has no name VoiceOver can speak (AXDescription / AXTitle / a titled child), or a slider
-// has no value. Everything it opened is closed again on exit.
+// control has no name VoiceOver can speak (AXDescription / AXTitle / a titled child), a slider
+// has no value, or an element that can be pressed or adjusted has a role VoiceOver cannot
+// announce. Everything it opened is closed again on exit.
 
 import ApplicationServices
 import CoreGraphics
@@ -15,6 +16,8 @@ let interactive: Set<String> = [
     "AXButton", "AXCheckBox", "AXRadioButton", "AXSlider", "AXPopUpButton", "AXMenuButton",
     "AXTextField", "AXComboBox", "AXDisclosureTriangle", "AXIncrementor", "AXSwitch", "AXLink",
 ]
+/// Actions that make an element a control (scrolling and window raising do not).
+let operable: Set<String> = ["AXPress", "AXIncrement", "AXDecrement", "AXShowMenu", "AXConfirm", "AXPick"]
 
 func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
     var v: AnyObject?
@@ -124,10 +127,18 @@ var seenNames: [String: Int] = [:]
 for w in panelWindows() {
     walk(w, []) { e, path in
         let role = str(e, kAXRoleAttribute)
-        guard interactive.contains(role) else { return }
+        var actionNames: CFArray?
+        AXUIElementCopyActionNames(e, &actionNames)
+        let actions = Set((actionNames as? [String]) ?? []).intersection(operable)
+        // Judge by what an element does, not only its role: a custom control can be operable
+        // under a role VoiceOver cannot announce (AXUnknown, AXGroup).
+        guard interactive.contains(role) || !actions.isEmpty else { return }
         if (attr(e, "AXHidden") as? Bool) == true { return }
         checked += 1
         let name = spokenName(e)
+        if !interactive.contains(role) {
+            problems.append("operable \(role) '\(name)' (actions \(actions.sorted())) has no control role VoiceOver can announce")
+        }
         if name.isEmpty {
             problems.append("unnamed \(role) at " + path.suffix(4).joined(separator: " > "))
         } else {

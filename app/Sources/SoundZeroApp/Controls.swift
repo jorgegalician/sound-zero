@@ -64,13 +64,16 @@ struct VolumeSlider: View {
                 .onEnded { _ in dragValue = nil }
         )
         .help(v.map { "\(label) · \(Int(($0 * 100).rounded()))%" } ?? disabledHelp)
-        .accessibilityElement()
-        .accessibilityLabel(label)
-        .accessibilityValue(v.map { "\(Int(($0 * 100).rounded())) percent" } ?? "Not available")
-        .accessibilityHint(value == nil ? disabledHelp : "")
-        .accessibilityAdjustableAction { dir in
-            guard let cur = value else { return }
-            onChange(max(0, min(1, cur + (dir == .increment ? 0.05 : -0.05))))
+        // A real slider for VoiceOver (a custom view with an adjustable action shows up as
+        // AXUnknown, so it is not announced as a slider). Arrow keys step 5%.
+        .accessibilityRepresentation {
+            Slider(
+                value: Binding(get: { Double(value ?? 0) }, set: { onChange(Float($0)) }),
+                in: 0...1, step: 0.05
+            ) { Text(label) }
+                .disabled(value == nil)
+                .accessibilityValue(v.map { "\(Int(($0 * 100).rounded())) percent" } ?? "Not available")
+                .accessibilityHint(value == nil ? disabledHelp : "")
         }
     }
 }
