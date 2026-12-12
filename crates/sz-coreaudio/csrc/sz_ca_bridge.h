@@ -233,5 +233,7 @@ uint32_t sz_ca_session_take_clients(sz_ca_session_t *session, sz_ca_client_t *ou
 void sz_ca_session_set_client_gain(sz_ca_session_t *session, uint32_t slot, uint32_t generation,
                                    float gain);
 bool sz_ca_app_identity(int32_t pid, sz_ca_app_identity_t *out);
+/* The installed app with `bundle_id` (Launch Services), for a favourite that has not played yet. */
+bool sz_ca_app_identity_for_bundle_id(const char *bundle_id, sz_ca_app_identity_t *out);
 
 #endif /* SOUND_ZERO_CA_BRIDGE_H */

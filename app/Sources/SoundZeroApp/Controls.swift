@@ -11,14 +11,15 @@ enum RowMetrics {
     static var volumeColumnWidth: CGFloat { sliderWidth + percentGap + percentWidth }
 }
 
-/// Device-volume slider. It drives only the device's own volume (D10); `value == nil` means the
-/// device has none, so the slider stays hollow and disabled and the tooltip says where to set it.
+/// Volume slider, one size everywhere (device rows and APPS lines). On a device row it drives only
+/// the device's own volume (D10); `value == nil` means the device has none, so the slider stays
+/// hollow and disabled and the tooltip says where to set it.
 struct VolumeSlider: View {
     let value: Float?
     let disabledHelp: String
     let label: String
     let onChange: (Float) -> Void
-    var width: CGFloat = RowMetrics.sliderWidth
+    private let width = RowMetrics.sliderWidth
 
     @State private var dragValue: Float?
 

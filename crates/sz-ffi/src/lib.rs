@@ -112,7 +112,8 @@ fn drain_control_requests(a: &mut SzApp) {
 
 /// Allowlist of safe remote-control commands accepted over `control.sock` (Invariant I5 & I8).
 /// Consent (`GrantConsentAndStart`) is accepted because the socket is owner-only `0600`: only the
-/// owner's own `szctl start` can send it (D15). Still refuses arbitrary plugin loading
+/// owner's own `szctl start` can send it (D15). Per-app volume and favourites are accepted for
+/// `szctl apps` (D18): they only attenuate. Still refuses arbitrary plugin loading
 /// (`AddPluginSlot`), unblocking, and UI editor commands over IPC.
 fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
     matches!(
@@ -123,6 +124,8 @@ fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
             | UiCommand::SetGlobalBypass { .. }
             | UiCommand::SetOutputBypass { .. }
             | UiCommand::SetDeviceVolume { .. }
+            | UiCommand::SetAppVolume { .. }
+            | UiCommand::SetAppFavorite { .. }
             | UiCommand::TogglePluginSlotBypass { .. }
             | UiCommand::SaveChainPreset { .. }
             | UiCommand::DuplicateChainPreset { .. }
@@ -287,5 +290,29 @@ pub unsafe extern "C" fn sz_app_diagnostics_json(app: *mut SzApp) -> *mut c_char
 pub unsafe extern "C" fn sz_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         let _ = unsafe { CString::from_raw(ptr) };
+    }
+}
+
+#[cfg(test)]
+mod control_sock_tests {
+    use super::*;
+
+    fn parse(raw: &str) -> Option<UiCommand> {
+        serde_json::from_str(raw).ok()
+    }
+
+    #[test]
+    fn app_volume_and_favourites_are_allowed_but_plugin_loading_is_not() {
+        for ok in [
+            r#"{"cmd":"SetAppVolume","app_id":"com.apple.Music","volume":0.5}"#,
+            r#"{"cmd":"SetAppFavorite","app_id":"com.apple.Music","favorite":true}"#,
+        ] {
+            assert!(
+                parse(ok).is_some_and(|c| is_allowed_over_control_sock(&c)),
+                "{ok}"
+            );
+        }
+        let unblock = r#"{"cmd":"UnblockPlugin","plugin_id":"x"}"#;
+        assert!(parse(unblock).is_some_and(|c| !is_allowed_over_control_sock(&c)));
     }
 }

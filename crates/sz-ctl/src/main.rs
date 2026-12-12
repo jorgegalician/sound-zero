@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+mod apps_cmd;
+
 use serde_json::{Value, json};
 use std::env;
 use std::io::{BufRead, BufReader, Write};
@@ -79,6 +81,7 @@ fn print_usage() {
     println!(
         "  start <name-or-uid>               Grant consent and start routing to a device (first run)"
     );
+    apps_cmd::print_usage();
     println!("  preset list                       List saved chain presets");
     println!("  preset load <name>                Apply preset to primary chain");
     println!("  preset save <name>                Save current primary chain as preset");
@@ -361,6 +364,9 @@ fn run(args: &[String]) -> Result<(), String> {
         "device" => cmd_device(&sock, args),
         "start" => cmd_start(&sock, args),
         "preset" => cmd_preset(&sock, args),
+        "apps" => apps_cmd::cmd_apps(&sock, args),
+        "app-volume" => apps_cmd::cmd_app_volume(&sock, args),
+        "app-fav" => apps_cmd::cmd_app_fav(&sock, args),
         "diagnostics" => {
             let data = send_request(&sock, &json!({"op": "diagnostics"}))?;
             println!(

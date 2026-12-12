@@ -73,7 +73,8 @@ void sz_ring_write_mix(sz_shared_block_t *block, int64_t start_sample, const flo
 
 /* Per-app gain & peaks for one HAL client's interleaved stereo buffer (IO thread, lock-free).
  * The gain (clamped to 0..1, so a client is never amplified) applies only while the app set it
- * for this `generation`; otherwise the client plays at unity. */
+ * for this `generation`; otherwise the client plays at unity. Peaks are the client's own level,
+ * before the gain (D18). */
 void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *interleaved_stereo,
                      uint32_t frames);
 

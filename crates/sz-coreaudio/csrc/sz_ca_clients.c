@@ -7,6 +7,8 @@
 #include "sz_ca_bridge.h"
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreServices/CoreServices.h>
+#include <limits.h>
 #include <dlfcn.h>
 #include <libproc.h>
 #include <stdio.h>
@@ -60,6 +62,8 @@ static void copy_cf(CFStringRef str, char *dst, uint32_t cap) {
     if (!str || !CFStringGetCString(str, dst, cap, kCFStringEncodingUTF8)) dst[0] = 0;
 }
 
+static void fill_from_app_path(const char *path, sz_ca_app_identity_t *out);
+
 /* The app a process plays for: its "responsible" process (Safari for its WebKit audio process,
  * Chrome for its helpers), then the outermost `.app` around that executable. Without an app
  * bundle, the executable name stands in for both id and name. */
@@ -88,10 +92,17 @@ bool sz_ca_app_identity(int32_t pid, sz_ca_app_identity_t *out) {
         return true;
     }
     app[4] = 0;
+    fill_from_app_path(path, out);
+    return true;
+}
+
+/* Name, bundle id and path of the `.app` at `path` (falls back to its file name). */
+static void fill_from_app_path(const char *path, sz_ca_app_identity_t *out) {
     snprintf(out->bundle_path, sizeof(out->bundle_path), "%s", path);
     const char *base = strrchr(path, '/');
-    snprintf(out->name, sizeof(out->name), "%.*s", (int)(strlen(base ? base + 1 : path) - 4),
-             base ? base + 1 : path);
+    base = base ? base + 1 : path;
+    const size_t len = strlen(base);
+    snprintf(out->name, sizeof(out->name), "%.*s", (int)(len > 4 ? len - 4 : len), base);
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path,
                                                            (CFIndex)strlen(path), true);
     CFBundleRef bundle = url ? CFBundleCreate(NULL, url) : NULL;
@@ -107,5 +118,22 @@ bool sz_ca_app_identity(int32_t pid, sz_ca_app_identity_t *out) {
     if (url) CFRelease(url);
     if (!out->bundle_id[0]) snprintf(out->bundle_id, sizeof(out->bundle_id), "path:%s", path);
     if (!out->name[0]) snprintf(out->name, sizeof(out->name), "App");
+}
+
+bool sz_ca_app_identity_for_bundle_id(const char *bundle_id, sz_ca_app_identity_t *out) {
+    if (!out || !bundle_id || !bundle_id[0]) return false;
+    memset(out, 0, sizeof(*out));
+    CFStringRef id = CFStringCreateWithCString(NULL, bundle_id, kCFStringEncodingUTF8);
+    CFArrayRef urls = id ? LSCopyApplicationURLsForBundleIdentifier(id, NULL) : NULL;
+    if (id) CFRelease(id);
+    char path[PATH_MAX] = {0};
+    const bool found = urls && CFArrayGetCount(urls) > 0 &&
+                       CFURLGetFileSystemRepresentation(
+                           (CFURLRef)CFArrayGetValueAtIndex(urls, 0), true, (UInt8 *)path,
+                           sizeof(path));
+    if (urls) CFRelease(urls);
+    if (!found) return false;
+    fill_from_app_path(path, out);
+    snprintf(out->bundle_id, sizeof(out->bundle_id), "%s", bundle_id);
     return true;
 }

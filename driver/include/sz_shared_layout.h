@@ -88,7 +88,8 @@ typedef struct sz_driver_state {
 
 /* One HAL client: an app's audio connection to the Sound Zero device (32 bytes).
  * Driver-written: `client_id` (0 = free), `pid`, `generation` (bumped on every assign/free) and
- * the per-side peaks (raised by the IO thread, swapped to 0 by the app when it reads them).
+ * the per-side peaks of the client's own signal, before its gain (raised by the IO thread,
+ * swapped to 0 by the app when it reads them).
  * App-written: `gain_bits` (f32, clamped to 0..1 by the driver) and the `gain_generation` it was
  * set for. The driver applies the gain only while `gain_generation == generation`, so a gain
  * never outlives the client it was meant for. */

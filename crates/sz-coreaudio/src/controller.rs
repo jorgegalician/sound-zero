@@ -26,7 +26,7 @@ pub struct ControllerSnapshot {
     pub meters: Vec<NodeMeterReading>,
     pub recovery_events: Vec<String>,
     pub last_error: Option<String>,
-    /// Apps playing through Sound Zero, or starred (empty in read-only snapshots).
+    /// Favourites plus apps heard in the last 10 s (read-only snapshots repeat the last tick's).
     pub apps: Vec<apps::AppLevel>,
 }
 

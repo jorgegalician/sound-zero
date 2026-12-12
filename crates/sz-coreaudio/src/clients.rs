@@ -32,9 +32,12 @@ unsafe extern "C" {
         gain: f32,
     );
     fn sz_ca_app_identity(pid: i32, out: *mut RawAppIdentity) -> bool;
+    fn sz_ca_app_identity_for_bundle_id(bundle_id: *const c_char, out: *mut RawAppIdentity)
+    -> bool;
 }
 
-/// One connected HAL client: its slot, peaks since the previous read, and the gain it plays at.
+/// One connected HAL client: its slot, its own peaks (before its gain) since the previous read,
+/// and the gain it plays at.
 #[derive(Debug, Clone, Copy)]
 pub struct ClientLevel {
     pub slot: u32,
@@ -95,20 +98,82 @@ fn text(chars: &[c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Resolves `pid` to the app it plays for (its responsible process's app bundle).
-pub fn app_identity(pid: i32) -> Option<AppIdentity> {
-    let mut raw = RawAppIdentity {
+fn empty_identity() -> RawAppIdentity {
+    RawAppIdentity {
         bundle_id: [0; 256],
         name: [0; 128],
         bundle_path: [0; 1024],
-    };
+    }
+}
+
+/// Resolves `pid` to the app it plays for (its responsible process's app bundle).
+pub fn app_identity(pid: i32) -> Option<AppIdentity> {
+    let mut raw = empty_identity();
     if !unsafe { sz_ca_app_identity(pid, &raw mut raw) } {
         return None;
     }
+    Some(identity_from(&raw))
+}
+
+/// The identity behind an app id (as `app_identity` makes them) without a running process: a
+/// favourite listed before it plays. Bundle ids go through Launch Services; `None` if the app is
+/// not installed.
+pub fn app_identity_for_id(app_id: &str) -> Option<AppIdentity> {
+    if let Some(name) = app_id.strip_prefix("proc:") {
+        return Some(AppIdentity {
+            app_id: app_id.to_owned(),
+            name: name.to_owned(),
+            bundle_path: None,
+        });
+    }
+    if let Some(path) = app_id.strip_prefix("path:") {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        return Some(AppIdentity {
+            app_id: app_id.to_owned(),
+            name: file.strip_suffix(".app").unwrap_or(file).to_owned(),
+            bundle_path: Some(path.to_owned()),
+        });
+    }
+    let id = std::ffi::CString::new(app_id).ok()?;
+    let mut raw = empty_identity();
+    if !unsafe { sz_ca_app_identity_for_bundle_id(id.as_ptr(), &raw mut raw) } {
+        return None;
+    }
+    Some(identity_from(&raw))
+}
+
+fn identity_from(raw: &RawAppIdentity) -> AppIdentity {
     let path = text(&raw.bundle_path);
-    Some(AppIdentity {
+    AppIdentity {
         app_id: text(&raw.bundle_id),
         name: text(&raw.name),
         bundle_path: (!path.is_empty()).then_some(path),
-    })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favourites_resolve_without_a_running_process() {
+        let safari = app_identity_for_id("com.apple.Safari");
+        assert!(
+            safari
+                .as_ref()
+                .is_some_and(|s| s.app_id == "com.apple.Safari"
+                    && s.name == "Safari"
+                    && s.bundle_path
+                        .as_deref()
+                        .is_some_and(|p| p.ends_with("Safari.app"))),
+            "{safari:?}"
+        );
+        assert_eq!(app_identity_for_id("com.soundzero.no-such-app-ever"), None);
+        assert_eq!(app_identity_for_id("bad\0id"), None);
+        let proc_id = app_identity_for_id("proc:afplay");
+        assert!(proc_id.is_some_and(|p| p.name == "afplay" && p.bundle_path.is_none()));
+        let path_id = app_identity_for_id("path:/Applications/Foo Bar.app");
+        assert!(path_id.is_some_and(|p| p.name == "Foo Bar"
+            && p.bundle_path.as_deref() == Some("/Applications/Foo Bar.app")));
+    }
 }

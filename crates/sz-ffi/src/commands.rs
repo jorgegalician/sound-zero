@@ -153,6 +153,37 @@ mod tests {
     }
 
     #[test]
+    fn app_volume_and_favourite_go_through_the_reducer() {
+        let tmp = std::env::temp_dir().join(format!("sound-zero-cmd-apps-{}", std::process::id()));
+        let mut ctrl = LiveController::new_with_data_dir(AppState::initial(), false, tmp);
+        let id = || "com.apple.Music".to_owned();
+        let set = |volume| UiCommand::SetAppVolume {
+            app_id: id(),
+            volume,
+        };
+        assert_eq!(
+            apply_ui_command(&mut ctrl, set(1.5)),
+            Err("app volume must be within 0..=1".to_owned())
+        );
+        assert!(apply_ui_command(&mut ctrl, set(0.25)).is_ok());
+        let star = UiCommand::SetAppFavorite {
+            app_id: id(),
+            favorite: true,
+        };
+        assert!(apply_ui_command(&mut ctrl, star).is_ok());
+        assert_eq!(ctrl.state().favorite_apps, [id()]);
+        assert_eq!(
+            ctrl.state().app_volumes.get(&id()).map(|v| v.scalar()),
+            Some(0.25)
+        );
+        assert!(apply_ui_command(&mut ctrl, set(1.0)).is_ok());
+        assert!(
+            ctrl.state().app_volumes.is_empty(),
+            "full scale is stored as no entry"
+        );
+    }
+
+    #[test]
     fn set_device_volume_without_a_device_is_an_error() {
         assert_eq!(volume(0.5), Err("no output device selected".to_owned()));
     }

@@ -269,13 +269,20 @@ static void test_clients(void) {
     assert(buf[0] == 0.5f && buf[1] == -0.25f);
     assert(f32_of(s0->peak_left_bits) == 0.5f && f32_of(s0->peak_right_bits) == 0.25f);
 
-    /* The app's gain applies; peaks are measured after it. */
+    /* The app's gain applies; peaks are the app's own level, measured before it (D18), so a
+     * muted app still reads as playing. */
     s0->peak_left_bits = s0->peak_right_bits = 0;
     set_gain(s0, 0.5f);
     fill(buf, 64, 0.5f, -0.25f);
     sz_clients_process_output(7, buf, 64);
     assert(buf[126] == 0.25f && buf[127] == -0.125f);
-    assert(f32_of(s0->peak_left_bits) == 0.25f);
+    assert(f32_of(s0->peak_left_bits) == 0.5f && f32_of(s0->peak_right_bits) == 0.25f);
+    s0->peak_left_bits = s0->peak_right_bits = 0;
+    set_gain(s0, 0.0f);
+    fill(buf, 64, 0.5f, -0.25f);
+    sz_clients_process_output(7, buf, 64);
+    assert(buf[0] == 0.0f && buf[127] == 0.0f);
+    assert(f32_of(s0->peak_left_bits) == 0.5f && f32_of(s0->peak_right_bits) == 0.25f);
 
     /* Garbage gains are clamped to 0..1: never amplified, NaN mutes, NaN samples never peak. */
     set_gain(s0, 4.0f);

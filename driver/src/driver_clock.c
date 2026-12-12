@@ -317,13 +317,13 @@ void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *buf, ui
     float peak_l = 0.0f;
     float peak_r = 0.0f;
     for (uint32_t f = 0; f < frames; ++f) {
-        const float l = buf[2u * f] * gain;
-        const float r = buf[2u * f + 1u] * gain;
+        const float l = buf[2u * f];
+        const float r = buf[2u * f + 1u];
         if (gain != 1.0f) {
-            buf[2u * f] = l;
-            buf[2u * f + 1u] = r;
+            buf[2u * f] = l * gain;
+            buf[2u * f + 1u] = r * gain;
         }
-        peak_l = fmaxf(peak_l, fabsf(l)); /* fmaxf drops NaN samples */
+        peak_l = fmaxf(peak_l, fabsf(l)); /* the app's own level; fmaxf drops NaN samples */
         peak_r = fmaxf(peak_r, fabsf(r));
     }
     raise_peak_bits(&slot->peak_left_bits, peak_l);

@@ -85,7 +85,7 @@ impl LiveController {
             telemetry,
             meters,
             recovery_events: Vec::new(),
-            apps: Vec::new(),
+            apps: self.apps.last().to_vec(),
             last_error: self
                 .last_error
                 .clone()

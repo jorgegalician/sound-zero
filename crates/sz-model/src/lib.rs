@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_list;
+pub use app_list::AppVolume;
 pub mod reconciler;
 pub mod reducer;
 pub mod storage;
@@ -98,47 +100,6 @@ impl ChainOwner {
             Self::Output(id) => id.as_str(),
             Self::Input(id) => id.as_str(),
         }
-    }
-}
-
-/// One app's volume in thousandths of full scale (0..=1000). Per-app volume only attenuates: the
-/// driver clamps the gain to 0..1 as well (Z3 Proof 7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "u16", into = "u16")]
-pub struct AppVolume(u16);
-
-impl AppVolume {
-    pub const FULL: Self = Self(1000);
-
-    /// `None` unless `scalar` is a finite value in 0..=1.
-    pub fn from_scalar(scalar: f32) -> Option<Self> {
-        if !(0.0..=1.0).contains(&scalar) {
-            return None;
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        Some(Self((scalar * 1000.0).round() as u16))
-    }
-
-    pub fn scalar(self) -> f32 {
-        f32::from(self.0) / 1000.0
-    }
-}
-
-impl TryFrom<u16> for AppVolume {
-    type Error = &'static str;
-
-    fn try_from(v: u16) -> Result<Self, Self::Error> {
-        if v <= 1000 {
-            Ok(Self(v))
-        } else {
-            Err("app volume above full scale")
-        }
-    }
-}
-
-impl From<AppVolume> for u16 {
-    fn from(v: AppVolume) -> Self {
-        v.0
     }
 }
 

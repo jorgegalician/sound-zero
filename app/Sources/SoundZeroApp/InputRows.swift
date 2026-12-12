@@ -100,8 +100,9 @@ struct InputRows: View {
     }
 }
 
-/// Everything macOS plays through Sound Zero. Its meter is the system input; the well lists the
-/// apps playing right now or starred, each with its own level, volume and star.
+/// Everything macOS plays through Sound Zero. Its meter is the system input; the well lists
+/// favourites plus apps heard in the last 10 s (`sz_model::app_list`, D18), each with its own
+/// level, volume and star.
 struct AppsRow: View {
     let store: SoundZeroStore
     let ui: PanelState
@@ -147,8 +148,7 @@ private struct AppLine: View {
             VolumeSlider(
                 value: app.volume, disabledHelp: "",
                 label: "\(app.name) volume",
-                onChange: { store.setAppVolume(appId: app.id, volume: $0) },
-                width: 96
+                onChange: { store.setAppVolume(appId: app.id, volume: $0) }
             )
             Button {
                 store.setAppFavorite(appId: app.id, favorite: !app.favorite)
@@ -161,7 +161,7 @@ private struct AppLine: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(app.favorite ? "Remove from favourites" : "Keep in the list while silent")
+            .help(app.favorite ? "Remove from favourites" : "Always keep in the list")
             .accessibilityLabel(app.favorite ? "Remove \(app.name) from favourites" : "Add \(app.name) to favourites")
         }
         .padding(.leading, 8)
