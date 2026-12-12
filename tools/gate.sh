@@ -31,7 +31,7 @@ else
     cargo deny --offline check
 fi
 
-step "Layer 2 & 3: C11 ABI parity, SoundZero.driver build & driver logic C tests"
+step "Layer 2 & 3: C11 ABI parity, SoundZero.driver build, driver logic C tests & shared-block fuzz"
 clang -std=c11 -Wall -Wextra -Werror \
     -I driver/include -I crates/sz-ffi/include \
     tools/verify/check_c_abi.c \
@@ -55,6 +55,13 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-fram
     -o /tmp/sound_zero_driver_unit_tests
 /tmp/sound_zero_driver_unit_tests
 rm -f /tmp/sound_zero_driver_unit_tests
+
+clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer -I driver/include -I driver/src \
+    driver/src/driver_clock.c driver/src/driver_volume.c driver/tests/fuzz_shared_block.c \
+    -framework CoreFoundation -lm -o /tmp/sound_zero_driver_fuzz
+/tmp/sound_zero_driver_fuzz # seeded, 20k hostile shared blocks (I3); tools/fuzz-driver.sh for long runs
+rm -f /tmp/sound_zero_driver_fuzz
 
 ./tools/build-driver.sh
 

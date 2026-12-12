@@ -81,7 +81,7 @@ bool sz_app_is_alive(const sz_shared_block_t *block,
                      uint64_t now_ticks,
                      uint64_t attach_ticks,
                      double ticks_per_sec) {
-    if (!block || ticks_per_sec <= 0.0) {
+    if (!block || !(ticks_per_sec >= 1e6 && ticks_per_sec <= 1e12)) {
         return false;
     }
     const _Atomic uint32_t *clean_ptr = (const _Atomic uint32_t *)&block->app.clean_detach;
@@ -126,7 +126,7 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
     if (period == 0) {
         period = 4096u;
     }
-    if (ticks_per_sec <= 0.0) {
+    if (!(ticks_per_sec >= 1e6 && ticks_per_sec <= 1e12)) { /* NaN, Inf, absurd timebases */
         ticks_per_sec = 1e9;
     }
 
@@ -323,8 +323,8 @@ void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *buf, ui
             buf[2u * f] = l * gain;
             buf[2u * f + 1u] = r * gain;
         }
-        peak_l = fmaxf(peak_l, fabsf(l)); /* the app's own level; fmaxf drops NaN samples */
-        peak_r = fmaxf(peak_r, fabsf(r));
+        if (fabsf(l) > peak_l) peak_l = fabsf(l); /* the app's own level; `>` skips every NaN */
+        if (fabsf(r) > peak_r) peak_r = fabsf(r); /* (fmaxf returns NaN for signalling NaNs) */
     }
     raise_peak_bits(&slot->peak_left_bits, peak_l);
     raise_peak_bits(&slot->peak_right_bits, peak_r);

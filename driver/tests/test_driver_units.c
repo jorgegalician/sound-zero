@@ -76,6 +76,13 @@ static void test_clock_p0_p1_hardening(void) {
     /* P0.3: NaN rate must safely fall back to 48000 Hz without NaN sample_time. */
     sz_zero_timestamp_t ts_nan = sz_clock_compute_zero_timestamp(NULL, &st, 2000000ull, NAN, 4096u, tps);
     assert(isfinite(ts_nan.sample_time) && !ts_nan.slaved);
+    /* A NaN, tiny or huge timebase falls back to 1 GHz instead of overflowing a cast (fuzz find). */
+    const double bad_tps[] = {NAN, INFINITY, 1e-300, 1e300};
+    for (int i = 0; i < 4; ++i) {
+        const sz_zero_timestamp_t t = sz_clock_compute_zero_timestamp(NULL, &st, 3000000ull, 48000.0, 4096u, bad_tps[i]);
+        assert(isfinite(t.sample_time) && !t.slaved);
+        assert(!sz_app_is_alive(blk, 3000000ull, 2000000ull, bad_tps[i]));
+    }
 
     /* P0.3: Huge out-of-range a_sample (> 4.5e15) must be rejected from slaving. */
     blk->app.anchor_seq = 2;
@@ -297,6 +304,11 @@ static void test_clients(void) {
     buf[0] = NAN;
     sz_clients_process_output(7, buf, 64);
     assert(f32_of(s0->peak_left_bits) == 0.0f);
+    const uint32_t snan_bits = 0x7F85E34Au; /* signalling NaN: fmaxf would return NaN (fuzz find) */
+    memcpy(&buf[1], &snan_bits, sizeof(float));
+    s0->peak_right_bits = 0;
+    sz_clients_process_output(7, buf, 64);
+    assert(f32_of(s0->peak_left_bits) == 0.0f && f32_of(s0->peak_right_bits) == 0.0f);
 
     /* A gain set for a client never applies to the next client in the same slot. */
     set_gain(s0, 0.0f);
