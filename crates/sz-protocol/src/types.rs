@@ -187,7 +187,7 @@ impl RingCapacityFrames {
     }
 }
 
-/// Validated safety offset in frames (`0..=2048`).
+/// Validated safety offset in frames (`0..=8192`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
 pub struct SafetyOffsetFrames(u32);

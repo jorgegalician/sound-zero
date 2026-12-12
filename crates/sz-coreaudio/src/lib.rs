@@ -27,7 +27,7 @@ pub const WORLD_EVT_DEFAULT_CHANGED: u32 = 1 << 3;
 pub const WORLD_EVT_STREAM_CONFIG_CHANGED: u32 = 1 << 4;
 
 const MAX_HW_INPUTS: usize = 4;
-const MAX_OUT_CHANNELS: usize = 16;
+const MAX_OUT_CHANNELS: usize = 32;
 
 type RtProcessFn = unsafe extern "C" fn(
     user_ctx: *mut c_void,
@@ -57,6 +57,29 @@ pub struct SessionTelemetry {
     pub input_channel_count: u32,
     pub output_channel_count: u32,
     pub is_wireless: u32,
+    pub active_callbacks: u64,
+    pub startup_missing_frames: u64,
+    pub invalid_blocks: u64,
+    pub output_gaps: u64,
+    pub overloads: u64,
+    pub render_overruns: u64,
+    pub max_render_us: u64,
+    pub max_block_frames: u64,
+    pub min_block_frames: u64,
+    pub clock_retries: u64,
+    pub clock_resets: u64,
+    pub plugin_latency_frames: u64,
+    pub deadline_misses: u64,
+    pub min_slack_us: u64,
+    pub margin_histogram: [u64; 16],
+    pub driver_sample_rate: f64,
+    pub session_id: u64,
+    pub recovery_count: u64,
+    pub total_missing_frames: u64,
+    pub total_invalid_blocks: u64,
+    pub total_deadline_misses: u64,
+    pub total_output_gaps: u64,
+    pub main_latency_frames: u64,
 }
 
 #[repr(C)]
@@ -69,18 +92,21 @@ unsafe extern "C" {
     fn sz_ca_session_start(
         device_uid: *const c_char,
         requested_buffer_frames: u32,
+        protect_clients: bool,
         hw_in_left_channels: *const u16,
         hw_in_count: u32,
         rt_callback: RtProcessFn,
         rt_ctx: *mut c_void,
         out_session: *mut *mut RawSession,
     ) -> i32;
+    fn sz_ca_session_protect_clients(s: *mut RawSession, enabled: bool);
     fn sz_ca_session_stop(session: *mut RawSession);
-    fn sz_ca_session_claim_system_output(session: *mut RawSession) -> bool;
+    fn sz_ca_session_claim_system_output(session: *mut RawSession, saved: *const u32) -> bool;
     fn sz_ca_session_restore_system_output(session: *mut RawSession);
-    fn sz_ca_session_disarm_restore(session: *mut RawSession);
+    fn sz_ca_session_disarm_restore(session: *mut RawSession, saved: *mut u32);
     fn sz_ca_session_set_requested_safety(session: *mut RawSession, safety_frames: u32);
     fn sz_ca_session_set_plugin_latency(session: *mut RawSession, plugin_latency_frames: u32);
+    fn sz_ca_session_take_shortfall(session: *mut RawSession) -> u32;
     fn sz_ca_session_take_world_events(session: *mut RawSession) -> u32;
     fn sz_ca_session_snapshot_telemetry(session: *const RawSession, out: *mut SessionTelemetry);
     fn sz_ca_install_stop_signals();
@@ -198,6 +224,7 @@ unsafe extern "C" fn rt_process_trampoline(
 /// Cleanly stops `CoreAudio` IO, restores system output, and detaches from the driver on `Drop`.
 #[derive(Debug)]
 pub struct AudioSession {
+    gains: clients::GainWorker,
     raw: *mut RawSession,
     /// Stable heap allocation read by the RT `IOProc`; dropped AFTER `sz_ca_session_stop`.
     graph_buf: Box<TripleBuffer<CompiledGraph>>,
@@ -209,6 +236,7 @@ impl AudioSession {
         buffer_frames: BufferFrames,
         hw_inputs: &[ChannelPair],
         initial_graph: CompiledGraph,
+        protect_clients: bool,
     ) -> Result<Self, CoreAudioError> {
         let c_uid = CString::new(device_uid).map_err(|_| CoreAudioError::InvalidDeviceUid)?;
         let mut graph_buf = Box::new(TripleBuffer::new(initial_graph));
@@ -224,6 +252,7 @@ impl AudioSession {
             sz_ca_session_start(
                 c_uid.as_ptr(),
                 buffer_frames.frames(),
+                protect_clients,
                 hw_lefts.as_ptr(),
                 hw_n as u32,
                 rt_process_trampoline,
@@ -232,7 +261,11 @@ impl AudioSession {
             )
         };
         map_start_code(code, 0)?;
-        Ok(Self { raw, graph_buf })
+        Ok(Self {
+            raw,
+            graph_buf,
+            gains: clients::GainWorker::default(),
+        })
     }
 
     /// Wait-free publish of a new immutable `CompiledGraph` to the RT audio thread.
@@ -242,8 +275,8 @@ impl AudioSession {
         }
     }
 
-    pub fn claim_system_output(&mut self) -> bool {
-        unsafe { sz_ca_session_claim_system_output(self.raw) }
+    pub fn claim_system_output(&mut self, saved: [u32; 2]) -> bool {
+        unsafe { sz_ca_session_claim_system_output(self.raw, saved.as_ptr()) }
     }
 
     pub fn restore_system_output(&mut self) {
@@ -251,8 +284,10 @@ impl AudioSession {
     }
 
     /// Keeps macOS default output claimed across an in-place session reopen.
-    pub fn disarm_restore_on_drop(&mut self) {
-        unsafe { sz_ca_session_disarm_restore(self.raw) }
+    pub fn disarm_restore_on_drop(&mut self) -> [u32; 2] {
+        let mut saved = [0; 2];
+        unsafe { sz_ca_session_disarm_restore(self.raw, saved.as_mut_ptr()) };
+        saved
     }
 
     pub fn set_requested_safety(&mut self, safety_frames: u32) {
@@ -261,6 +296,13 @@ impl AudioSession {
 
     pub fn set_plugin_latency(&mut self, plugin_latency_frames: u32) {
         unsafe { sz_ca_session_set_plugin_latency(self.raw, plugin_latency_frames) }
+    }
+
+    pub fn protect_clients(&mut self, enabled: bool) {
+        unsafe { sz_ca_session_protect_clients(self.raw, enabled) }
+    }
+    pub fn take_shortfall(&mut self) -> u32 {
+        unsafe { sz_ca_session_take_shortfall(self.raw) }
     }
 
     pub fn take_world_events(&mut self) -> u32 {
@@ -277,6 +319,7 @@ impl AudioSession {
 impl Drop for AudioSession {
     fn drop(&mut self) {
         if !self.raw.is_null() {
+            self.gains.stop();
             unsafe { sz_ca_session_stop(self.raw) }
             self.raw = core::ptr::null_mut();
         }

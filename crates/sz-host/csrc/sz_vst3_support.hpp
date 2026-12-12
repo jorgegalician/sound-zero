@@ -366,7 +366,6 @@ private:
 class SzComponentHandler final : public IComponentHandler {
 public:
     explicit SzComponentHandler(SzParamRing *ring) : ring_(ring) {}
-
     tresult PLUGIN_API queryInterface(const TUID iid, void **obj) override {
         if (FUnknownPrivate::iidEqual(iid, FUnknown::iid) ||
             FUnknownPrivate::iidEqual(iid, IComponentHandler::iid)) {
@@ -385,7 +384,11 @@ public:
         return kResultOk;
     }
     tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
-    tresult PLUGIN_API restartComponent(int32) override { return kResultOk; }
+    tresult PLUGIN_API restartComponent(int32 flags) override {
+        if (flags & kLatencyChanged) latency_dirty.store(true);
+        return (flags & ~kLatencyChanged) ? kNotImplemented : kResultOk;
+    }
+    std::atomic<bool> latency_dirty{true};
     void detach() { ring_.store(nullptr, std::memory_order_release); }
 private:
     std::atomic<SzParamRing *> ring_;

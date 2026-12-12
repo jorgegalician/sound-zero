@@ -309,11 +309,11 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
     return 0;
 }
 
-extern "C" void sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float *right,
+extern "C" bool sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float *right,
                                    uint32_t frames) {
     if (!inst || !inst->processor || !inst->out_l || !inst->out_r || !left || !right ||
         frames == 0) {
-        return;
+        return false;
     }
     const uint32_t n = frames <= inst->max_frames ? frames : inst->max_frames;
 
@@ -354,10 +354,12 @@ extern "C" void sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float 
     data.outputParameterChanges = &inst->out_param_changes;
     data.processContext = &inst->ctx;
 
-    if (inst->processor->process(data) == kResultOk) {
+    if (inst->processor->process(data) == kResultOk && sz_valid_audio(inst->out_l, inst->out_r, n)) {
         std::memcpy(left, inst->out_l, static_cast<size_t>(n) * sizeof(float));
         std::memcpy(right, inst->out_r, static_cast<size_t>(n) * sizeof(float));
+        return true;
     }
+    return false;
 }
 
 extern "C" void sz_vst3_close(sz_vst3_instance_t *inst) {

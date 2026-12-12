@@ -22,6 +22,8 @@ static uint32_t g_client_generation = 0; /* guarded by g_mutex */
 /* Copies entry `i`'s identity into the shared block (never the app-owned gain fields). */
 static void publish_slot(sz_shared_block_t *blk, uint32_t i) {
     sz_client_slot_t *s = &blk->clients[i];
+    atomic_store((_Atomic uint32_t *)&s->client_id, 0);
+    atomic_store((_Atomic uint32_t *)&s->current_gain_bits, 0);
     atomic_store_explicit((_Atomic uint32_t *)&s->generation,
                           atomic_load(&g_clients[i].generation), memory_order_relaxed);
     atomic_store_explicit((_Atomic int32_t *)&s->pid, atomic_load(&g_clients[i].pid),
@@ -76,15 +78,13 @@ OSStatus sz_clients_remove(AudioObjectID dev, const AudioServerPlugInClientInfo 
 
 void sz_clients_process_output(UInt32 client_id, float *interleaved_stereo, UInt32 frames) {
     for (uint32_t i = 0; i < SZ_MAX_CLIENTS; ++i) {
-        if (atomic_load_explicit(&g_clients[i].client_id, memory_order_acquire) != client_id) {
-            continue;
-        }
+        if (atomic_load_explicit(&g_clients[i].client_id, memory_order_acquire) != client_id) continue;
         uint32_t slot = 0;
         sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
         if (blk) {
             sz_client_apply(&blk->clients[i],
                             atomic_load_explicit(&g_clients[i].generation, memory_order_relaxed),
-                            interleaved_stereo, frames);
+                            interleaved_stereo, frames, atomic_load((_Atomic uint32_t *)&blk->app.protect_clients));
             sz_block_release(&g_blocks, slot);
         }
         return;

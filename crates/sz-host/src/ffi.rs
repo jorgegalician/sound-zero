@@ -40,7 +40,7 @@ unsafe extern "C" {
         left: *mut f32,
         right: *mut f32,
         frames: u32,
-    );
+    ) -> bool;
     pub(crate) fn sz_au_latency_frames(inst: *const RawAuInstance) -> u32;
     pub(crate) fn sz_au_get_state(
         inst: *mut RawAuInstance,
@@ -71,7 +71,7 @@ unsafe extern "C" {
         left: *mut f32,
         right: *mut f32,
         frames: u32,
-    );
+    ) -> bool;
     pub(crate) fn sz_vst3_latency_frames(inst: *const RawVst3Instance) -> u32;
     pub(crate) fn sz_vst3_get_state(
         inst: *mut RawVst3Instance,

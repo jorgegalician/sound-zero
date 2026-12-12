@@ -20,7 +20,7 @@ pub use types::{
 /// Shared memory magic bytes: `"SZRO"` in little-endian.
 pub const SHARED_MAGIC: u32 = 0x4F52_5A53;
 /// Shared memory ABI version. Bump on any layout change.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 pub const SERVICE_NAME: &str = "com.soundzero.driver";
 pub const DEVICE_UID: &str = "com.soundzero.device";
@@ -32,7 +32,7 @@ pub const MIN_BUFFER_FRAMES: u32 = 16;
 pub const MAX_BUFFER_FRAMES: u32 = 4_096;
 
 pub const MAX_DEVICE_CHANNELS: u16 = 64;
-pub const MAX_SAFETY_OFFSET_FRAMES: u32 = 2_048;
+pub const MAX_SAFETY_OFFSET_FRAMES: u32 = 8_192;
 pub const DEFAULT_SAFETY_OFFSET_FRAMES: u32 = 96;
 
 /// Default lock-free SPSC ring capacity (power of two: 32,768 frames, ~682 ms at 48 kHz).

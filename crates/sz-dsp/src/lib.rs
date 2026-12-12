@@ -99,22 +99,22 @@ impl LatencyBreakdown {
 ///
 /// - Wired interfaces (USB/Thunderbolt/Built-in): tight low-latency floor (`buf + 16`, initial `buf + 32`)
 ///   preserving Invariant I4 (`<= 2.0 ms` at 64 frames / 48 kHz).
-/// - Wireless interfaces (`AirPods` / Bluetooth / `AirPlay`): radio latency is already > 100 ms, so we
-///   reserve generous jitter headroom (`buf + 256` floor, `buf + 384` initial) to prevent clicks on CPU spikes.
+/// - Wireless reserves 21.33 ms beyond the native block, scaled with sample rate.
 pub const fn compute_safety_floor(
     actual_buffer_frames: u32,
     is_wireless: bool,
 ) -> (SafetyOffsetFrames, u32) {
-    let min_raw = if is_wireless {
-        actual_buffer_frames.saturating_add(256)
-    } else {
-        actual_buffer_frames.saturating_add(16)
-    };
-    let init_raw = if is_wireless {
-        actual_buffer_frames.saturating_add(384)
-    } else {
-        actual_buffer_frames.saturating_add(32)
-    };
+    safety_for_rate(actual_buffer_frames, is_wireless, SampleRate::HZ_48000)
+}
+
+pub const fn safety_for_rate(
+    actual_buffer_frames: u32,
+    is_wireless: bool,
+    rate: SampleRate,
+) -> (SafetyOffsetFrames, u32) {
+    let reserve = (rate.hz() * 1024).div_ceil(48000);
+    let min_raw = actual_buffer_frames.saturating_add(if is_wireless { reserve } else { 16 });
+    let init_raw = actual_buffer_frames.saturating_add(if is_wireless { reserve } else { 32 });
     let min_clamped = SafetyOffsetFrames::clamp(min_raw).frames();
     let initial = SafetyOffsetFrames::clamp(init_raw);
     (initial, min_clamped)
@@ -152,8 +152,12 @@ impl SafetyOffsetTuner {
     }
 
     pub const fn on_underrun(&mut self) -> SafetyOffsetFrames {
+        self.widen(Self::STEP_UP_FRAMES)
+    }
+
+    pub const fn widen(&mut self, frames: u32) -> SafetyOffsetFrames {
         self.stable_callbacks = 0;
-        let next = self.current.frames().saturating_add(Self::STEP_UP_FRAMES);
+        let next = self.current.frames().saturating_add(frames);
         self.current = SafetyOffsetFrames::clamp(next);
         self.current
     }

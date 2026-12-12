@@ -144,23 +144,40 @@ pub(crate) fn state_file_path() -> PathBuf {
     state_dir().join("state.json")
 }
 
-pub(crate) fn load_persisted_state() -> AppState {
-    let path = state_file_path();
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return AppState::initial();
-    };
-    deserialize_and_migrate(&raw).unwrap_or_else(|_| AppState::initial())
+pub(crate) fn load_persisted_state() -> Result<AppState, String> {
+    load(&state_file_path())
 }
 
-pub(crate) fn persist_state(state: &AppState) {
-    let dir = state_dir();
-    let _ = fs::create_dir_all(&dir);
-    let Ok(json) = serialize_state(state) else {
-        return;
-    };
-    let tmp = dir.join("state.json.tmp");
-    let dst = state_file_path();
-    if fs::write(&tmp, json).is_ok() {
-        let _ = fs::rename(&tmp, &dst);
+fn load(path: &std::path::Path) -> Result<AppState, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => deserialize_and_migrate(&raw)
+            .map_err(|e| format!("Settings could not be loaded ({e:?}). Original left untouched.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppState::initial()),
+        Err(e) => Err(format!("Cannot read settings: {e}")),
     }
+}
+
+pub(crate) fn persist_state(state: &AppState) -> Result<(), String> {
+    let dst = state_file_path();
+    let dir = state_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Cannot create settings directory: {e}"))?;
+    // Refuse to replace an unreadable or newer schema, including on clean quit.
+    load(&dst)?;
+    let json = serialize_state(state).map_err(|e| format!("Invalid settings: {e:?}"))?;
+    let tmp = dir.join(format!("state.{}.tmp", std::process::id()));
+    fs::write(&tmp, json)
+        .and_then(|()| fs::rename(&tmp, &dst))
+        .map_err(|e| format!("Cannot save settings: {e}"))
+}
+
+#[test]
+fn rejects_future_and_damaged_settings() -> Result<(), String> {
+    let p = state_dir().join("broken.json");
+    fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
+    for raw in ["{", r#"{"schema_version":99999}"#] {
+        fs::write(&p, raw).map_err(|e| e.to_string())?;
+        assert!(load(&p).is_err());
+        assert_eq!(fs::read_to_string(&p).ok().as_deref(), Some(raw));
+    }
+    Ok(())
 }

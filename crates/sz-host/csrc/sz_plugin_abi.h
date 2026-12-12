@@ -14,6 +14,13 @@
 extern "C" {
 #endif
 
+/* Reject the entire stereo block before touching either dry channel. */
+static inline bool sz_valid_audio(const float *l, const float *r, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i)
+        if (!(l[i] >= -64 && l[i] <= 64 && r[i] >= -64 && r[i] <= 64)) return false;
+    return true;
+}
+
 typedef enum sz_plugin_format {
     SZ_PLUGIN_FORMAT_AU = 0,
     SZ_PLUGIN_FORMAT_VST3 = 1,
@@ -42,7 +49,7 @@ int32_t sz_au_open(uint32_t au_type,
                    double sample_rate,
                    uint32_t max_frames,
                    sz_au_instance_t **out_inst);
-void sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_t frames);
+bool sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_t frames);
 uint32_t sz_au_latency_frames(const sz_au_instance_t *inst);
 bool sz_au_get_state(sz_au_instance_t *inst, uint8_t **out_data, size_t *out_len);
 bool sz_au_set_state(sz_au_instance_t *inst, const uint8_t *data, size_t len);
@@ -59,7 +66,7 @@ int32_t sz_vst3_open(const char *bundle_path,
                      double sample_rate,
                      uint32_t max_frames,
                      sz_vst3_instance_t **out_inst);
-void sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float *right, uint32_t frames);
+bool sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float *right, uint32_t frames);
 uint32_t sz_vst3_latency_frames(const sz_vst3_instance_t *inst);
 bool sz_vst3_get_state(sz_vst3_instance_t *inst, uint8_t **out_data, size_t *out_len);
 bool sz_vst3_set_state(sz_vst3_instance_t *inst, const uint8_t *data, size_t len);

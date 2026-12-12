@@ -251,7 +251,7 @@ static void check_client(sz_shared_block_t *b, reader_t *r) {
     memcpy(g_io_copy, g_io_buf, (size_t)frames * SZ_CHANNELS * sizeof(float));
     slot->peak_left_bits = 0;
     slot->peak_right_bits = 0;
-    sz_client_apply(slot, generation, g_io_buf, frames);
+    sz_client_apply(slot, generation, g_io_buf, frames, (rd8(r) & 1u) != 0);
 
     float max_l = 0.0f, max_r = 0.0f;
     bool attenuated = false;

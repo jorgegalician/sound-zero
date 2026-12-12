@@ -87,7 +87,7 @@ final class MenuBarStatus {
 }
 
 /// Two 3 pt bars, -60…0 dBFS, instant attack and a 26 dB/s release like the panel's meters. A
-/// bar turns red for 1.5 s after a peak at 0 dBFS. Its display link runs only while a bar moves.
+/// bar turns red for 1.5 s after a peak above 0 dBFS. Its display link runs only while a bar moves.
 final class MenuBarMeterView: NSView {
     static let barWidth: CGFloat = 3
     static let barGap: CGFloat = 1
@@ -141,7 +141,7 @@ final class MenuBarMeterView: NSView {
     func ingest(left: Float, right: Float) {
         targets = [left, right]
         let now = CACurrentMediaTime()
-        for i in 0..<2 where targets[i] >= -0.1 {
+        for i in 0..<2 where MenuBarMeterPolicy.isOverFullScale(targets[i]) {
             clipUntil[i] = now + Self.clipHold
         }
         // Instant attack here, so a rising level shows even before the link's next frame.

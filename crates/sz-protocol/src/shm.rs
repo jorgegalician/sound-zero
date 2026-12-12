@@ -79,7 +79,8 @@ pub struct RawAppState {
     pub volume_settable: u32,
     pub reported_latency_frames: u32,
     pub hardware_sample_rate_bits: u64,
-    pub pad: [u8; 48],
+    pub protect_clients: u32,
+    pub pad: [u8; 44],
 }
 
 impl RawAppState {
@@ -99,7 +100,8 @@ impl RawAppState {
             volume_settable: 0,
             reported_latency_frames: 0,
             hardware_sample_rate_bits: 0,
-            pad: [0; 48],
+            protect_clients: 0,
+            pad: [0; 44],
         }
     }
 }
@@ -119,7 +121,11 @@ pub struct RawDriverState {
     pub applied_safety_frames: u32,
     pub volume_seq: u32,
     pub volume_scalar_bits: u32,
-    pub pad: [u8; 72],
+    pub valid_start: i64,
+    pub ring_epoch: u64,
+    pub clock_retries: u64,
+    pub clock_resets: u64,
+    pub pad: [u8; 40],
 }
 
 impl RawDriverState {
@@ -135,7 +141,11 @@ impl RawDriverState {
             applied_safety_frames: 0,
             volume_seq: 0,
             volume_scalar_bits: 0,
-            pad: [0; 72],
+            valid_start: 0,
+            ring_epoch: 0,
+            clock_retries: 0,
+            clock_resets: 0,
+            pad: [0; 40],
         }
     }
 }
@@ -291,7 +301,7 @@ mod tests {
         assert_eq!(RingCapacityFrames::DEFAULT.frames(), 32_768);
         assert_eq!(RingCapacityFrames::DEFAULT.mask(), 32_767);
         assert_eq!(
-            SafetyOffsetFrames::clamp(5_000).frames(),
+            SafetyOffsetFrames::clamp(MAX_SAFETY_OFFSET_FRAMES + 1).frames(),
             MAX_SAFETY_OFFSET_FRAMES
         );
         assert_eq!(SafetyOffsetFrames::clamp(80).frames(), 80);

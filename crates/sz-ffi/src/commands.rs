@@ -10,10 +10,8 @@ use sz_model::reducer::{Effect, reduce};
 pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Result<(), String> {
     match cmd {
         UiCommand::HandleSleep => {
-            ctrl.sync_live_plugin_states();
-            persist_state(ctrl.state());
             ctrl.handle_sleep();
-            return Ok(());
+            return persist_state(ctrl.state());
         }
         UiCommand::HandleWake => {
             ctrl.handle_wake();
@@ -21,8 +19,7 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         }
         UiCommand::PersistLiveState => {
             ctrl.sync_live_plugin_states();
-            persist_state(ctrl.state());
-            return Ok(());
+            return persist_state(ctrl.state());
         }
         UiCommand::SetDeviceVolume { scalar } => {
             let v = VolumeScalar::new(scalar).ok_or("volume must be within 0..=1")?;
@@ -41,7 +38,10 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         _ => {}
     }
 
-    ctrl.sync_live_plugin_states();
+    let volume_drag = matches!(cmd, UiCommand::SetAppVolume { .. });
+    if !volume_drag {
+        ctrl.sync_live_plugin_states();
+    }
     let claim_override = match cmd {
         UiCommand::GrantConsentAndStart {
             claim_system_output,
@@ -49,16 +49,18 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         } => Some(claim_system_output),
         _ => None,
     };
-    let mut state = ctrl.state().clone();
-    let Some(events) = events_for(ctrl, &state, cmd)? else {
+    let Some(events) = events_for(ctrl, ctrl.state(), cmd)? else {
         return Ok(());
     };
+    let mut state = None;
     let mut effects = Vec::new();
     for event in events {
-        let (next, fx) = reduce(&state, event).map_err(|e| format!("{e:?}"))?;
-        state = next;
+        let (next, fx) = reduce(state.as_ref().unwrap_or_else(|| ctrl.state()), event)
+            .map_err(|e| format!("{e:?}"))?;
+        state = Some(next);
         effects.extend(fx);
     }
+    let Some(state) = state else { return Ok(()) };
     if claim_override.is_some() || effects.iter().any(|e| *e != Effect::PersistState) {
         ctrl.set_state(state, claim_override)
             .map_err(|e| format!("{e:?}"))?;
@@ -66,8 +68,11 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         // App levels, stars and presets: no graph rebuild (a volume drag sends many of these).
         ctrl.set_state_without_rebuild(state);
     }
-    persist_state(ctrl.state());
-    Ok(())
+    if volume_drag {
+        Ok(())
+    } else {
+        persist_state(ctrl.state())
+    }
 }
 
 /// The device whose volume the UI shows: the running one, else the selection.

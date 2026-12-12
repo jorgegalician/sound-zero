@@ -18,7 +18,6 @@ struct sz_au_instance {
     AudioUnit unit;
     double sample_rate;
     uint32_t max_frames;
-    uint32_t latency_frames;
     uint64_t sample_time;
     const float *cur_in_l;
     const float *cur_in_r;
@@ -184,20 +183,12 @@ int32_t sz_au_open(uint32_t au_type, uint32_t au_subtype, uint32_t au_manufactur
         return -6;
     }
 
-    Float64 latency_sec = 0.0;
-    UInt32 lsz = sizeof(latency_sec);
-    if (AudioUnitGetProperty(inst->unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0,
-                             &latency_sec, &lsz) == noErr &&
-        isfinite(latency_sec) && latency_sec > 0.0) {
-        inst->latency_frames = (uint32_t)llround(latency_sec * sample_rate);
-    }
-
     *out_inst = inst;
     return 0;
 }
 
-void sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_t frames) {
-    if (!inst || !inst->unit || !left || !right || frames == 0) return;
+bool sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_t frames) {
+    if (!inst || !inst->unit || !left || !right || frames == 0) return false;
     const uint32_t n = frames <= inst->max_frames ? frames : inst->max_frames;
     inst->cur_in_l = left;
     inst->cur_in_r = right;
@@ -217,25 +208,32 @@ void sz_au_process_rt(sz_au_instance_t *inst, float *left, float *right, uint32_
     ts.mSampleTime = (Float64)inst->sample_time;
     inst->sample_time += (uint64_t)n;
 
+    bool ok = false;
     if (AudioUnitRender(inst->unit, &flags, &ts, 0, n, inst->abl) == noErr &&
         inst->abl->mNumberBuffers >= 2) {
         const size_t req_bytes = (size_t)n * sizeof(float);
         const AudioBuffer *b0 = &inst->abl->mBuffers[0];
         const AudioBuffer *b1 = &inst->abl->mBuffers[1];
-        if (b0->mData && b0->mDataByteSize >= req_bytes) {
+        ok = b0->mData && b1->mData && b0->mDataByteSize >= req_bytes && b1->mDataByteSize >= req_bytes &&
+             sz_valid_audio(b0->mData, b1->mData, n);
+        if (ok) {
             memcpy(left, b0->mData, req_bytes);
-        }
-        if (b1->mData && b1->mDataByteSize >= req_bytes) {
             memcpy(right, b1->mData, req_bytes);
         }
     }
     inst->cur_in_l = NULL;
     inst->cur_in_r = NULL;
     inst->cur_in_frames = 0;
+    return ok;
 }
 
 uint32_t sz_au_latency_frames(const sz_au_instance_t *inst) {
-    return inst ? inst->latency_frames : 0u;
+    if (!inst) return 0;
+    Float64 seconds = 0;
+    UInt32 size = sizeof(seconds);
+    if (AudioUnitGetProperty(inst->unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0,
+                             &seconds, &size) != noErr || !isfinite(seconds) || seconds <= 0) return 0;
+    return (uint32_t)llround(fmin(65536, seconds * inst->sample_rate));
 }
 
 bool sz_au_get_state(sz_au_instance_t *inst, uint8_t **out_data, size_t *out_len) {

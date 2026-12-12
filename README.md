@@ -10,6 +10,10 @@ Low-latency macOS system & hardware audio routing through AU and VST3 plug-in ch
 - [docs/DECISIONS.md](docs/DECISIONS.md) — Append-only architectural decision log.
 - [AGENTS.md](AGENTS.md) — Minimal agent rules (only what deterministic tools cannot decide).
 
+## Upgrading the audio path
+
+Use the combined installer for protocol 3. The app and HAL driver must match. Installing restarts Core Audio and can interrupt playback. The app keeps existing settings. [Audio continuity checks](docs/AUDIO-CONTINUITY.md) explains Bluetooth timing, counters and the listening test.
+
 ## Verification gate
 
 Every change must pass the single deterministic gate:

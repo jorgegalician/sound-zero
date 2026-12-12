@@ -36,6 +36,17 @@ TONE_DBFS = -60.0
 TONE_WINDOW_DB = 6.0  # meter must read TONE_DBFS +- this while the tone plays
 
 
+COUNTERS = ("session_id", "recovery_count", "total_invalid_blocks", "total_missing_frames",
+            "total_deadline_misses", "total_output_gaps", "overloads", "render_overruns")
+
+
+def changes(before, after):
+    failures = [f"{k} changed from {before[k]} to {after[k]}" for k in COUNTERS if before[k] != after[k]]
+    if after["callbacks"] <= before["callbacks"]:
+        failures.append(f"engine callbacks stalled at {after['callbacks']}")
+    return failures
+
+
 def status():
     out = subprocess.run([SZCTL, "status", "--json"], capture_output=True, text=True, timeout=10)
     if out.returncode != 0:
@@ -84,9 +95,10 @@ def main():
         print("FAIL: Sound Zero is not ACTIVE (start it and grant output first)", file=sys.stderr)
         return 1
     t0 = first["telemetry"]
-    base_late = t0["late_callbacks"]
-    base_recoveries = len(first.get("recovery_events", []))
-    last_cb = t0["callbacks"]
+    if not all(key in t0 for key in COUNTERS):
+        print("FAIL: update the app and driver for continuity telemetry", file=sys.stderr)
+        return 1
+    previous = t0
     print(
         f"Soak {args.minutes:g} min on {first.get('active_device_uid')} "
         f"({t0['sample_rate']:.0f} Hz, buf={t0['buffer_frames']}, safety={t0['applied_safety_frames']}, "
@@ -120,19 +132,10 @@ def main():
                 continue
             t = d["telemetry"]
             samples += 1
-            late = t["late_callbacks"] - base_late
-            if late > 0:
-                failures.append(f"{elapsed}: {late} dropout(s) (late callbacks)")
-                base_late = t["late_callbacks"]
-            if t["callbacks"] <= last_cb:
-                failures.append(f"{elapsed}: engine callbacks stalled at {t['callbacks']}")
-            last_cb = t["callbacks"]
+            failures.extend(f"{elapsed}: {reason}" for reason in changes(previous, t))
+            previous = t
             if not is_active(d):
                 failures.append(f"{elapsed}: not ACTIVE (last_error={d.get('last_error')})")
-            rec = d.get("recovery_events", [])
-            if len(rec) > base_recoveries:
-                failures.append(f"{elapsed}: recovery event(s): {json.dumps(rec[base_recoveries:])}")
-                base_recoveries = len(rec)
             # Judge the meter only mid-file, away from afplay's start/stop edges.
             if not args.passive and 2.0 < now - player_started < 57.0:
                 tone_samples += 1
@@ -154,6 +157,8 @@ def main():
             os.remove(os.path.join(tmp, f))
         os.rmdir(tmp)
 
+    if not samples:
+        failures.append("No status samples collected")
     if not args.passive:
         # Allow a few misses around afplay restarts; a broken path misses almost all of them.
         if tone_samples == 0 or tone_ok < 0.9 * tone_samples:
@@ -165,7 +170,7 @@ def main():
         for f in failures:
             print(f"FAIL: {f}", file=sys.stderr)
         return 1
-    print("SOAK PASSED: 0 dropouts, callbacks never stalled, ACTIVE throughout, no recovery events.")
+    print("SOAK PASSED: no measured discontinuities, callbacks never stalled, ACTIVE throughout, no recovery events.")
     return 0
 
 

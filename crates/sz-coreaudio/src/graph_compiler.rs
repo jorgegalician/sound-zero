@@ -143,6 +143,16 @@ pub fn format_controller_error(err: &CoreAudioError) -> String {
         CoreAudioError::DriverNotInstalled => {
             "SoundZero.driver is not installed or loaded in coreaudiod.".to_owned()
         }
+        CoreAudioError::DriverRejected(sz_protocol::AttachStatus::BadVersion, _) => {
+            "Update the Sound Zero driver and app together to match their protocol versions."
+                .to_owned()
+        }
+        CoreAudioError::CoreAudioStartFailed(-14) => {
+            "Cannot read a supported device rate, transport or buffer size.".to_owned()
+        }
+        CoreAudioError::CoreAudioStartFailed(-15) => {
+            "Virtual driver rejected the hardware sample rate.".to_owned()
+        }
         CoreAudioError::DeviceNotFound => "Selected audio device is not connected.".to_owned(),
         other => format!("Audio session error: {other:?}"),
     }

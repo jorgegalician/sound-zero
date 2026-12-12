@@ -9,6 +9,8 @@ struct HealthModel: Equatable {
     var sampleRate: Double = 48_000
     var bufferFrames: UInt32 = 64
     var safetyFrames: UInt32 = 96
+    var pluginFrames: UInt64 = 0
+    var missedDeadlines: UInt64 = 0
     var lateCallbacks: UInt64 = 0
     var driverHolding = false
     var isWireless = false
@@ -19,15 +21,16 @@ struct HealthModel: Equatable {
         sampleRate = t.sample_rate
         bufferFrames = t.buffer_frames
         safetyFrames = t.applied_safety_frames
-        lateCallbacks = t.late_callbacks
+        pluginFrames = t.main_latency_frames
+        missedDeadlines = t.total_deadline_misses
+        lateCallbacks = t.total_invalid_blocks
         driverHolding = t.driver_holding
         isWireless = t.is_wireless ?? false
     }
 
-    /// Invariant I4: the safety offset already includes the hardware buffer, so it alone is the
-    /// added latency (see `TelemetryModel.addedLatencyMs`).
+    /// Main path includes safety and active plug-in latency.
     var addedLatencyMs: Double {
-        sampleRate > 0 ? Double(safetyFrames) * 1000 / sampleRate : 0
+        sampleRate > 0 ? (Double(safetyFrames) + Double(pluginFrames)) * 1000 / sampleRate : 0
     }
 }
 

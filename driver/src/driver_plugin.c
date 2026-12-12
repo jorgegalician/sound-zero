@@ -98,7 +98,7 @@ static OSStatus sz_perform_config_change(AudioServerPlugInDriverRef d, AudioObje
                               atomic_load(&g_safety), memory_order_release);
         sz_block_release(&g_blocks, slot);
     }
-    if (action == SZ_CHANGE_SAFETY) return kAudioHardwareNoError;
+    if (action == SZ_CHANGE_SAFETY) { atomic_store(&g_safety_pending, false); return noErr; }
     pthread_mutex_lock(&g_mutex);
     if (g_pending_rate > 0.0) atomic_store(&g_rate, g_pending_rate);
     g_pending_rate = 0.0;
@@ -117,7 +117,8 @@ static OSStatus sz_perform_config_change(AudioServerPlugInDriverRef d, AudioObje
 
 static OSStatus sz_abort_config_change(AudioServerPlugInDriverRef d, AudioObjectID dev,
                                        UInt64 action, void *ctx) {
-    (void)d; (void)dev; (void)action; (void)ctx;
+    (void)d; (void)dev; (void)ctx;
+    if (action == SZ_CHANGE_SAFETY) { atomic_store(&g_safety_pending, false); return noErr; }
     pthread_mutex_lock(&g_mutex);
     g_pending_rate = 0.0;
     pthread_mutex_unlock(&g_mutex);
@@ -136,9 +137,7 @@ static OSStatus sz_is_settable(AudioServerPlugInDriverRef d, AudioObjectID obj, 
     (void)d; (void)pid;
     UInt32 sz = 0;
     const OSStatus st = sz_get_property(obj, a, 0, NULL, (sz_prop_out_t){0, NULL, &sz});
-    if (st == kAudioHardwareUnknownPropertyError || st == kAudioHardwareBadObjectError) {
-        return st;
-    }
+    if (st == kAudioHardwareUnknownPropertyError || st == kAudioHardwareBadObjectError) return st;
     if (obj == SZ_OBJ_VOLUME) {
         *settable = atomic_load(&g_volume_settable) &&
                     (a->mSelector == kAudioLevelControlPropertyScalarValue ||
@@ -191,7 +190,7 @@ static OSStatus sz_set_prop(AudioServerPlugInDriverRef d, AudioObjectID obj, pid
     }
     if (!supported) return kAudioDeviceUnsupportedFormatError;
     uint32_t slot = 0;
-    const sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
+    sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
     if (blk) {
         const double hw_r = sz_u64_to_f64(atomic_load_explicit(
             (const _Atomic uint64_t *)&blk->app.hardware_sample_rate_bits, memory_order_acquire));
@@ -252,10 +251,14 @@ static OSStatus sz_get_zero_ts(AudioServerPlugInDriverRef d, AudioObjectID dev, 
     const uint64_t reanchor = atomic_exchange(&g_clock_reanchor, 0);
     if (reanchor) sz_clock_reanchor(&g_clock_state, reanchor);
     uint32_t slot = 0;
-    const sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
+    sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
     const sz_zero_timestamp_t ts = sz_clock_compute_zero_timestamp(
         blk, &g_clock_state, mach_absolute_time(), atomic_load(&g_rate), atomic_load(&g_zero_period), g_ticks_per_sec);
-    if (blk) sz_block_release(&g_blocks, slot);
+    if (blk) {
+        atomic_store((_Atomic uint64_t *)&blk->driver.clock_retries, g_clock_state.retries);
+        atomic_store((_Atomic uint64_t *)&blk->driver.clock_resets, g_clock_state.resets);
+        sz_block_release(&g_blocks, slot);
+    }
     *out_s = ts.sample_time;
     *out_h = ts.host_time;
     *out_seed = ts.seed;

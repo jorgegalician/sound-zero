@@ -131,7 +131,7 @@ fn volume_of(state: &AppState, app_id: &str) -> AppVolume {
 }
 
 impl LiveController {
-    /// Pushes every connected client's app volume into the driver and returns the APPS list
+    /// Reads the client gains and returns the APPS list
     /// (also kept for read-only `control.sock` snapshots).
     pub(super) fn sync_apps(&mut self) -> Vec<AppLevel> {
         let clients = self
@@ -150,13 +150,10 @@ impl LiveController {
                 .entry(c.pid)
                 .or_insert_with(|| app_identity(c.pid))
                 .clone();
-            let Some(ident) = ident else { continue };
-            let gain = app_gain(volume_of(&self.state, &ident.app_id));
-            if let Some(sess) = self.session.as_mut()
-                && (c.applied_gain - gain).abs() > f32::EPSILON
-            {
-                sess.set_client_gain(c.slot, c.generation, gain);
-            }
+            let Some(ident) = ident else {
+                tracker.identities.remove(&c.pid);
+                continue;
+            };
             known.push((c, ident));
         }
         let now_ms = tracker.now_ms(Instant::now());

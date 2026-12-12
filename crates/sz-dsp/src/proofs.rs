@@ -2,8 +2,7 @@
 //! Run with `cargo kani -p sz-dsp` (part of `./tools/gate.sh`).
 
 use crate::{
-    RingReadStatus, SafetyOffsetTuner, StereoMeterState, compute_safety_floor, inspect_ring,
-    ring_slot,
+    RingReadStatus, SafetyOffsetTuner, StereoMeterState, inspect_ring, ring_slot, safety_for_rate,
 };
 use sz_protocol::{MAX_SAFETY_OFFSET_FRAMES, RingCapacityFrames, SafetyOffsetFrames, SampleRate};
 
@@ -47,10 +46,10 @@ fn inspect_ring_is_total_and_consistent() {
 #[kani::proof]
 fn safety_floor_is_valid() {
     let (buffer, wireless): (u32, bool) = (kani::any(), kani::any());
-    let (initial, floor) = compute_safety_floor(buffer, wireless);
+    let (initial, floor) = safety_for_rate(buffer, wireless, SampleRate::clamp(kani::any()));
     assert!(initial.frames() <= MAX_SAFETY_OFFSET_FRAMES && floor <= MAX_SAFETY_OFFSET_FRAMES);
     assert!(floor <= initial.frames());
-    if buffer <= MAX_SAFETY_OFFSET_FRAMES - 256 {
+    if buffer <= sz_protocol::MAX_BUFFER_FRAMES {
         assert!(floor > buffer);
     }
 }
@@ -68,7 +67,7 @@ fn safety_tuner_keeps_its_floor() {
         stable_callbacks: kani::any(),
     };
     let after = if kani::any() {
-        t.on_underrun()
+        t.widen(kani::any())
     } else {
         t.on_clean_callback()
     };

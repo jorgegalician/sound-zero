@@ -46,6 +46,14 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-fram
 /tmp/sound_zero_driver_tests
 rm -f /tmp/sound_zero_driver_tests
 
+step "Layer 3: Production ring continuity, anchor races, corrupt plug-in audio and soak counters"
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I driver/include -I driver/src -I crates/sz-coreaudio/csrc -I crates/sz-host/csrc \
+    driver/src/driver_clock.c driver/tests/test_audio_continuity.c -o /tmp/sound_zero_continuity
+/tmp/sound_zero_continuity
+rm -f /tmp/sound_zero_continuity
+python3 -B tools/verify/test_soak_counters.py
+
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I driver/include -I driver/src \
     driver/src/driver_clock.c driver/src/driver_volume.c \

@@ -20,7 +20,7 @@
 #include <stdint.h>
 
 enum {
-    SZ_MAX_OUT_CHANNELS = 16,
+    SZ_MAX_OUT_CHANNELS = 32,
     SZ_MAX_IN_CHANNELS = 32,
     SZ_MAX_HW_INPUTS = 4,
     SZ_MAX_BLOCK_FRAMES = 4096,
@@ -32,6 +32,7 @@ enum {
     SZ_WORLD_EVT_RATE_CHANGED = 1u << 2,
     SZ_WORLD_EVT_DEFAULT_CHANGED = 1u << 3,
     SZ_WORLD_EVT_STREAM_CONFIG_CHANGED = 1u << 4,
+    SZ_WORLD_EVT_TIMING_CHANGED = 1u << 5,
 };
 
 typedef void (*sz_rt_process_fn_t)(void *user_ctx,
@@ -71,6 +72,26 @@ typedef struct sz_ca_telemetry {
     uint32_t input_channel_count;
     uint32_t output_channel_count;
     uint32_t is_wireless;
+    uint64_t active_callbacks;
+    uint64_t startup_missing_frames;
+    uint64_t invalid_blocks;
+    uint64_t output_gaps;
+    uint64_t overloads;
+    uint64_t render_overruns;
+    uint64_t max_render_us;
+    uint64_t max_block_frames;
+    uint64_t min_block_frames;
+    uint64_t clock_retries;
+    uint64_t clock_resets;
+    uint64_t plugin_latency_frames;
+    uint64_t deadline_misses;
+    uint64_t min_slack_us;
+    uint64_t margin_histogram[16];
+    double driver_sample_rate;
+    /* Control-thread totals filled by Rust after the native snapshot. */
+    uint64_t session_id, recovery_count, total_missing_frames, total_invalid_blocks;
+    uint64_t total_deadline_misses, total_output_gaps, main_latency_frames;
+
 } sz_ca_telemetry_t;
 
 typedef struct sz_chan_map {
@@ -86,7 +107,7 @@ typedef struct sz_ca_session {
     mach_port_t mem_entry;
     pthread_t pulse_thread;
     _Atomic(bool) pulsing;
-    bool attached;
+    bool attached, protect_clients;
 
     /* CoreAudio hardware I/O (`sz_ca_engine.c`) */
     AudioObjectID device_id;
@@ -122,7 +143,11 @@ typedef struct sz_ca_session {
     uint32_t clock_epoch; /* published in `app.epoch`; changes on every new clock timeline */
     double first_sample;
     uint64_t first_host;
-    uint64_t last_publish_host;
+    uint64_t last_publish_host, last_output_host;
+    int64_t next_sample;
+    bool had_sample;
+    float last_l, last_r;
+    unsigned fade_in, fade_out;
     bool was_running;
     int64_t prev_write_end;
     int64_t settle_frames;
@@ -133,6 +158,20 @@ typedef struct sz_ca_session {
     float out_planar[SZ_MAX_OUT_CHANNELS][SZ_MAX_BLOCK_FRAMES];
 
     /* Atomic telemetry & lock-free hardware event flags */
+    _Atomic(uint64_t) active_callbacks;
+    _Atomic(uint64_t) startup_missing_frames;
+    _Atomic(uint64_t) invalid_blocks;
+    _Atomic(uint64_t) output_gaps;
+    _Atomic(uint64_t) overloads;
+    _Atomic(uint64_t) render_overruns;
+    _Atomic(uint64_t) max_render_us;
+    _Atomic(uint64_t) max_block_frames;
+    _Atomic(uint64_t) min_block_frames;
+    _Atomic(uint64_t) plugin_latency_frames;
+    _Atomic(uint64_t) deadline_misses;
+    _Atomic(uint64_t) min_slack_us;
+    _Atomic(uint64_t) margin_histogram[16];
+    _Atomic(uint32_t) shortfall;
     _Atomic(uint64_t) callbacks;
     _Atomic(uint64_t) late_callbacks;
     _Atomic(uint64_t) silent_frames;
@@ -193,20 +232,22 @@ bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_base
                             char *out_buf, uint32_t cap);
 int32_t sz_ca_probe_attach(uint32_t *out_owner_uid);
 int32_t sz_ca_session_start(const char *device_uid,
-                            uint32_t requested_buffer_frames,
+                            uint32_t requested_buffer_frames, bool protect_clients,
                             const uint16_t *hw_in_left_channels,
                             uint32_t hw_in_count,
                             sz_rt_process_fn_t rt_callback,
                             void *rt_ctx,
                             sz_ca_session_t **out_session);
+void sz_ca_session_protect_clients(sz_ca_session_t *s, bool enabled);
 void sz_ca_session_stop(sz_ca_session_t *session);
-bool sz_ca_session_claim_system_output(sz_ca_session_t *session);
+bool sz_ca_session_claim_system_output(sz_ca_session_t *session, const uint32_t *saved);
 void sz_ca_session_restore_system_output(sz_ca_session_t *session);
-void sz_ca_session_disarm_restore(sz_ca_session_t *session);
+void sz_ca_session_disarm_restore(sz_ca_session_t *session, uint32_t *saved);
 bool sz_ca_is_default_output_sound_zero(void);
 bool sz_ca_is_virtual_device_visible(void);
 void sz_ca_session_set_requested_safety(sz_ca_session_t *session, uint32_t safety_frames);
 void sz_ca_session_set_plugin_latency(sz_ca_session_t *session, uint32_t plugin_latency_frames);
+uint32_t sz_ca_session_take_shortfall(sz_ca_session_t *s);
 uint32_t sz_ca_session_take_world_events(sz_ca_session_t *session);
 void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *session, sz_ca_telemetry_t *out);
 void sz_ca_install_stop_signals(void);
@@ -230,7 +271,7 @@ typedef struct sz_ca_app_identity {
 } sz_ca_app_identity_t;
 
 /* Connected clients with their peaks since the previous call (peaks reset on read). */
-uint32_t sz_ca_session_take_clients(sz_ca_session_t *session, sz_ca_client_t *out, uint32_t max);
+uint32_t sz_ca_session_take_clients(sz_ca_session_t *session, sz_ca_client_t *out, uint32_t max, bool peaks);
 /* Gain for the client in `slot`; ignored by the driver once that slot's generation moves on. */
 void sz_ca_session_set_client_gain(sz_ca_session_t *session, uint32_t slot, uint32_t generation,
                                    float gain);

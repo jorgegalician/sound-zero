@@ -35,7 +35,10 @@ pub struct SzApp {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sz_app_new() -> *mut SzApp {
-    let mut state = load_persisted_state();
+    let loaded = load_persisted_state();
+    let mut ui_sync = UiSync::default();
+    ui_sync.storage_error = loaded.as_ref().err().cloned();
+    let mut state = loaded.unwrap_or_else(|_| sz_model::AppState::initial());
     // Invariant I7: if a plug-in crashed the previous launch mid-load, UI/state call, or RT
     // render, `loading_plugin.txt` identifies that exact plug-in so we blocklist only it.
     // Discard any legacy `active_plugins.txt` without over-blocklisting healthy plug-ins.
@@ -45,7 +48,9 @@ pub extern "C" fn sz_app_new() -> *mut SzApp {
         && let Ok((next, _)) = reduce(&state, Event::RecordPluginCrash { plugin_id })
     {
         state = next;
-        persist_state(&state);
+        if let Err(e) = persist_state(&state) {
+            ui_sync.storage_error = Some(e);
+        }
     }
     install_rt_crash_guard(&support_dir);
     let claim = state.consent == sz_model::ConsentState::Granted;
@@ -64,7 +69,7 @@ pub extern "C" fn sz_app_new() -> *mut SzApp {
     Box::into_raw(Box::new(SzApp {
         controller,
         control_server,
-        ui_sync: UiSync::default(),
+        ui_sync,
         quit_requested: false,
     }))
 }
@@ -76,7 +81,9 @@ pub unsafe extern "C" fn sz_app_free(app: *mut SzApp) {
     if !app.is_null() {
         let boxed = unsafe { Box::from_raw(app) };
         let live_snapshot = boxed.controller.snapshot_state_with_live_plugins();
-        persist_state(&live_snapshot);
+        if let Err(e) = persist_state(&live_snapshot) {
+            eprintln!("{e}");
+        }
         clear_active_plugins_sentinel(&app_support_dir());
         drop(boxed);
     }
@@ -96,11 +103,26 @@ fn build_diagnostics_value(a: &SzApp) -> serde_json::Value {
         "driver_installed": is_driver_installed(),
         "driver_path": DRIVER_PATH,
         "active_device_uid": snap.active_device_uid,
-        "last_error": snap.last_error,
+        "last_error": snap.last_error.or_else(||a.ui_sync.storage_error.clone()),
+        "recovery_events":snap.recovery_events,
         "telemetry": TelemetryDto::from_session(&snap.telemetry),
         "devices": collect_device_dtos(),
         "state": live_state,
     })
+}
+
+fn dispatch(a: &mut SzApp, cmd: UiCommand) -> Result<(), String> {
+    let volume = matches!(cmd, UiCommand::SetAppVolume { .. });
+    let result = apply_ui_command(&mut a.controller, cmd);
+    if volume && result.is_ok() {
+        a.ui_sync.pending_save = Some(std::time::Instant::now());
+    }
+    if let Err(ref err) = result {
+        a.ui_sync.command_error = Some(err.clone());
+    } else {
+        a.ui_sync.command_error = None;
+    }
+    result
 }
 
 fn drain_control_requests(a: &mut SzApp) {
@@ -156,7 +178,9 @@ fn handle_control_json(a: &mut SzApp, raw: &str) -> String {
         }
         "quit" => {
             let live = a.controller.snapshot_state_with_live_plugins();
-            persist_state(&live);
+            if let Err(e) = persist_state(&live) {
+                return serde_json::json!({"ok":false,"error":e}).to_string();
+            }
             a.quit_requested = true;
             r#"{"ok":true,"data":{"quitting":true}}"#.to_owned()
         }
@@ -170,7 +194,7 @@ fn handle_control_json(a: &mut SzApp, raw: &str) -> String {
                         return r#"{"ok":false,"error":"command not permitted over control.sock"}"#
                             .to_owned();
                     }
-                    match apply_ui_command(&mut a.controller, cmd) {
+                    match dispatch(a, cmd) {
                         Ok(()) => match full_tick_json(a)
                             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
                         {
@@ -222,11 +246,7 @@ pub unsafe extern "C" fn sz_app_dispatch_json(app: *mut SzApp, cmd_json: *const 
     let Ok(cmd) = serde_json::from_str::<UiCommand>(raw) else {
         return -3;
     };
-    if apply_ui_command(&mut a.controller, cmd).is_ok() {
-        0
-    } else {
-        -4
-    }
+    if dispatch(a, cmd).is_ok() { 0 } else { -4 }
 }
 
 /// Returns JSON array of installed AU & VST3 effects matching optional `filter` WITHOUT

@@ -6,11 +6,25 @@ use sz_engine::AudioProcessor;
 use sz_model::{AppState, ChainOwner, InputId, OutputNode, PluginSlot, PluginSlotStatus};
 
 impl PluginPool {
+    pub(crate) fn render_error(&self) -> Option<String> {
+        self.live
+            .iter()
+            .find(|(_, entry)| entry.plugin.faulted())
+            .map(|((_, idx, id), _)| {
+                format!(
+                    "Bypassed {id} in slot {} after invalid audio or a render error",
+                    idx + 1
+                )
+            })
+    }
     /// Worst-case plug-in latency of any output path: the inputs it hears (or the primary it
     /// mirrors) plus its own chain, counting only healthy, non-bypassed slots.
     pub fn max_latency_frames(&self, state: &AppState) -> u32 {
+        self.path_latency(state, 32).1
+    }
+    pub(crate) fn path_latency(&self, state: &AppState, channels: u32) -> (u32, u32) {
         if state.global_bypass {
-            return 0;
+            return (0, 0);
         }
         let chain_latency = |owner: ChainOwner, slots: &[PluginSlot]| -> u32 {
             slots
@@ -47,9 +61,23 @@ impl PluginPool {
             .iter()
             .find(|o| o.is_primary)
             .map_or(0, |p| fed(p).saturating_add(own(p)));
-        state
+        let main = state.outputs.iter().find(|o| o.is_primary).map_or(
+            sz_protocol::ChannelPair::PAIR_1_2,
+            |o| {
+                if u32::from(o.channels.right()) < channels {
+                    o.channels
+                } else {
+                    sz_protocol::ChannelPair::PAIR_1_2
+                }
+            },
+        );
+        let maximum = state
             .outputs
             .iter()
+            .filter(|o| {
+                o.is_primary
+                    || (u32::from(o.channels.right()) < channels && !o.channels.overlaps(main))
+            })
             .map(|out| {
                 let upstream = if out.mirror_primary {
                     primary_total
@@ -59,6 +87,7 @@ impl PluginPool {
                 upstream.saturating_add(own(out))
             })
             .max()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        (primary_total, maximum)
     }
 }

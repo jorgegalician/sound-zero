@@ -106,6 +106,7 @@ int32_t sz_link_attach_block(sz_ca_session_t *s, uint32_t *out_owner_uid) {
         return -3;
     }
     s->block = (sz_shared_block_t *)addr;
+    s->block->app.protect_clients = s->protect_clients;
     s->block->header.magic = SZ_SHARED_MAGIC;
     s->block->header.version = SZ_PROTOCOL_VERSION;
     s->block->header.ring_frames = SZ_RING_FRAMES;

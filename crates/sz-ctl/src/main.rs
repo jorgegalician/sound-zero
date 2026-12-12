@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 
 mod apps_cmd;
+mod status;
+use status::print_human_status;
 
 use serde_json::{Value, json};
 use std::env;
@@ -93,75 +95,6 @@ fn print_usage() {
     println!(
         "  restart                           Clean quit, relaunch Sound Zero.app, and wait for Active"
     );
-}
-
-fn print_human_status(data: &Value) {
-    let active_uid = data
-        .get("active_device_uid")
-        .and_then(Value::as_str)
-        .unwrap_or("(none)");
-    let dev_name = data
-        .get("devices")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|d| d.get("uid").and_then(Value::as_str) == Some(active_uid))
-                .and_then(|d| d.get("name").and_then(Value::as_str))
-        })
-        .unwrap_or(active_uid);
-
-    let t = data.get("telemetry");
-    let sr = t
-        .and_then(|x| x.get("sample_rate"))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let buf = t
-        .and_then(|x| x.get("buffer_frames"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let safety = t
-        .and_then(|x| x.get("applied_safety_frames"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let cb = t
-        .and_then(|x| x.get("callbacks"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let late = t
-        .and_then(|x| x.get("late_callbacks"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let holding = t
-        .and_then(|x| x.get("driver_holding"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let wireless = t
-        .and_then(|x| x.get("is_wireless"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let bypass = data
-        .get("state")
-        .and_then(|s| s.get("global_bypass"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let err = data.get("last_error").and_then(Value::as_str);
-
-    let state_lbl = if err.is_some() {
-        "ERROR"
-    } else if bypass {
-        "BYPASSED"
-    } else if holding {
-        "ACTIVE"
-    } else {
-        "STANDBY"
-    };
-    let kind = if wireless { "wireless" } else { "wired" };
-    println!("Status:   {state_lbl}");
-    println!("Device:   {dev_name} ({kind})");
-    println!("Audio:    {sr:.0} Hz | buf={buf} | safety={safety} frames | cb={cb} | drops={late}");
-    if let Some(e) = err {
-        println!("Error:    {e}");
-    }
 }
 
 fn cmd_quit(sock: &Path) -> Result<(), String> {
