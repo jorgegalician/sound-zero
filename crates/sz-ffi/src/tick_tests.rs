@@ -15,6 +15,8 @@ fn device(name: &str, channels: u32, hw: Option<HardwareVolume>) -> DeviceDto {
         nominal_sample_rate: 48_000.0,
         is_default_output: false,
         is_built_in: false,
+        transport: if hw.is_some() { "bluetooth" } else { "usb" },
+        headphones: false,
         has_volume: hw.is_some(),
         device_id: 42,
         hardware_volume: hw,
@@ -122,6 +124,7 @@ struct VerifySchema {
         precondition(decoded.devices?.count == 2, "devices count mismatch")
         precondition(decoded.devices?[0].has_volume == false, "Babyface has_volume mismatch")
         precondition(decoded.devices?[1].has_volume == true, "AirPods has_volume mismatch")
+        precondition(decoded.devices?[0].transport == "usb" && decoded.devices?[1].headphones == false, "transport/headphones mismatch")
         precondition(decoded.state != nil, "state missing")
         precondition(decoded.meters.count == 1, "meters mismatch")
         precondition(decoded.meters[0].peak_right_dbfs == -15, "stereo peak mismatch")

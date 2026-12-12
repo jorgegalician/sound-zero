@@ -4,17 +4,10 @@
 //! disabled slider. Sound Zero never applies digital gain for volume.
 //! Thread: Main thread.
 
-/// Pass-through of `kAudioDeviceTransportType*` four-char codes.
-const fn fourcc(code: [u8; 4]) -> u32 {
-    u32::from_be_bytes(code)
-}
-
-const TRANSPORT_BUILT_IN: u32 = fourcc(*b"bltn");
-const TRANSPORT_BLUETOOTH: u32 = fourcc(*b"blue");
-const TRANSPORT_BLUETOOTH_LE: u32 = fourcc(*b"blea");
-const TRANSPORT_AIRPLAY: u32 = fourcc(*b"airp");
-const TRANSPORT_HDMI: u32 = fourcc(*b"hdmi");
-const TRANSPORT_DISPLAY_PORT: u32 = fourcc(*b"dprt");
+use crate::transport::{
+    TRANSPORT_AIRPLAY, TRANSPORT_BLUETOOTH, TRANSPORT_BLUETOOTH_LE, TRANSPORT_BUILT_IN,
+    TRANSPORT_DISPLAY_PORT, TRANSPORT_HDMI, fourcc,
+};
 
 /// A device volume position in `0.0..=1.0` (the device's own taper, as macOS' slider shows it).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]

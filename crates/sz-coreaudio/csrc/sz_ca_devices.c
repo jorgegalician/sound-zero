@@ -126,6 +126,9 @@ uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count) {
         sz_ca_get_prop(ids[i], kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal,
                        &transport, sizeof(transport));
         d->is_built_in = (transport == kAudioDeviceTransportTypeBuiltIn) ? 1u : 0u;
+        d->transport = transport;
+        sz_ca_get_prop(ids[i], kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput,
+                       &d->data_source, sizeof(d->data_source));
         d->is_default_output = (ids[i] == def_out) ? 1u : 0u;
     }
     free(ids);

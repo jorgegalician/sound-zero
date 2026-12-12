@@ -54,11 +54,15 @@ final class SoundZeroStore {
     var selectedPreset: String?
 
     @ObservationIgnored let meters = MeterFeed()
+    /// Main's post-chain peaks (dBFS) after every tick, open panel or not: the menu-bar meter.
+    @ObservationIgnored var onMainPeaks: ((Float, Float) -> Void)?
     @ObservationIgnored private var handle: OpaquePointer?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var timerInterval: TimeInterval = 0
     @ObservationIgnored private var panelVisible = false
     @ObservationIgnored private var boostUntil = Date.distantPast
+    @ObservationIgnored private var meterActiveUntil = Date.distantPast
+    @ObservationIgnored private var driverIoRunning = false
     @ObservationIgnored private var fullPluginCatalog: [PluginCatalogItem] = []
     @ObservationIgnored private var pluginQuery = ""
     @ObservationIgnored private var catalogLoad: Task<Void, Never>?
@@ -90,7 +94,8 @@ final class SoundZeroStore {
         guard handle != nil else { return }
         let wanted = TickPolicy.interval(
             panelVisible: panelVisible, now: Date(), boostUntil: boostUntil,
-            appVolumesSet: !(state?.app_volumes ?? [:]).isEmpty
+            appVolumesSet: !(state?.app_volumes ?? [:]).isEmpty,
+            meterActive: onMainPeaks != nil && (driverIoRunning || Date() < meterActiveUntil)
         )
         guard wanted != timerInterval || timer == nil else { return }
         timer?.invalidate()
@@ -130,11 +135,27 @@ final class SoundZeroStore {
         let newApps = payload.apps.map(AppRowModel.init)
         if newApps != apps { apps = newApps }
         if panelVisible { meters.ingest(payload.meters, apps: payload.apps) }
+        feedMenuBarMeter(payload)
         reschedule()
         if payload.quit_requested == true {
             shutdown()
             NSApp.terminate(nil)
         }
+    }
+
+    /// Apps playing into Sound Zero (driver IO running) or Main heard in the last 2 s keep the
+    /// closed tick at 20 Hz for the menu-bar meter; otherwise it idles at the closed rate.
+    private func feedMenuBarMeter(_ payload: TickPayloadModel) {
+        guard let onMainPeaks else { return }
+        let mainId = state?.outputs.first(where: \.is_primary)?.id
+        let main = payload.meters.first { $0.id == mainId }
+        let left = main?.peak_left_dbfs ?? -120
+        let right = main?.peak_right_dbfs ?? -120
+        driverIoRunning = payload.telemetry.driver_io_running
+        meterActiveUntil = TickPolicy.meterActiveUntil(
+            previous: meterActiveUntil, now: Date(), mainPeakDb: max(left, right)
+        )
+        onMainPeaks(left, right)
     }
 
     @discardableResult

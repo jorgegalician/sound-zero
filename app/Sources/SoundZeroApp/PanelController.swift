@@ -41,7 +41,8 @@ final class SZPanel: NSPanel {
 final class PanelController: NSObject {
     private let store: SoundZeroStore
     private let ui = PanelState()
-    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let status: MenuBarStatus
     private let panel: SZPanel
     private let hosting: NSHostingView<AnyView>
     private var globalMonitor: Any?
@@ -58,6 +59,7 @@ final class PanelController: NSObject {
             backing: .buffered, defer: true
         )
         hosting = NSHostingView(rootView: AnyView(PopoverView(store: store, ui: ui)))
+        status = MenuBarStatus(item: statusItem)
         super.init()
 
         hosting.sizingOptions = []
@@ -82,9 +84,9 @@ final class PanelController: NSObject {
             button.target = self
             button.action = #selector(statusItemClicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.setAccessibilityLabel("Sound Zero")
         }
-        observeBypassIcon()
+        store.onMainPeaks = { [status] l, r in status.ingest(left: l, right: r) }
+        observeStatusIcon()
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -204,25 +206,12 @@ final class PanelController: NSObject {
         hideIfTransient()
     }
 
-    /// Status item glyph: three static bars (the board's menu-bar meter), dimmed when bypassed.
-    private func observeBypassIcon() {
+    /// Status item: the active output device's icon, greyed with the meter when bypassed.
+    private func observeStatusIcon() {
         withObservationTracking {
-            statusItem.button?.image = Self.statusImage(bypassed: store.globalBypass)
-        } onChange: {
-            Task { @MainActor [weak self] in self?.observeBypassIcon() }
+            status.update(device: store.activeDevice, bypassed: store.globalBypass)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeStatusIcon() }
         }
-    }
-
-    private static func statusImage(bypassed: Bool) -> NSImage {
-        let img = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { _ in
-            NSColor.black.withAlphaComponent(bypassed ? 0.35 : 1).setFill()
-            for (i, h) in [7.0, 12.0, 9.0].enumerated() {
-                NSBezierPath(rect: NSRect(x: 4.5 + Double(i) * 3.5, y: 2, width: 2.5, height: h)).fill()
-            }
-            return true
-        }
-        img.isTemplate = true
-        img.accessibilityDescription = bypassed ? "Sound Zero, bypassed" : "Sound Zero"
-        return img
     }
 }

@@ -21,6 +21,8 @@ pub(crate) const DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/SoundZero.driv
 /// system-object notifications do not cover.
 const DEVICE_REFRESH_TTL: Duration = Duration::from_secs(5);
 
+// A flat JSON wire DTO mirrored by Swift's `DeviceModel`: each bool is an independent device fact.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Serialize, Clone, PartialEq)]
 pub(crate) struct DeviceDto {
     uid: String,
@@ -32,6 +34,10 @@ pub(crate) struct DeviceDto {
     nominal_sample_rate: f64,
     is_default_output: bool,
     is_built_in: bool,
+    /// `sz_coreaudio::transport::Transport` wire name, for the menu-bar device icon.
+    transport: &'static str,
+    /// The built-in headphone jack is the selected output.
+    headphones: bool,
     /// `false` for audio interfaces: the UI shows a disabled volume slider.
     has_volume: bool,
     #[serde(skip)]
@@ -128,6 +134,8 @@ pub(crate) fn collect_device_dtos() -> Vec<DeviceDto> {
             nominal_sample_rate: d.nominal_sample_rate,
             is_default_output: d.is_default_output,
             is_built_in: d.is_built_in,
+            transport: d.transport.as_str(),
+            headphones: d.headphones,
             has_volume: d.hardware_volume.is_some(),
             device_id: d.device_id,
             hardware_volume: d.hardware_volume,

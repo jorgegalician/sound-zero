@@ -10,6 +10,10 @@ struct DeviceModel: Codable, Identifiable, Hashable {
     let nominal_sample_rate: Double
     let is_default_output: Bool
     let is_built_in: Bool
+    /// "builtin", "usb", "bluetooth", "airplay", "hdmi", ... (`sz_coreaudio::transport`).
+    let transport: String
+    /// The built-in headphone jack is the selected output.
+    let headphones: Bool
     /// `false` for audio interfaces: their level lives on the hardware, so the slider is disabled.
     let has_volume: Bool
     var id: String { uid }

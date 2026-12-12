@@ -51,6 +51,8 @@ typedef struct sz_ca_device_info {
     double nominal_sample_rate;
     uint32_t is_default_output;
     uint32_t is_built_in;
+    uint32_t transport;   /* kAudioDevicePropertyTransportType four-char code, 0 if unknown */
+    uint32_t data_source; /* output kAudioDevicePropertyDataSource ('hdpn' = headphone jack), 0 if none */
     char uid[256];
     char name[256];
 } sz_ca_device_info_t;

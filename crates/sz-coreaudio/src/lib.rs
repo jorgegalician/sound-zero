@@ -5,13 +5,16 @@
 
 pub mod clients;
 pub mod controller;
+mod devices;
 pub mod graph_compiler;
 pub mod handoff;
 pub mod plugin_pool;
+pub mod transport;
 pub mod volume;
 
+pub use crate::devices::{AudioDeviceInfo, device_list_generation, list_devices};
 use crate::handoff::TripleBuffer;
-use core::ffi::{CStr, c_char, c_void};
+use core::ffi::{c_char, c_void};
 use core::slice;
 use std::ffi::CString;
 use sz_engine::CompiledGraph;
@@ -39,18 +42,6 @@ type RtProcessFn = unsafe extern "C" fn(
 );
 
 #[repr(C)]
-struct RawDeviceInfo {
-    device_id: u32,
-    output_channels: u32,
-    input_channels: u32,
-    nominal_sample_rate: f64,
-    is_default_output: u32,
-    is_built_in: u32,
-    uid: [c_char; 256],
-    name: [c_char; 256],
-}
-
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SessionTelemetry {
     pub callbacks: u64,
@@ -74,15 +65,6 @@ struct RawSession {
 }
 
 unsafe extern "C" {
-    fn sz_ca_list_devices(out_list: *mut RawDeviceInfo, max_count: u32) -> u32;
-    fn sz_ca_device_list_generation() -> u64;
-    fn sz_ca_get_channel_name(
-        device_id: u32,
-        is_input: bool,
-        one_based_channel: u32,
-        out_buf: *mut c_char,
-        cap: u32,
-    ) -> bool;
     fn sz_ca_probe_attach(out_owner_uid: *mut u32) -> i32;
     fn sz_ca_session_start(
         device_uid: *const c_char,
@@ -115,22 +97,6 @@ pub fn stop_requested() -> bool {
     unsafe { sz_ca_stop_requested() }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct AudioDeviceInfo {
-    pub device_id: u32,
-    pub uid: String,
-    pub name: String,
-    pub output_channels: u32,
-    pub input_channels: u32,
-    pub output_pair_names: Vec<String>,
-    pub input_pair_names: Vec<String>,
-    pub nominal_sample_rate: f64,
-    pub is_default_output: bool,
-    pub is_built_in: bool,
-    /// `Some` when the device has its own volume the UI may drive (see `volume::HardwareVolume`).
-    pub hardware_volume: Option<volume::HardwareVolume>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreAudioError {
     InvalidDeviceUid,
@@ -140,79 +106,6 @@ pub enum CoreAudioError {
     DeviceNotFound,
     NoOutputChannels,
     CoreAudioStartFailed(i32),
-}
-
-fn c_buf_to_string(buf: &[c_char]) -> String {
-    let cstr = unsafe { CStr::from_ptr(buf.as_ptr()) };
-    cstr.to_string_lossy().into_owned()
-}
-
-fn query_pair_names(device_id: u32, is_input: bool, channel_count: u32) -> Vec<String> {
-    let pairs = (channel_count / 2).min(16);
-    let mut out = Vec::with_capacity(pairs as usize);
-    for pair in 0..pairs {
-        let l_ch = pair * 2 + 1;
-        let r_ch = pair * 2 + 2;
-        let mut l_buf = [0 as c_char; 128];
-        let mut r_buf = [0 as c_char; 128];
-        let has_l =
-            unsafe { sz_ca_get_channel_name(device_id, is_input, l_ch, l_buf.as_mut_ptr(), 128) };
-        let has_r =
-            unsafe { sz_ca_get_channel_name(device_id, is_input, r_ch, r_buf.as_mut_ptr(), 128) };
-        let label = match (has_l, has_r) {
-            (true, true) => {
-                let l = c_buf_to_string(&l_buf).trim().to_owned();
-                let r = c_buf_to_string(&r_buf).trim().to_owned();
-                format!("{l_ch}/{r_ch} · {l} / {r}")
-            }
-            (true, false) => format!("{l_ch}/{r_ch} · {}", c_buf_to_string(&l_buf).trim()),
-            _ => format!("Ch {l_ch}/{r_ch}"),
-        };
-        out.push(label);
-    }
-    out
-}
-
-/// Monotonic counter bumped by `CoreAudio` whenever the device list or default output changes.
-/// Callers cache `list_devices()` and re-enumerate only when this value moves.
-pub fn device_list_generation() -> u64 {
-    unsafe { sz_ca_device_list_generation() }
-}
-
-/// Lists all real macOS audio devices (excludes `Sound Zero`).
-pub fn list_devices() -> Vec<AudioDeviceInfo> {
-    const MAX_DEVICES: usize = 64;
-    let mut raw: Vec<RawDeviceInfo> = (0..MAX_DEVICES)
-        .map(|_| RawDeviceInfo {
-            device_id: 0,
-            output_channels: 0,
-            input_channels: 0,
-            nominal_sample_rate: 0.0,
-            is_default_output: 0,
-            is_built_in: 0,
-            uid: [0; 256],
-            name: [0; 256],
-        })
-        .collect();
-
-    #[allow(clippy::cast_possible_truncation)]
-    let count = unsafe { sz_ca_list_devices(raw.as_mut_ptr(), MAX_DEVICES as u32) } as usize;
-    raw.into_iter()
-        .take(count)
-        .map(|d| AudioDeviceInfo {
-            device_id: d.device_id,
-            uid: c_buf_to_string(&d.uid),
-            name: c_buf_to_string(&d.name),
-            output_channels: d.output_channels,
-            input_channels: d.input_channels,
-            output_pair_names: query_pair_names(d.device_id, false, d.output_channels),
-            input_pair_names: query_pair_names(d.device_id, true, d.input_channels),
-            nominal_sample_rate: d.nominal_sample_rate,
-            is_default_output: d.is_default_output != 0,
-            is_built_in: d.is_built_in != 0,
-            hardware_volume: volume::probe(d.device_id, d.output_channels),
-        })
-        .collect()
 }
 
 /// Probes attaching to `com.soundzero.driver` and immediately detaches.

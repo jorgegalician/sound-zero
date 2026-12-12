@@ -80,6 +80,37 @@ let tiny = PanelGeometryPolicy.frame(statusItem: item, screen: CGRect(x: 0, y: 1
                                      width: 620)
 check(tiny.height == 200, "never smaller than the minimum height")
 
+// Menu-bar meter: full rate while apps play into Sound Zero or Main was heard in the last 2 s.
+check(TickPolicy.interval(panelVisible: false, now: t0, boostUntil: .distantPast, meterActive: true) == 0.05,
+      "closed but metering → 20 Hz")
+let heard = TickPolicy.meterActiveUntil(previous: .distantPast, now: t0, mainPeakDb: -30)
+check(heard == t0.addingTimeInterval(2), "an audible Main peak holds the fast rate for 2 s")
+check(TickPolicy.meterActiveUntil(previous: heard, now: t0.addingTimeInterval(1), mainPeakDb: -120) == heard,
+      "silence keeps the previous deadline")
+check(TickPolicy.meterActiveUntil(previous: .distantPast, now: t0, mainPeakDb: -80) == .distantPast,
+      "-80 dBFS counts as silence")
+
+// Menu-bar device icon.
+func icon(_ name: String, _ transport: String, headphones: Bool = false) -> String {
+    DeviceIconPolicy.symbol(name: name, transport: transport, headphones: headphones)
+}
+check(icon("Mac mini Speakers", "builtin") == "macmini", "Mac mini speakers")
+check(icon("MacBook Pro Speakers", "builtin") == "laptopcomputer", "MacBook speakers")
+check(icon("External Headphones", "builtin") == "headphones", "Apple-silicon jack device")
+check(icon("Built-in Output", "builtin", headphones: true) == "headphones", "Intel jack data source")
+check(icon("Jorge's AirPods Pro", "bluetooth") == "airpodspro", "AirPods Pro by name")
+check(icon("AirPods Max", "bluetooth") == "airpodsmax", "AirPods Max before plain AirPods")
+check(icon("WH-1000XM5", "bluetooth") == "headphones", "unknown Bluetooth → headphones")
+check(icon("JBL Flip Speaker", "bluetooth") == "hifispeaker", "Bluetooth speaker by name")
+check(icon("Living Room", "airplay") == "airplayaudio", "AirPlay")
+check(icon("Kitchen HomePod mini", "airplay") == "homepodmini", "HomePod mini before HomePod")
+check(icon("Q27G4", "hdmi") == "display", "HDMI monitor")
+check(icon("LG TV", "hdmi") == "tv", "HDMI TV")
+check(icon("Studio Display Speakers", "usb") == "display", "Studio Display over USB")
+check(icon("Babyface Pro", "usb") == "hifireceiver", "USB interface")
+check(icon("Thing", "unknown") == DeviceIconPolicy.fallback, "unknown transport → speaker")
+check(DeviceIconPolicy.symbol(for: nil) == DeviceIconPolicy.noDevice, "no device → speaker.slash")
+
 if failures > 0 {
     print("\(failures) app policy check(s) failed")
     exit(1)
