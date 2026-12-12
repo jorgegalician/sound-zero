@@ -18,6 +18,9 @@ struct SettingsSection: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Engraved(text: "BUFFER")
+                // Wireless outputs keep their own buffer (the engine never sets it), so the
+                // control shows what is running.
+                let wireless = h.driverHolding && h.isWireless
                 Menu {
                     ForEach(Self.buffers, id: \.self) { f in
                         Toggle("\(f) samples", isOn: Binding(
@@ -26,11 +29,15 @@ struct SettingsSection: View {
                         ))
                     }
                 } label: {
-                    DropdownLabel(text: "\(store.state?.buffer_frames ?? 64) samples", width: nil, height: 30)
+                    DropdownLabel(
+                        text: "\(wireless ? h.bufferFrames : store.state?.buffer_frames ?? 64) samples",
+                        width: nil, height: 30)
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .disabled(wireless)
+                .opacity(wireless ? 0.6 : 1)
                 .accessibilityLabel("Buffer size")
-                Text(latencyNote(h))
+                Text(latencyNote(h, wireless: wireless))
                     .font(SZFont.ui(11.5))
                     .monospacedDigit()
                     .foregroundStyle(Palette.mut)
@@ -94,14 +101,11 @@ struct SettingsSection: View {
         .overlay(alignment: .top) { Hairline(color: Palette.hair2) }
     }
 
-    /// The device can run a larger buffer than requested (wireless outputs); say so.
-    private func latencyNote(_ h: HealthModel) -> String {
+    private func latencyNote(_ h: HealthModel, wireless: Bool) -> String {
         guard h.driverHolding, h.safetyFrames > 0 else { return "Added latency shows once audio is running" }
-        var text = String(format: "%.1f ms added · safety offset %d frames", h.addedLatencyMs, h.safetyFrames)
-        if let requested = store.state?.buffer_frames, h.bufferFrames != requested {
-            text += " · running at \(h.bufferFrames)"
-        }
-        return text
+        let latency = String(format: "%.1f ms added · safety offset %d frames", h.addedLatencyMs, h.safetyFrames)
+        guard wireless else { return latency }
+        return "Set by this wireless output · \(latency)"
     }
 
     private var driverStatus: String {
