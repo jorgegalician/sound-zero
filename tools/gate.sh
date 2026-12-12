@@ -65,6 +65,9 @@ cargo test --workspace
 step "Layer 3: App UI policy tests (search Return rule, ranking, tick rate, panel geometry)"
 ./tools/verify/test_app_policies.sh
 
+step "Layer 3 & 6: Installer package (payload paths, ownership, signatures, scripts, uninstall dry run)"
+./tools/verify/test_pkg.sh
+
 step "Layer 4: Z3 SMT formal invariant proofs"
 SMT_FILE="formal/smt/verify_invariants.smt2"
 Z3_EXPECTED="$(grep -c '^(check-sat)' "$SMT_FILE" || true)"

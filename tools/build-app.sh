@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Builds and signs `Sound Zero.app` (native macOS 15+ SwiftUI + Rust core + embedded SoundZero.driver)
 # and stages a `_coreaudiod`-readable copy at `/Users/Shared/SoundZero/Sound Zero.app`.
+#
+# Usage: ./tools/build-app.sh [identity] [--install] [--restart] [--no-stage]
+#   identity defaults to $SZ_SIGN_ID, then the first "Developer ID Application" identity, then the
+#   first "Apple Development" one. A Developer ID identity also gets a secure timestamp, which
+#   notarization requires (tools/package.sh). `--no-stage` skips /Users/Shared and the szctl link
+#   (the installer package puts the app in /Applications instead).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -8,16 +14,24 @@ export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 INSTALL_APPLICATIONS="${SZ_INSTALL_APPLICATIONS:-0}"
 RESTART_APP=0
+STAGE=1
 SIGN_ARG=""
 for arg in "$@"; do
     if [[ "$arg" == "--install" ]]; then
         INSTALL_APPLICATIONS=1
     elif [[ "$arg" == "--restart" ]]; then
         RESTART_APP=1
+    elif [[ "$arg" == "--no-stage" ]]; then
+        STAGE=0
     elif [[ -z "$SIGN_ARG" ]]; then
         SIGN_ARG="$arg"
     fi
 done
+
+# One version for the app, the package and the Rust crates: the workspace version in Cargo.toml.
+VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml")"
+BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
+[[ -n "$VERSION" ]] || { echo "Cannot read [workspace.package] version from Cargo.toml" >&2; exit 1; }
 
 "$ROOT/tools/build-driver.sh"
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi -p sz-ctl -p sz-host
@@ -34,6 +48,9 @@ cp -R "$ROOT/driver/build/SoundZero.driver" "$APP/Contents/Resources/SoundZero.d
 # Michroma + Schibsted Grotesk (SIL OFL 1.1, licence texts ship alongside), loaded through
 # ATSApplicationFontsPath.
 cp -R "$ROOT/app/Resources/Fonts" "$APP/Contents/Resources/Fonts"
+# The same script `Settings › Uninstall…` runs with administrator privileges.
+cp "$ROOT/tools/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
+chmod 755 "$APP/Contents/Resources/uninstall.sh"
 
 ICONSET="$ROOT/build/AppIcon.iconset"
 rm -rf "$ICONSET"
@@ -41,7 +58,7 @@ swift "$ROOT/tools/gen-icon.swift" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET"
 
-cat > "$APP/Contents/Info.plist" << 'EOF'
+cat > "$APP/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -54,8 +71,8 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
     <key>CFBundleName</key><string>Sound Zero</string>
     <key>CFBundleDisplayName</key><string>Sound Zero</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
     <key>ATSApplicationFontsPath</key><string>Fonts</string>
@@ -64,7 +81,14 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-ID="${SIGN_ARG:-${SZ_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)}}"
+find_identity() {
+    security find-identity -v -p codesigning 2>/dev/null | sed -n "s/.*\"\($1[^\"]*\)\".*/\1/p" | head -1
+}
+ID="${SIGN_ARG:-${SZ_SIGN_ID:-$(find_identity "Developer ID Application")}}"
+ID="${ID:-$(find_identity "Apple Development")}"
+# Notarization rejects Developer ID signatures without a secure timestamp.
+TS=()
+[[ "$ID" == "Developer ID Application"* ]] && TS=(--timestamp)
 DRIVER="$APP/Contents/Resources/SoundZero.driver"
 REQ="$DRIVER/Contents/Resources/AppRequirement.txt"
 ENTITLEMENTS="$ROOT/app/SoundZero.entitlements"
@@ -73,10 +97,10 @@ SCANNER_ENTITLEMENTS="$ROOT/app/Vst3Scanner.entitlements"
 if [[ -n "$ID" && "$ID" != "-" ]]; then
     SHA1="$(security find-certificate -c "$ID" -Z | sed -n 's/^SHA-1 hash: //p' | head -1)"
     printf '(identifier "com.soundzero.app" or identifier "com.soundzero.cli") and certificate leaf = H"%s"\n' "$SHA1" > "$REQ"
-    codesign --force --sign "$ID" --identifier "com.soundzero.driver" "$DRIVER"
-    codesign --force --options runtime --sign "$ID" --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
-    codesign --force --options runtime --entitlements "$SCANNER_ENTITLEMENTS" --sign "$ID" --identifier "com.soundzero.vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
-    codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$ID" --identifier "com.soundzero.app" "$APP"
+    codesign --force ${TS[@]+"${TS[@]}"} --sign "$ID" --identifier "com.soundzero.driver" "$DRIVER"
+    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --sign "$ID" --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
+    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --entitlements "$SCANNER_ENTITLEMENTS" --sign "$ID" --identifier "com.soundzero.vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
+    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --entitlements "$ENTITLEMENTS" --sign "$ID" --identifier "com.soundzero.app" "$APP"
     echo "Signed Sound Zero.app with '$ID' (Hardened Runtime)"
 elif [[ "${SZ_ALLOW_ADHOC:-0}" == "1" ]]; then
     printf 'identifier "com.soundzero.app" or identifier "com.soundzero.cli"\n' > "$REQ"
@@ -91,6 +115,11 @@ else
 fi
 
 codesign --verify --strict --deep "$APP"
+
+if [[ "$STAGE" == "0" ]]; then
+    echo "Built $APP ($VERSION, build $BUILD_NUMBER); not staged (--no-stage)"
+    exit 0
+fi
 
 STAGED_DIR="/Users/Shared/SoundZero"
 STAGED_APP="$STAGED_DIR/Sound Zero.app"

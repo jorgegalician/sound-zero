@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Settings, opened in place under the header by the gear: buffer, launch at login, driver,
-/// diagnostics, blocked plug-ins (only when any are blocked), quit.
+/// diagnostics, blocked plug-ins (only when any are blocked), uninstall, quit.
 struct SettingsSection: View {
     let store: SoundZeroStore
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -63,6 +63,13 @@ struct SettingsSection: View {
                     Button("Unblock all") { blocked.forEach(store.unblockPlugin) }
                         .buttonStyle(LinkButtonStyle())
                 }
+            }
+            row {
+                Text("Remove Sound Zero from this Mac")
+                Spacer()
+                Button("Uninstall…") { uninstall() }
+                    .buttonStyle(LinkButtonStyle(color: Palette.red))
+                    .disabled(driverBusy)
             }
             if let note {
                 row { Text(note).font(SZFont.ui(11.5)).foregroundStyle(Palette.mut) }
@@ -137,6 +144,44 @@ struct SettingsSection: View {
             driverBusy = false
             note = failure.map { "Driver install cancelled or failed: \($0)" }
                 ?? "Driver installed; Core Audio restarted."
+        }
+    }
+
+    /// Confirms, then runs the bundled uninstaller as root. Nothing is released before the
+    /// administrator prompt succeeds, so cancelling leaves Sound Zero running as it was.
+    private func uninstall() {
+        guard let script = Bundle.main.resourceURL?.appendingPathComponent("uninstall.sh").path,
+              FileManager.default.isExecutableFile(atPath: script) else {
+            note = "This build has no bundled uninstaller; run tools/uninstall.sh."
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Uninstall Sound Zero?"
+        alert.informativeText = "Removes the app, the Sound Zero driver and the szctl command. "
+            + "Core Audio restarts, so all sound pauses for a moment."
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Also delete settings, chains and presets"
+        alert.addButton(withTitle: "Uninstall")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let purge = alert.suppressionButton?.state == .on
+        // Unregister while the bundle still exists; restore it if the uninstall doesn't happen.
+        let wasLoginItem = SMAppService.mainApp.status == .enabled
+        if wasLoginItem { try? SMAppService.mainApp.unregister() }
+        driverBusy = true
+        note = "Uninstalling…"
+        Task {
+            let failure = await DriverInstaller.uninstallAll(
+                bundledScript: script, userHome: NSHomeDirectory(), purge: purge)
+            driverBusy = false
+            if let failure {
+                if wasLoginItem { try? SMAppService.mainApp.register() }
+                note = "Uninstall cancelled or failed: \(failure)"
+            } else {
+                store.shutdown()
+                NSApp.terminate(nil)
+            }
         }
     }
 
