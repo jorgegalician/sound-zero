@@ -9,13 +9,14 @@ fn reference_meter_f64(left: &[f32], right: &[f32], sample_rate: SampleRate) -> 
     let mut pr = 0.0_f64;
     let mut ema = 0.0_f64;
     for (&l_raw, &r_raw) in left.iter().zip(right.iter()) {
+        let max = f64::from(StereoMeterState::MAX_SAMPLE);
         let l = if l_raw.is_finite() {
-            f64::from(l_raw)
+            f64::from(l_raw).clamp(-max, max)
         } else {
             0.0
         };
         let r = if r_raw.is_finite() {
-            f64::from(r_raw)
+            f64::from(r_raw).clamp(-max, max)
         } else {
             0.0
         };
@@ -111,6 +112,13 @@ fn ring_inspect_safety_tuner_and_meter_exact_boundaries() {
     assert_eq!(meter.peak_right(), 0.0);
     meter.process_block(&[0.0; 256], &[0.0; 256]);
     assert!(meter.mean_square() < ema_hot);
+
+    // Finite but absurd samples (a broken plug-in) never poison the mean square (Kani find).
+    let mut garbage = StereoMeterState::new(SampleRate::HZ_48000);
+    garbage.process_block(&[3.3e35, -1.5e38], &[f32::MAX, 1.0]);
+    garbage.process_block(&[1.0, 0.5], &[f32::MIN, 0.0]);
+    assert!(garbage.mean_square().is_finite());
+    assert_eq!(garbage.peak_left(), StereoMeterState::MAX_SAMPLE);
 }
 
 proptest! {

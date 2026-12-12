@@ -197,11 +197,16 @@ impl StereoMeterState {
         }
     }
 
-    /// Processes a stereo audio block. Non-finite samples are sanitized to 0.0.
+    /// Loudest sample the meter accepts (+120 dBFS). Anything beyond is plug-in garbage; without
+    /// the clamp a finite 1e20 squares to `inf` and turns the mean square NaN for good (Kani find).
+    pub const MAX_SAMPLE: f32 = 1.0e6;
+
+    /// Processes a stereo audio block. Non-finite samples are sanitized to 0.0 and finite ones
+    /// clamped to `±MAX_SAMPLE`.
     pub fn process_block(&mut self, left: &[f32], right: &[f32]) {
         for (&l_raw, &r_raw) in left.iter().zip(right.iter()) {
-            let l = if l_raw.is_finite() { l_raw } else { 0.0 };
-            let r = if r_raw.is_finite() { r_raw } else { 0.0 };
+            let l = Self::sanitize(l_raw);
+            let r = Self::sanitize(r_raw);
             let al = l.abs();
             let ar = r.abs();
             if al > self.peak_left {
@@ -212,6 +217,14 @@ impl StereoMeterState {
             }
             let power = f32::midpoint(l * l, r * r);
             self.mean_square_ema += self.ema_alpha * (power - self.mean_square_ema);
+        }
+    }
+
+    const fn sanitize(x: f32) -> f32 {
+        if x.is_finite() {
+            x.clamp(-Self::MAX_SAMPLE, Self::MAX_SAMPLE)
+        } else {
+            0.0
         }
     }
 
@@ -232,6 +245,9 @@ impl StereoMeterState {
         self.peak_right = 0.0;
     }
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 #[path = "tests.rs"]

@@ -90,6 +90,15 @@ if [[ "$Z3_EXPECTED" -lt 1 || "$Z3_UNSAT" -ne "$Z3_EXPECTED" ]] || printf "%s\n"
     exit 1
 fi
 
+step "Layer 4: Kani bounded model checking (sz-protocol decoding & refined types, sz-dsp ring/tuner/meter)"
+if ! cargo kani --version >/dev/null 2>&1; then
+    echo "ERROR: Kani is not installed. Run ./tools/setup.sh." >&2
+    exit 1
+fi
+KANI_OUT="$(cargo kani -p sz-protocol -p sz-dsp 2>&1)" || { printf "%s\n" "$KANI_OUT" | grep -E "Status: FAILURE|Description|Location|^error" >&2; exit 1; }
+printf "%s\n" "$KANI_OUT" | grep -E "^Complete -"
+printf "%s\n" "$KANI_OUT" | grep -q "0 failures" || { echo "ERROR: Kani reported failures!" >&2; exit 1; }
+
 step "Layer 4: TLA+ TLC model checking (DriverLifecycle.tla — Invariant I1)"
 TLA_JAR="$ROOT/.tools/tla2tools.jar"
 if [[ ! -f "$TLA_JAR" ]]; then

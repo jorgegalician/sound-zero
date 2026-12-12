@@ -4,6 +4,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(kani)]
+mod proofs;
 mod shm;
 mod types;
 
