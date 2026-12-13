@@ -5,7 +5,9 @@
 #![forbid(unsafe_code)]
 
 pub mod diag;
+mod loudness;
 pub mod meters;
+use loudness::Loudness;
 
 use crate::meters::AtomicOutputMeter;
 use std::sync::Arc;
@@ -116,6 +118,14 @@ impl StereoBuf {
     }
 }
 
+fn copy_or_zero(dst: &mut [f32], src: &[f32]) {
+    if let Some(data) = src.get(..dst.len()) {
+        dst.copy_from_slice(data);
+    } else {
+        dst.fill(0.0);
+        add_into(dst, src);
+    }
+}
 fn add_into(dst: &mut [f32], src: &[f32]) {
     for (d, &s) in dst.iter_mut().zip(src) {
         *d += s;
@@ -126,6 +136,7 @@ fn run_node(
     chain: &mut [Box<dyn AudioProcessor>],
     process: bool,
     meter: &mut StereoMeterState,
+    loudness: &mut Loudness,
     atomic: Option<&Arc<AtomicOutputMeter>>,
     left: &mut [f32],
     right: &mut [f32],
@@ -135,10 +146,15 @@ fn run_node(
             proc.process_rt(left, right);
         }
     }
+    for x in left.iter_mut().chain(right.iter_mut()) {
+        if !x.is_finite() || x.abs() > 64.0 {
+            *x = 0.0;
+        }
+    }
     meter.reset_peaks();
     meter.process_block(left, right);
     if let Some(pub_meter) = atomic {
-        pub_meter.publish_rt(meter);
+        pub_meter.publish_rt(meter, loudness.power(left, right));
     }
 }
 
@@ -152,6 +168,7 @@ pub struct CompiledGraph {
     pub inputs: Vec<CompiledInput>,
     pub outputs: Vec<CompiledOutput>,
     input_bufs: Vec<StereoBuf>,
+    levels: Vec<Loudness>,
     mirror: StereoBuf,
     scratch: StereoBuf,
 }
@@ -167,6 +184,9 @@ impl CompiledGraph {
         Self {
             sample_rate,
             global_bypass,
+            levels: (0..inputs.len() + outputs.len())
+                .map(|_| Loudness::new(sample_rate))
+                .collect(),
             input_bufs: inputs
                 .iter()
                 .map(|_| StereoBuf::new(max_block_frames))
@@ -198,25 +218,34 @@ impl CompiledGraph {
             .min(self.scratch.left.len());
         let active = !self.global_bypass;
 
-        for (inp, buf) in self.inputs.iter_mut().zip(&mut self.input_bufs) {
+        let mut levels = self.levels.iter_mut();
+        for ((inp, buf), level) in self
+            .inputs
+            .iter_mut()
+            .zip(&mut self.input_bufs)
+            .zip(&mut levels)
+        {
             let (Some(l), Some(r)) = (buf.left.get_mut(..frames), buf.right.get_mut(..frames))
             else {
                 continue;
             };
-            l.fill(0.0);
-            r.fill(0.0);
+
             let src = match inp.source {
                 InputSource::System => Some((system_left, system_right)),
                 InputSource::Hardware(idx) => hardware_inputs.get(idx).copied(),
             };
             if let Some((sl, sr)) = src {
-                add_into(l, sl);
-                add_into(r, sr);
+                copy_or_zero(l, sl);
+                copy_or_zero(r, sr);
+            } else {
+                l.fill(0.0);
+                r.fill(0.0);
             }
             run_node(
                 &mut inp.chain,
                 active && !inp.bypassed,
                 &mut inp.meter,
+                level,
                 inp.atomic_meter.as_ref(),
                 l,
                 r,
@@ -229,46 +258,44 @@ impl CompiledGraph {
         ) else {
             return;
         };
-        ml.fill(0.0);
-        mr.fill(0.0);
+        let mirror_needed = self
+            .outputs
+            .iter()
+            .any(|o| o.feed == OutputFeed::MirrorFirst);
+        let mut main = ChannelPair::PAIR_1_2;
 
-        for (idx, out) in self.outputs.iter_mut().enumerate() {
+        for ((idx, out), level) in self.outputs.iter_mut().enumerate().zip(levels) {
+            let fits = usize::from(out.channels.right()) < device_out_channels.len();
+            if idx == 0 && fits {
+                main = out.channels;
+            }
+            if idx > 0 && (!fits || main.overlaps(out.channels)) {
+                continue;
+            }
+            let channels = if idx == 0 { main } else { out.channels };
             let (Some(sl), Some(sr)) = (
                 self.scratch.left.get_mut(..frames),
                 self.scratch.right.get_mut(..frames),
             ) else {
                 continue;
             };
-            sl.fill(0.0);
-            sr.fill(0.0);
-            match &out.feed {
-                OutputFeed::Inputs(indices) => {
-                    for &i in indices {
-                        if let Some(buf) = self.input_bufs.get(i) {
-                            add_into(sl, &buf.left);
-                            add_into(sr, &buf.right);
-                        }
-                    }
-                }
-                OutputFeed::MirrorFirst => {
-                    sl.copy_from_slice(ml);
-                    sr.copy_from_slice(mr);
-                }
-            }
+
+            mix(&out.feed, idx, &self.input_bufs, sl, sr, ml, mr);
             run_node(
                 &mut out.chain,
                 active && !out.bypassed,
                 &mut out.meter,
+                level,
                 out.atomic_meter.as_ref(),
                 sl,
                 sr,
             );
-            if idx == 0 {
+            if idx == 0 && mirror_needed {
                 ml.copy_from_slice(sl);
                 mr.copy_from_slice(sr);
             }
 
-            for (ch, src) in [(out.channels.left(), &*sl), (out.channels.right(), &*sr)] {
+            for (ch, src) in [(channels.left(), &*sl), (channels.right(), &*sr)] {
                 if let Some(dst) = device_out_channels.get_mut(usize::from(ch)) {
                     let n = frames.min(dst.len());
                     if let (Some(d), Some(s)) = (dst.get_mut(..n), src.get(..n)) {
@@ -276,6 +303,41 @@ impl CompiledGraph {
                     }
                 }
             }
+        }
+    }
+}
+
+fn mix(
+    feed: &OutputFeed,
+    idx: usize,
+    inputs: &[StereoBuf],
+    sl: &mut [f32],
+    sr: &mut [f32],
+    ml: &[f32],
+    mr: &[f32],
+) {
+    match feed {
+        OutputFeed::Inputs(indices) => {
+            let mut feeds = indices.iter().filter_map(|&i| inputs.get(i));
+            if let Some(first) = feeds.next() {
+                copy_or_zero(sl, &first.left);
+                copy_or_zero(sr, &first.right);
+                for buf in feeds {
+                    add_into(sl, &buf.left);
+                    add_into(sr, &buf.right);
+                }
+            } else {
+                sl.fill(0.0);
+                sr.fill(0.0);
+            }
+        }
+        OutputFeed::MirrorFirst if idx == 0 => {
+            sl.fill(0.0);
+            sr.fill(0.0);
+        }
+        OutputFeed::MirrorFirst => {
+            sl.copy_from_slice(ml);
+            sr.copy_from_slice(mr);
         }
     }
 }

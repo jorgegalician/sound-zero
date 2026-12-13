@@ -295,7 +295,7 @@ static void test_clients(void) {
     set_gain(s0, 4.0f);
     fill(buf, 64, 0.5f, 0.5f);
     sz_clients_process_output(7, buf, 64);
-    assert(buf[0] == 0.5f);
+    assert(buf[0] < 0.5f && buf[126] == 0.5f);
     set_gain(s0, NAN);
     sz_clients_process_output(7, buf, 64);
     assert(buf[0] == 0.0f);
@@ -321,6 +321,14 @@ static void test_clients(void) {
     fill(buf, 64, 0.5f, 0.5f);
     sz_clients_process_output(9, buf, 64);
     assert(buf[0] == 0.5f);
+
+    blk->app.protect_clients = 1;
+    sz_clients_process_output(9, buf, 64);
+    assert(buf[0] == 0 && buf[127] == 0);
+    set_gain(s0, 0);
+    fill(buf, 64, 0.5f, 0.5f);
+    sz_clients_process_output(9, buf, 64);
+    assert(buf[0] == 0 && buf[127] == 0);
 
     /* Unknown clients, wrong objects and a full table are harmless. */
     sz_clients_process_output(4242, buf, 64);

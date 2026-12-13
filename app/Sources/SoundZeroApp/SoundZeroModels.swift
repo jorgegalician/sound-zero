@@ -79,6 +79,9 @@ struct TelemetryModel: Codable {
     let sample_rate: Double
     let buffer_frames: UInt32
     let applied_safety_frames: UInt32
+    let main_latency_frames: UInt64
+    let total_invalid_blocks: UInt64
+    let total_deadline_misses: UInt64
     let callbacks: UInt64
     let late_callbacks: UInt64
     let driver_holding: Bool

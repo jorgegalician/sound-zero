@@ -162,139 +162,6 @@ uint64_t sz_ca_device_list_generation(void) {
     return atomic_load_explicit(&g_device_list_gen, memory_order_acquire);
 }
 
-static uint32_t world_bits_for_addrs(UInt32 n_addrs, const AudioObjectPropertyAddress *addrs) {
-    uint32_t bits = 0;
-    for (UInt32 i = 0; i < n_addrs; ++i) {
-        switch (addrs[i].mSelector) {
-        case kAudioHardwarePropertyDevices:
-            bits |= SZ_WORLD_EVT_DEVICES_CHANGED;
-            break;
-        case kAudioDevicePropertyDeviceIsAlive:
-            bits |= SZ_WORLD_EVT_DEVICE_DIED;
-            break;
-        case kAudioDevicePropertyNominalSampleRate:
-            bits |= SZ_WORLD_EVT_RATE_CHANGED;
-            break;
-        case kAudioHardwarePropertyDefaultOutputDevice:
-            bits |= SZ_WORLD_EVT_DEFAULT_CHANGED;
-            break;
-        case kAudioDevicePropertyStreamConfiguration:
-            bits |= SZ_WORLD_EVT_STREAM_CONFIG_CHANGED;
-            break;
-        default:
-            break;
-        }
-    }
-    return bits;
-}
-
-void sz_ca_install_listeners(sz_ca_session_t *s) {
-    if (!s || s->listeners_installed) return;
-    dispatch_queue_attr_t qattr = dispatch_queue_attr_make_with_qos_class(
-        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-    s->listener_queue = dispatch_queue_create("com.soundzero.ca.listeners", qattr);
-    if (!s->listener_queue) return;
-    s->listener_block = Block_copy(^(UInt32 n_addrs, const AudioObjectPropertyAddress *addrs) {
-        const uint32_t bits = world_bits_for_addrs(n_addrs, addrs);
-        if (bits != 0) {
-            atomic_fetch_or_explicit(&s->world_event_flags, bits, memory_order_release);
-        }
-    });
-    if (!s->listener_block) {
-        dispatch_release(s->listener_queue);
-        s->listener_queue = NULL;
-        return;
-    }
-    const AudioObjectPropertySelector sys_sels[2] = {
-        kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice};
-    for (int i = 0; i < 2; ++i) {
-        AudioObjectPropertyAddress a = {sys_sels[i], kAudioObjectPropertyScopeGlobal,
-                                        kAudioObjectPropertyElementMain};
-        (void)AudioObjectAddPropertyListenerBlock(
-            kAudioObjectSystemObject, &a, s->listener_queue, s->listener_block);
-    }
-    const AudioObjectPropertyAddress dev_addrs[4] = {
-        {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal,
-         kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
-         kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput,
-         kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput,
-         kAudioObjectPropertyElementMain},
-    };
-    for (int i = 0; i < 4; ++i) {
-        (void)AudioObjectAddPropertyListenerBlock(
-            s->device_id, &dev_addrs[i], s->listener_queue, s->listener_block);
-    }
-    s->virtual_device_id = sz_ca_find_device_by_uid(SZ_DEVICE_UID);
-    if (s->virtual_device_id != kAudioObjectUnknown) {
-        s->volume_listener_block =
-            Block_copy(^(UInt32 n_addrs, const AudioObjectPropertyAddress *addrs) {
-                (void)n_addrs;
-                (void)addrs;
-                sz_ca_forward_key_volume_now(s);
-            });
-        if (s->volume_listener_block) {
-            AudioObjectPropertyAddress va = {kAudioDevicePropertyVolumeScalar,
-                                             kAudioObjectPropertyScopeOutput,
-                                             kAudioObjectPropertyElementMain};
-            (void)AudioObjectAddPropertyListenerBlock(
-                s->virtual_device_id, &va, s->listener_queue, s->volume_listener_block);
-        }
-    }
-    s->listeners_installed = true;
-}
-
-void sz_ca_remove_listeners(sz_ca_session_t *s) {
-    if (!s || !s->listeners_installed) return;
-    const AudioObjectPropertySelector sys_sels[2] = {
-        kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice};
-    for (int i = 0; i < 2; ++i) {
-        AudioObjectPropertyAddress a = {sys_sels[i], kAudioObjectPropertyScopeGlobal,
-                                        kAudioObjectPropertyElementMain};
-        (void)AudioObjectRemovePropertyListenerBlock(
-            kAudioObjectSystemObject, &a, s->listener_queue, s->listener_block);
-    }
-    const AudioObjectPropertyAddress dev_addrs[4] = {
-        {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal,
-         kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
-         kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput,
-         kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput,
-         kAudioObjectPropertyElementMain},
-    };
-    for (int i = 0; i < 4; ++i) {
-        (void)AudioObjectRemovePropertyListenerBlock(
-            s->device_id, &dev_addrs[i], s->listener_queue, s->listener_block);
-    }
-    if (s->virtual_device_id != kAudioObjectUnknown && s->volume_listener_block) {
-        AudioObjectPropertyAddress va = {kAudioDevicePropertyVolumeScalar,
-                                         kAudioObjectPropertyScopeOutput,
-                                         kAudioObjectPropertyElementMain};
-        (void)AudioObjectRemovePropertyListenerBlock(
-            s->virtual_device_id, &va, s->listener_queue, s->volume_listener_block);
-    }
-    /* Drain any in-flight/queued listener invocations on the serial queue before `free(s)`. */
-    if (s->listener_queue) {
-        dispatch_sync(s->listener_queue, ^{});
-        dispatch_release(s->listener_queue);
-        s->listener_queue = NULL;
-    }
-    if (s->volume_listener_block) {
-        Block_release(s->volume_listener_block);
-        s->volume_listener_block = NULL;
-    }
-    s->virtual_device_id = kAudioObjectUnknown;
-    if (s->listener_block) {
-        Block_release(s->listener_block);
-        s->listener_block = NULL;
-    }
-    s->listeners_installed = false;
-}
-
 static bool device_is_alive(AudioObjectID dev) {
     if (dev == kAudioObjectUnknown) return false;
     UInt32 alive = 0;
@@ -303,7 +170,7 @@ static bool device_is_alive(AudioObjectID dev) {
            alive != 0;
 }
 
-bool sz_ca_session_claim_system_output(sz_ca_session_t *s) {
+bool sz_ca_session_claim_system_output(sz_ca_session_t *s, const uint32_t *saved) {
     if (!s || !sz_ca_is_virtual_device_visible()) return false;
     const AudioObjectID drv = sz_ca_find_device_by_uid(SZ_DEVICE_UID);
     if (drv == kAudioObjectUnknown) return false;
@@ -313,6 +180,8 @@ bool sz_ca_session_claim_system_output(sz_ca_session_t *s) {
                    kAudioObjectPropertyScopeGlobal, &prev_out, sizeof(prev_out));
     sz_ca_get_prop(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultSystemOutputDevice,
                    kAudioObjectPropertyScopeGlobal, &prev_sys, sizeof(prev_sys));
+    if (!s->previous_default_output) s->previous_default_output = saved[0];
+    if (!s->previous_default_system_output) s->previous_default_system_output = saved[1];
     if (prev_out != drv) s->previous_default_output = prev_out;
     if (prev_sys != drv) s->previous_default_system_output = prev_sys;
 
@@ -360,8 +229,10 @@ void sz_ca_session_restore_system_output(sz_ca_session_t *s) {
     s->claimed_default_output = false;
 }
 
-void sz_ca_session_disarm_restore(sz_ca_session_t *s) {
-    if (s) s->claimed_default_output = false;
+void sz_ca_session_disarm_restore(sz_ca_session_t *s, uint32_t *saved) {
+    saved[0] = s->previous_default_output;
+    saved[1] = s->previous_default_system_output;
+    s->claimed_default_output = false;
 }
 
 bool sz_ca_is_default_output_sound_zero(void) {

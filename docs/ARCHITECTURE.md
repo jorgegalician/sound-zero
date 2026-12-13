@@ -28,6 +28,10 @@
               └──────────────────────────────────────────────────────────┘
 ```
 
+The version 3 shared block publishes a contiguous valid interval and a ring epoch. The producer invalidates old slots before reuse. The consumer rechecks the interval and epoch after copying atomically and conceals a failed read without waiting. The clock holds a coherent recent anchor across a busy publication and preserves timestamp order within a seed.
+
+The controller owns the only mutable application state. When an app attenuation exists, a session worker receives volume snapshots, resolves new client identities independently of the UI, and writes generation-tagged gains. It never drains peaks. The controller joins it before detaching shared memory. See D20 for operational limits.
+
 ## 2. Crate & module DAG (strict downward-only dependencies)
 
 Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify/check_boundaries.py`.
@@ -35,9 +39,9 @@ Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify
 | Layer / Module | Path | Language & Guarantees | Allowed Dependencies |
 |---|---|---|---|
 | **Protocol** | `crates/sz-protocol` | Rust `#![no_std]`, `#![forbid(unsafe_code)]`, `#[repr(C)]` ABI types, refined newtypes, clamping | none |
-| **DSP & Ring** | `crates/sz-dsp` | Rust `#![no_std]`, `#![forbid(unsafe_code)]`, lock-free ring index math, latency tuner, K-weighted LUFS & peak | `sz-protocol` |
+| **DSP & Ring** | `crates/sz-dsp` | Rust `#![no_std]`, `#![forbid(unsafe_code)]`, lock-free ring index math, latency tuner, peak and energy | `sz-protocol` |
 | **Model** | `crates/sz-model` | Rust `#![forbid(unsafe_code)]`, pure state, commands, world events, reducer, reconciler diff, schema migrations | `sz-protocol` |
-| **Engine** | `crates/sz-engine` | Rust RT graph executor, immutable graph swap, `Processor` trait, debug RT-alloc trap, lock-free diagnostic ring | `sz-protocol`, `sz-dsp` |
+| **Engine** | `crates/sz-engine` | Rust RT graph executor, immutable graph swap, K-weighted three-second LUFS, `AudioProcessor` trait, debug RT-alloc trap, lock-free diagnostic ring | `sz-protocol`, `sz-dsp` |
 | **Simulation** | `crates/sz-sim` | Deterministic simulation testing: virtual clock, virtual devices, fault injector, seeded PRNG, trace record/replay | `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine` |
 | **Plug-in Host** | `crates/sz-host` | Native macOS AU (`AudioToolbox`) + MIT Steinberg VST3 SDK 3.8+ behind narrow C ABI, plus separate `sz-vst3-scanner` helper (`com.soundzero.vst3-scanner`) | `sz-protocol`, `sz-engine` |
 | **CoreAudio Bridge** | `crates/sz-coreaudio` | Live `CoreAudio` `IOProc`, Mach IPC driver link, `LiveController`, `PluginPool`, volume-keys mirror | `sz-protocol`, `sz-dsp`, `sz-engine`, `sz-model`, `sz-host` |

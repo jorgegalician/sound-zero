@@ -1,0 +1,218 @@
+//! Control-thread history, active-playback adaptation and startup watchdog.
+use super::{
+    AudioSession, DeviceUid, Duration, Instant, LiveController, SafetyOffsetTuner, SessionTelemetry,
+};
+
+#[derive(Debug, Default)]
+pub(super) struct Health {
+    session_id: u64,
+    count: u64,
+    pub(super) events: Vec<String>,
+    previous: SessionTelemetry,
+    progress: Option<Instant>,
+    rate_mismatch: Option<Instant>,
+    callbacks: u64,
+    pub(super) claim_failed: bool,
+    pub(super) channels: u32,
+    cooldown: u64,
+    pub(super) main_latency: u32,
+    pub(super) latency_check: Option<Instant>,
+}
+
+pub(super) fn key(uid: &DeviceUid, t: &SessionTelemetry) -> String {
+    format!("{}@{:.0}/{}", uid.as_str(), t.sample_rate, t.buffer_frames)
+}
+pub(super) fn remember(
+    state: &mut sz_model::AppState,
+    uid: Option<&DeviceUid>,
+    telemetry: &SessionTelemetry,
+    safety_frames: u32,
+) {
+    use sz_model::reducer::{Event, reduce};
+    if let Some(uid) = uid
+        && let Ok(device_uid) = DeviceUid::new(key(uid, telemetry))
+        && let Ok((next, _)) = reduce(
+            state,
+            Event::RecordLearnedSafetyOffset {
+                device_uid,
+                safety_frames,
+            },
+        )
+    {
+        *state = next;
+    }
+}
+
+impl Health {
+    pub(super) fn open(&mut self) {
+        self.session_id += 1;
+        self.progress = Some(Instant::now());
+        self.rate_mismatch = None;
+        self.callbacks = 0;
+        self.cooldown = 0;
+    }
+    pub(super) fn wrong_rate(&mut self, t: &SessionTelemetry) -> bool {
+        if (t.driver_sample_rate - t.sample_rate).abs() < 1.0 {
+            self.rate_mismatch = None;
+            return false;
+        }
+        self.rate_mismatch
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            >= Duration::from_secs(2)
+    }
+    pub(super) fn stalled(&mut self, t: &SessionTelemetry) -> bool {
+        if t.callbacks != self.callbacks {
+            self.progress = Some(Instant::now());
+            self.callbacks = t.callbacks;
+        }
+        self.progress
+            .is_some_and(|p| p.elapsed() >= Duration::from_secs(2))
+            || (t.callbacks > 10 && t.driver_holding == 0)
+    }
+    pub(super) fn record(&mut self, events: &[String]) {
+        self.count += events.len() as u64;
+        self.events.extend_from_slice(events);
+        self.events.drain(..self.events.len().saturating_sub(32));
+    }
+    pub(super) fn tune(
+        &mut self,
+        tuner: &mut SafetyOffsetTuner,
+        t: &SessionTelemetry,
+        shortfall: u32,
+        clean: u64,
+    ) -> Option<u32> {
+        if t.applied_safety_frames != t.requested_safety_frames {
+            return None;
+        }
+        let before = tuner.current();
+        if shortfall > 0 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rate = t.sample_rate as u64;
+            self.cooldown = 30 * rate / u64::from(t.buffer_frames.max(1));
+            let guard = if t.is_wireless != 0 {
+                t.buffer_frames / 2
+            } else {
+                16
+            };
+            tuner.widen(shortfall.saturating_add(guard));
+        } else if self.cooldown > 0 {
+            self.cooldown = self.cooldown.saturating_sub(clean);
+        } else if t.is_wireless == 0 {
+            for _ in 0..clean.min(256) {
+                tuner.on_clean_callback();
+            }
+        }
+        (tuner.current() != before).then(|| tuner.current().frames())
+    }
+    fn totals(&self, mut t: SessionTelemetry) -> SessionTelemetry {
+        t.session_id = self.session_id;
+        t.recovery_count = self.count;
+        t.total_missing_frames = self.previous.total_missing_frames + t.silent_frames;
+        t.total_invalid_blocks = self.previous.total_invalid_blocks + t.invalid_blocks;
+        t.total_deadline_misses = self.previous.total_deadline_misses + t.deadline_misses;
+        t.total_output_gaps = self.previous.total_output_gaps + t.output_gaps;
+        t
+    }
+}
+impl LiveController {
+    pub(super) fn refresh_latency(&mut self) {
+        let Some(sess) = self.session.as_mut() else {
+            return;
+        };
+        if self
+            .health
+            .latency_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            let (main, max) = self.plugins.path_latency(&self.state, self.health.channels);
+            sess.set_plugin_latency(max);
+            self.health.main_latency = main;
+            if self.claim_output && self.health.claim_failed {
+                self.health.claim_failed = !sess.claim_system_output(self.restore);
+            }
+            self.health.latency_check = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn live_telemetry(&self) -> SessionTelemetry {
+        let mut t = self.health.totals(
+            self.session
+                .as_ref()
+                .map_or_else(SessionTelemetry::default, AudioSession::telemetry),
+        );
+        t.main_latency_frames = u64::from(self.health.main_latency);
+        t
+    }
+    pub(super) fn close_session(&mut self) {
+        if let Some(s) = self.session.take() {
+            self.health.previous = self.health.totals(s.telemetry());
+        }
+        self.health.claim_failed = false;
+    }
+    pub(super) fn error(&self) -> Option<String> {
+        self.last_error
+            .clone()
+            .or_else(|| {
+                self.session
+                    .as_ref()
+                    .is_some_and(AudioSession::gains_failed)
+                    .then(|| "App volume worker stopped. New clients are muted.".to_owned())
+            })
+            .or_else(|| {
+                self.health
+                    .claim_failed
+                    .then(|| "Could not claim both system audio outputs".to_owned())
+            })
+            .or_else(|| self.plugins.render_error())
+            .or_else(|| self.plugins.last_load_error().map(str::to_owned))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sz_protocol::SafetyOffsetFrames;
+    #[test]
+    fn stalls_and_history_survive_reopen() {
+        for n in [0, 1, 10, 11] {
+            let mut h = Health::default();
+            h.open();
+            let t = SessionTelemetry {
+                callbacks: n,
+                driver_holding: 1,
+                silent_frames: 17,
+                ..Default::default()
+            };
+            assert!(!h.stalled(&t));
+            h.progress = Instant::now().checked_sub(Duration::from_secs(3));
+            assert!(h.stalled(&t));
+            h.previous = h.totals(t);
+            h.record(&vec!["gap".to_owned(); 40]);
+            h.open();
+            let x = h.totals(SessionTelemetry::default());
+            assert_eq!(
+                (
+                    x.session_id,
+                    x.recovery_count,
+                    x.total_missing_frames,
+                    h.events.len()
+                ),
+                (2, 40, 17, 32)
+            );
+        }
+    }
+    #[test]
+    fn wireless_covers_a_burst_and_never_tightens_on_idle() {
+        let mut h = Health::default();
+        let t = SessionTelemetry {
+            is_wireless: 1,
+            buffer_frames: 512,
+            ..Default::default()
+        };
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(1536), 1536);
+        assert_eq!(h.tune(&mut tuner, &t, 512, 0), Some(2304));
+        for n in [0, 100_000, 100_000] {
+            assert_eq!(h.tune(&mut tuner, &t, 0, n), None);
+        }
+    }
+}

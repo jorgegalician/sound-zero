@@ -65,65 +65,7 @@ static void publish_clock_if_due(sz_ca_session_t *s, const AudioTimeStamp *out_t
     s->last_publish_host = out_time->mHostTime;
 }
 
-static void read_system_ring(sz_ca_session_t *s, int64_t start, uint32_t frames) {
-    sz_shared_block_t *b = s->block;
-    const int64_t write_end =
-        atomic_load_explicit((const _Atomic int64_t *)&b->driver.write_end, memory_order_acquire);
-    const bool running =
-        atomic_load_explicit((const _Atomic uint32_t *)&b->driver.io_running, memory_order_acquire) != 0;
-
-    if (running && (!s->was_running || write_end < s->prev_write_end ||
-                    (write_end - s->prev_write_end) > 16384)) {
-        s->settle_frames = (int64_t)s->sample_rate;
-    }
-    s->was_running = running;
-    s->prev_write_end = write_end;
-    const bool settling = s->settle_frames > 0;
-    if (settling) s->settle_frames -= (int64_t)frames;
-
-    if (running && !settling) {
-        const int64_t margin = write_end - (start + (int64_t)frames);
-        int64_t cur = atomic_load_explicit(&s->min_margin_frames, memory_order_relaxed);
-        while (margin < cur &&
-               !atomic_compare_exchange_weak_explicit(&s->min_margin_frames, &cur, margin,
-                                                      memory_order_relaxed, memory_order_relaxed)) {}
-        if (margin < 0) atomic_fetch_add_explicit(&s->late_callbacks, 1ull, memory_order_relaxed);
-    }
-
-    int64_t lo = write_end - (int64_t)SZ_RING_FRAMES;
-    if (lo < start) lo = start;
-    if (lo > start + (int64_t)frames) lo = start + (int64_t)frames;
-    int64_t hi = start + (int64_t)frames;
-    if (hi > write_end) hi = write_end;
-    if (hi < lo) hi = lo;
-
-    const uint32_t head = (uint32_t)(lo - start);
-    const uint32_t valid = (uint32_t)(hi - lo);
-    if (head > 0) {
-        memset(s->sys_l, 0, (size_t)head * sizeof(float));
-        memset(s->sys_r, 0, (size_t)head * sizeof(float));
-    }
-    const uint32_t mask = SZ_RING_FRAMES - 1u;
-    for (uint32_t done = 0; done < valid;) {
-        const uint32_t idx = (uint32_t)(lo + (int64_t)done) & mask;
-        uint32_t run = valid - done;
-        if (run > SZ_RING_FRAMES - idx) run = SZ_RING_FRAMES - idx;
-        const float *src = &b->ring[(size_t)idx * SZ_CHANNELS];
-        for (uint32_t f = 0; f < run; ++f) {
-            s->sys_l[head + done + f] = src[2u * f];
-            s->sys_r[head + done + f] = src[2u * f + 1u];
-        }
-        done += run;
-    }
-    const uint32_t tail = frames - head - valid;
-    if (tail > 0) {
-        memset(&s->sys_l[head + valid], 0, (size_t)tail * sizeof(float));
-        memset(&s->sys_r[head + valid], 0, (size_t)tail * sizeof(float));
-    }
-    if (running && !settling && valid < frames) {
-        atomic_fetch_add_explicit(&s->silent_frames, (uint64_t)(frames - valid), memory_order_relaxed);
-    }
-}
+#include "sz_ca_ring.h"
 
 static void capture_hardware_inputs(sz_ca_session_t *s, const AudioBufferList *in, uint32_t frames) {
     for (uint32_t i = 0; i < s->hw_in_count; ++i) {
@@ -158,24 +100,40 @@ static void capture_hardware_inputs(sz_ca_session_t *s, const AudioBufferList *i
 static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
                            const AudioTimeStamp *in_time, AudioBufferList *out,
                            const AudioTimeStamp *out_time, void *ctx) {
+    const uint64_t entry = mach_absolute_time();
     (void)dev; (void)now; (void)in_time;
     sz_ca_session_t *s = (sz_ca_session_t *)ctx;
     if (!s || !out) return noErr;
     for (UInt32 i = 0; i < out->mNumberBuffers; ++i) {
         if (out->mBuffers[i].mData) memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
     }
-    if (!s->block || s->out_map_count < 2 || !out_time || !isfinite(out_time->mSampleTime) ||
+    if (!s->block || s->out_map_count < 2 || !out_time ||
+        !(out_time->mFlags & kAudioTimeStampSampleTimeValid) ||
+        !(out_time->mFlags & kAudioTimeStampHostTimeValid) || !isfinite(out_time->mSampleTime) ||
         out_time->mSampleTime < -4.5e15 || out_time->mSampleTime > 4.5e15) {
+        atomic_fetch_add(&s->invalid_blocks, 1);
         return noErr;
     }
 
+    if (s->had_sample && (out_time->mSampleTime < s->next_sample ||
+                          out_time->mHostTime < s->last_output_host)) s->have_first_clock = false;
+    s->last_output_host = out_time->mHostTime;
     publish_clock_if_due(s, out_time);
 
     const sz_chan_map_t m0 = s->out_map[0];
     if (m0.buffer_idx >= out->mNumberBuffers || m0.stride == 0) return noErr;
     uint32_t frames = out->mBuffers[m0.buffer_idx].mDataByteSize / ((uint32_t)sizeof(float) * m0.stride);
     if (frames == 0) return noErr;
-    if (frames > SZ_MAX_BLOCK_FRAMES) frames = SZ_MAX_BLOCK_FRAMES;
+    if (frames > atomic_load(&s->max_block_frames)) atomic_store(&s->max_block_frames, frames);
+    if (frames < atomic_load(&s->min_block_frames)) atomic_store(&s->min_block_frames, frames);
+    if (frames > SZ_MAX_BLOCK_FRAMES) {
+        atomic_fetch_add(&s->invalid_blocks, 1);
+        return noErr;
+    }
+    const int64_t sample = (int64_t)out_time->mSampleTime;
+    if (s->had_sample && sample != s->next_sample) atomic_fetch_add(&s->output_gaps, 1);
+    s->had_sample = true;
+    s->next_sample = sample + frames;
 
     read_system_ring(s, (int64_t)out_time->mSampleTime, frames);
     capture_hardware_inputs(s, in, frames);
@@ -211,11 +169,20 @@ static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
             }
         }
     }
+    const uint64_t exit_ticks = mach_absolute_time();
+    const uint64_t render = exit_ticks - entry;
+    const uint64_t us = (uint64_t)((double)render * 1e6 / s->ticks_per_sec);
+    if (us > atomic_load(&s->max_render_us)) atomic_store(&s->max_render_us, us);
+    if (render > frames * s->nominal_tpf) atomic_fetch_add(&s->render_overruns, 1);
+    if (exit_ticks >= out_time->mHostTime) atomic_fetch_add(&s->deadline_misses, 1);
+    const uint64_t slack = exit_ticks < out_time->mHostTime ? out_time->mHostTime - exit_ticks : 0;
+    const uint64_t slack_us = (uint64_t)(slack * (1e6 / s->ticks_per_sec));
+    if (slack_us < atomic_load(&s->min_slack_us)) atomic_store(&s->min_slack_us, slack_us);
     atomic_fetch_add_explicit(&s->callbacks, 1ull, memory_order_relaxed);
     return noErr;
 }
 
-int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_frames,
+int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_frames, bool protect_clients,
                             const uint16_t *hw_in_left_channels, uint32_t hw_in_count,
                             sz_rt_process_fn_t rt_callback, void *rt_ctx,
                             sz_ca_session_t **out_session) {
@@ -224,11 +191,14 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
 
     sz_ca_session_t *s = (sz_ca_session_t *)calloc(1, sizeof(*s));
     if (!s) return -3;
+    s->protect_clients = protect_clients;
     s->device_id = dev;
     s->rt_callback = rt_callback;
     s->rt_ctx = rt_ctx;
     s->hw_in_count = hw_in_count > SZ_MAX_HW_INPUTS ? SZ_MAX_HW_INPUTS : hw_in_count;
     for (uint32_t i = 0; i < s->hw_in_count; ++i) s->hw_in_lefts[i] = hw_in_left_channels[i];
+    atomic_store(&s->min_slack_us, UINT64_MAX);
+    atomic_store(&s->min_block_frames, UINT64_MAX);
     atomic_store(&s->min_margin_frames, INT64_MAX);
 
     const int32_t attach_res = sz_link_attach_block(s, NULL);
@@ -251,8 +221,12 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
     }
 
     UInt32 transport = 0;
-    sz_ca_get_prop(dev, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal,
-                   &transport, sizeof(transport));
+    if (!sz_ca_get_prop(dev, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal,
+                        &transport, sizeof(transport))) {
+        sz_link_detach_block(s);
+        free(s);
+        return -14;
+    }
     const bool keep_own_buf = (transport == kAudioDeviceTransportTypeBluetooth ||
                                transport == kAudioDeviceTransportTypeBluetoothLE ||
                                transport == kAudioDeviceTransportTypeAirPlay);
@@ -266,13 +240,18 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
         (void)AudioObjectSetPropertyData(dev, &ba, 0, NULL, sizeof(want), &want);
     }
 
-    Float64 rate = 48000.0;
+    Float64 rate = 0;
     sz_ca_get_prop(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
                    &rate, sizeof(rate));
-    UInt32 actual_buf = 64;
+    UInt32 actual_buf = 0;
     sz_ca_get_prop(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal,
                    &actual_buf, sizeof(actual_buf));
-    s->sample_rate = rate > 0.0 ? rate : 48000.0;
+    if (!(rate >= 8000 && rate <= 192000) || !actual_buf || actual_buf > SZ_MAX_BLOCK_FRAMES) {
+        sz_link_detach_block(s);
+        free(s);
+        return -14;
+    }
+    s->sample_rate = rate;
     s->buffer_frames = actual_buf > 0 ? actual_buf : 64u;
 
     UInt32 hw_dev_lat = 0, hw_safety = 0;
@@ -292,9 +271,14 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
             kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
             kAudioObjectPropertyElementMain};
         Float64 want_r = s->sample_rate;
-        (void)AudioObjectSetPropertyData(drv_dev, &ra, 0, NULL, sizeof(want_r), &want_r);
+        if (AudioObjectSetPropertyData(drv_dev, &ra, 0, NULL, sizeof(want_r), &want_r) != noErr &&
+            atomic_load((_Atomic uint64_t *)&s->block->driver.sample_rate_bits) != f64_to_bits(want_r)) {
+            sz_link_detach_block(s);
+            free(s);
+            return -15;
+        }
     }
-    uint32_t init_safety = s->buffer_frames + (keep_own_buf ? 384u : 32u);
+    uint32_t init_safety = s->buffer_frames + (keep_own_buf ? (uint32_t)ceil(rate * 1024.0 / 48000.0) : 32u);
     if (init_safety > SZ_MAX_SAFETY_OFFSET_FRAMES) init_safety = SZ_MAX_SAFETY_OFFSET_FRAMES;
     atomic_store_explicit((_Atomic uint32_t *)&s->block->app.requested_safety_frames,
                           init_safety, memory_order_release);
@@ -323,6 +307,10 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
     return 0;
 }
 
+void sz_ca_session_protect_clients(sz_ca_session_t *s, bool enabled) {
+    atomic_store((_Atomic uint32_t *)&s->block->app.protect_clients, enabled);
+}
+
 void sz_ca_session_stop(sz_ca_session_t *s) {
     if (!s) return;
     sz_ca_remove_listeners(s);
@@ -345,12 +333,13 @@ void sz_ca_session_set_requested_safety(sz_ca_session_t *s, uint32_t safety_fram
 void sz_ca_session_set_plugin_latency(sz_ca_session_t *s, uint32_t plugin_latency_frames) {
     if (!s || !s->block) return;
     atomic_store_explicit((_Atomic uint32_t *)&s->block->app.reported_latency_frames,
+                          plugin_latency_frames >= 65536u ? 65536u :
                           s->hw_latency_frames + plugin_latency_frames, memory_order_release);
+    atomic_store(&s->plugin_latency_frames, plugin_latency_frames);
 }
 
-uint32_t sz_ca_session_take_world_events(sz_ca_session_t *s) {
-    if (!s) return 0;
-    return atomic_exchange_explicit(&s->world_event_flags, 0u, memory_order_acq_rel);
+uint32_t sz_ca_session_take_shortfall(sz_ca_session_t *s) {
+    return atomic_exchange(&s->shortfall, 0);
 }
 
 void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *s, sz_ca_telemetry_t *out) {
@@ -360,12 +349,29 @@ void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *s, sz_ca_telemetry_
     out->late_callbacks = atomic_load_explicit(&s->late_callbacks, memory_order_relaxed);
     out->silent_frames = atomic_load_explicit(&s->silent_frames, memory_order_relaxed);
     out->min_margin_frames = atomic_load_explicit(&s->min_margin_frames, memory_order_relaxed);
+    for (unsigned i = 0; i < 16; ++i) out->margin_histogram[i] = atomic_load(&s->margin_histogram[i]);
+    out->active_callbacks = atomic_load(&s->active_callbacks);
+    out->startup_missing_frames = atomic_load(&s->startup_missing_frames);
+    out->invalid_blocks = atomic_load(&s->invalid_blocks);
+    out->output_gaps = atomic_load(&s->output_gaps);
+    out->overloads = atomic_load(&s->overloads);
+    out->render_overruns = atomic_load(&s->render_overruns);
+    out->max_render_us = atomic_load(&s->max_render_us);
+    out->max_block_frames = atomic_load(&s->max_block_frames);
+    out->min_block_frames = out->callbacks ? atomic_load(&s->min_block_frames) : 0;
+    out->plugin_latency_frames = atomic_load(&s->plugin_latency_frames);
+    out->deadline_misses = atomic_load(&s->deadline_misses);
+    out->min_slack_us = out->callbacks ? atomic_load(&s->min_slack_us) : 0;
     out->sample_rate = s->sample_rate;
     out->buffer_frames = s->buffer_frames;
     out->input_channel_count = s->in_map_count;
     out->output_channel_count = s->out_map_count;
     out->is_wireless = s->is_wireless ? 1u : 0u;
     if (s->block) {
+        uint64_t bits = atomic_load((_Atomic uint64_t *)&s->block->driver.sample_rate_bits);
+        memcpy(&out->driver_sample_rate, &bits, sizeof(bits));
+        out->clock_retries = atomic_load((_Atomic uint64_t *)&s->block->driver.clock_retries);
+        out->clock_resets = atomic_load((_Atomic uint64_t *)&s->block->driver.clock_resets);
         out->applied_safety_frames = atomic_load_explicit(
             (const _Atomic uint32_t *)&s->block->driver.applied_safety_frames, memory_order_acquire);
         out->requested_safety_frames = atomic_load_explicit(

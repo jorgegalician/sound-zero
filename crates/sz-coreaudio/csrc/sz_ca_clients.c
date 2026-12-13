@@ -1,6 +1,6 @@
 /*
  * Sound Zero — per-app levels and gains over the driver's client table, and pid -> app identity.
- * Thread: Main thread (UI tick). Reads driver-written slot fields atomically; writes only the
+ * Threads: UI (peaks), gain worker (gain writes). Reads driver-written slot fields atomically; writes only the
  * app-owned `gain_bits` / `gain_generation`.
  */
 
@@ -21,7 +21,7 @@ static float take_peak(uint32_t *bits) {
     return (v >= 0.0f && v <= 64.0f) ? v : 0.0f;
 }
 
-uint32_t sz_ca_session_take_clients(sz_ca_session_t *s, sz_ca_client_t *out, uint32_t max) {
+uint32_t sz_ca_session_take_clients(sz_ca_session_t *s, sz_ca_client_t *out, uint32_t max, bool peaks) {
     if (!s || !s->block || !out) return 0;
     uint32_t n = 0;
     for (uint32_t i = 0; i < SZ_MAX_CLIENTS && n < max; ++i) {
@@ -34,14 +34,16 @@ uint32_t sz_ca_session_take_clients(sz_ca_session_t *s, sz_ca_client_t *out, uin
             .generation = atomic_load_explicit((_Atomic uint32_t *)&slot->generation,
                                                memory_order_relaxed),
             .pid = atomic_load_explicit((_Atomic int32_t *)&slot->pid, memory_order_relaxed),
-            .peak_left = take_peak(&slot->peak_left_bits),
-            .peak_right = take_peak(&slot->peak_right_bits),
+            .peak_left = peaks ? take_peak(&slot->peak_left_bits) : 0,
+            .peak_right = peaks ? take_peak(&slot->peak_right_bits) : 0,
             .gain_generation = atomic_load_explicit((_Atomic uint32_t *)&slot->gain_generation,
                                                     memory_order_relaxed),
         };
         const uint32_t g = atomic_load_explicit((_Atomic uint32_t *)&slot->gain_bits,
                                                 memory_order_relaxed);
         memcpy(&out[n].gain, &g, sizeof(g));
+        if (atomic_load((_Atomic uint32_t *)&slot->client_id) != id ||
+            atomic_load((_Atomic uint32_t *)&slot->generation) != out[n].generation) continue;
         n += 1;
     }
     return n;
@@ -72,11 +74,10 @@ bool sz_ca_app_identity(int32_t pid, sz_ca_app_identity_t *out) {
     memset(out, 0, sizeof(*out));
     typedef pid_t (*responsible_fn)(pid_t);
     static responsible_fn responsible = NULL;
-    static bool looked_up = false;
-    if (!looked_up) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
         responsible = (responsible_fn)dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
-        looked_up = true;
-    }
+    });
     const pid_t owner = responsible ? responsible(pid) : pid;
     char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
     if (proc_pidpath(owner > 0 ? owner : pid, path, sizeof(path)) <= 0 &&

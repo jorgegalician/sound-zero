@@ -83,6 +83,32 @@ pub(crate) struct TelemetryDto {
     driver_holding: bool,
     driver_io_running: bool,
     is_wireless: bool,
+    active_callbacks: u64,
+    startup_missing_frames: u64,
+    invalid_blocks: u64,
+    output_gaps: u64,
+    overloads: u64,
+    render_overruns: u64,
+    max_render_us: u64,
+    max_block_frames: u64,
+    min_block_frames: u64,
+    clock_retries: u64,
+    clock_resets: u64,
+    plugin_latency_frames: u64,
+    deadline_misses: u64,
+    min_slack_us: u64,
+    margin_histogram: [u64; 16],
+    driver_sample_rate: f64,
+    session_id: u64,
+    recovery_count: u64,
+    total_missing_frames: u64,
+    total_invalid_blocks: u64,
+    total_deadline_misses: u64,
+    total_output_gaps: u64,
+    main_latency_frames: u64,
+    silent_frames: u64,
+    requested_safety_frames: u32,
+    min_margin_frames: i64,
 }
 
 impl TelemetryDto {
@@ -96,6 +122,32 @@ impl TelemetryDto {
             driver_holding: t.driver_holding != 0,
             driver_io_running: t.driver_io_running != 0,
             is_wireless: t.is_wireless != 0,
+            active_callbacks: t.active_callbacks,
+            startup_missing_frames: t.startup_missing_frames,
+            invalid_blocks: t.invalid_blocks,
+            output_gaps: t.output_gaps,
+            overloads: t.overloads,
+            render_overruns: t.render_overruns,
+            max_render_us: t.max_render_us,
+            max_block_frames: t.max_block_frames,
+            min_block_frames: t.min_block_frames,
+            clock_retries: t.clock_retries,
+            clock_resets: t.clock_resets,
+            plugin_latency_frames: t.plugin_latency_frames,
+            deadline_misses: t.deadline_misses,
+            min_slack_us: t.min_slack_us,
+            margin_histogram: t.margin_histogram,
+            driver_sample_rate: t.driver_sample_rate,
+            session_id: t.session_id,
+            recovery_count: t.recovery_count,
+            total_missing_frames: t.total_missing_frames,
+            total_invalid_blocks: t.total_invalid_blocks,
+            total_deadline_misses: t.total_deadline_misses,
+            total_output_gaps: t.total_output_gaps,
+            main_latency_frames: t.main_latency_frames,
+            silent_frames: t.silent_frames,
+            requested_safety_frames: t.requested_safety_frames,
+            min_margin_frames: t.min_margin_frames,
         }
     }
 }
@@ -127,7 +179,7 @@ pub(crate) fn collect_device_dtos() -> Vec<DeviceDto> {
         .map(|d| DeviceDto {
             uid: d.uid,
             name: d.name,
-            output_channels: d.output_channels,
+            output_channels: d.output_channels.min(32),
             input_channels: d.input_channels,
             output_pair_names: d.output_pair_names,
             input_pair_names: d.input_pair_names,
@@ -178,6 +230,9 @@ impl DeviceCache {
 /// What the `SwiftUI` host has already received, so UI ticks can omit unchanged sections.
 #[derive(Debug, Default)]
 pub(crate) struct UiSync {
+    pub(crate) storage_error: Option<String>,
+    pub(crate) command_error: Option<String>,
+    pub(crate) pending_save: Option<Instant>,
     pub(crate) cache: DeviceCache,
     sent_state: Option<AppState>,
     sent_device_revision: u64,
@@ -192,6 +247,14 @@ pub(crate) fn build_tick_json(
     quit_requested: bool,
     delta: bool,
 ) -> Option<String> {
+    if delta
+        && sync
+            .pending_save
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(300))
+    {
+        sync.storage_error = crate::schema::persist_state(controller.state()).err();
+        sync.pending_save = None;
+    }
     let snap = if delta {
         controller.tick()
     } else {
@@ -214,6 +277,13 @@ pub(crate) fn build_tick_json(
     let send_devices = !delta || sync.sent_device_revision != sync.cache.revision;
     if delta {
         if send_state {
+            if sync
+                .sent_state
+                .as_ref()
+                .is_some_and(|old| old.learned_safety_offsets != state.learned_safety_offsets)
+            {
+                sync.pending_save = Some(Instant::now());
+            }
             sync.sent_state = Some(state.clone());
         }
         sync.sent_device_revision = sync.cache.revision;
@@ -250,7 +320,10 @@ pub(crate) fn build_tick_json(
             })
             .collect(),
         recovery_events: snap.recovery_events,
-        last_error: snap.last_error,
+        last_error: snap
+            .last_error
+            .or_else(|| sync.storage_error.clone())
+            .or_else(|| sync.command_error.clone()),
         driver_installed: sync.cache.driver_installed,
         quit_requested,
     };

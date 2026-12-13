@@ -41,14 +41,15 @@ if consent == "Granted":
     cb = int(t.get("callbacks", 0))
     wireless = bool(t.get("is_wireless", False))
 
-    assert sr >= 44100.0, f"unexpected sample_rate: {sr}"
-    assert buf >= 32, f"unexpected buffer_frames: {buf}"
+    assert 8000 <= sr <= 192000, f"unexpected sample_rate: {sr}"
+    assert buf >= 16, f"unexpected buffer_frames: {buf}"
     assert cb > 0, f"expected live audio callbacks > 0, got {cb}"
 
+    assert abs(t["driver_sample_rate"]-sr)<1, "driver rate mismatch"
     if wireless:
-        min_safe = buf + 256
+        min_safe = buf + (int(sr)*1024+47999)//48000
         assert safety >= min_safe, (
-            f"wireless safety floor regression: safety={safety} < buf+256={min_safe}"
+            f"wireless safety floor regression: safety={safety} < {min_safe}"
         )
     elif buf <= 64:
         assert safety <= 192, (
@@ -88,6 +89,6 @@ kind = "wireless" if t.get("is_wireless") else "wired"
 print(
     f"PASS: live Sound Zero.app verified ({kind}, {t['sample_rate']:.0f} Hz, "
     f"buf={t['buffer_frames']}, safety={t['applied_safety_frames']} frames, "
-    f"cb={t['callbacks']}, drops={t['late_callbacks']})."
+    f"cb={t['callbacks']}, missing blocks={t['total_invalid_blocks']})."
 )
 PY

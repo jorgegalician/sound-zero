@@ -37,6 +37,8 @@ typedef struct sz_clock_state {
     uint64_t seed;
     uint32_t last_epoch;
     bool was_slaved;
+    double last_sample, anchor_sample, anchor_tpf;
+    uint64_t last_host, anchor_host, retries, resets;
 } sz_clock_state_t;
 
 typedef struct sz_zero_timestamp {
@@ -73,10 +75,10 @@ void sz_ring_write_mix(sz_shared_block_t *block, int64_t start_sample, const flo
 
 /* Per-app gain & peaks for one HAL client's interleaved stereo buffer (IO thread, lock-free).
  * The gain (clamped to 0..1, so a client is never amplified) applies only while the app set it
- * for this `generation`; otherwise the client plays at unity. Peaks are the client's own level,
+ * for this `generation`; otherwise the client waits muted. Peaks are the client's own level,
  * before the gain (D18). */
 void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *interleaved_stereo,
-                     uint32_t frames);
+                     uint32_t frames, bool protect);
 
 /* Volume control: scalar 0..1 <-> dB on a square-root taper over -64..0 dB. Never applied to audio. */
 #define SZ_VOLUME_MIN_DB (-64.0f)
@@ -99,6 +101,7 @@ extern double g_ticks_per_sec;
 extern sz_block_table_t g_blocks;
 extern _Atomic(double) g_rate;
 extern _Atomic(uint32_t) g_safety;
+extern _Atomic(bool) g_safety_pending;
 extern _Atomic(uint32_t) g_latency;
 extern _Atomic(bool) g_hidden;
 extern _Atomic(uint32_t) g_zero_period;

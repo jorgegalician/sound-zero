@@ -15,16 +15,18 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
 
 static char g_sentinel_path[1024];
+static _Atomic(pthread_t) g_render_thread;
 static _Atomic(const char *) g_rt_plugin_id = NULL;
 
 static void sz_crash_signal_handler(int sig) {
     const char *id = atomic_load_explicit(&g_rt_plugin_id, memory_order_acquire);
-    if (id != NULL && id[0] != '\0' && g_sentinel_path[0] != '\0') {
+    if (id != NULL && atomic_load(&g_render_thread) == pthread_self() && id[0] != '\0' && g_sentinel_path[0] != '\0') {
         size_t len = 0;
         while (len < 255 && id[len] != '\0') {
             ++len;
@@ -66,5 +68,6 @@ void sz_crash_guard_init(const char *sentinel_path) {
 }
 
 void sz_crash_guard_set_rt_plugin(const char *plugin_id) {
+    if (plugin_id) atomic_store_explicit(&g_render_thread, pthread_self(), memory_order_relaxed);
     atomic_store_explicit(&g_rt_plugin_id, plugin_id, memory_order_release);
 }

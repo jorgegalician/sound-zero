@@ -11,6 +11,10 @@ func check(_ ok: Bool, _ what: String, line: Int = #line) {
     }
 }
 
+check(!MenuBarMeterPolicy.isOverFullScale(-0.1), "near-full-scale peaks stay neutral")
+check(!MenuBarMeterPolicy.isOverFullScale(0), "0 dBFS must not trigger or extend the red hold")
+check(MenuBarMeterPolicy.isOverFullScale(0.000001), "even a small peak above 0 dBFS triggers red")
+
 func item(_ name: String, _ vendor: String = "Vendor") -> PluginCatalogItem {
     PluginCatalogItem(id: name, name: name, vendor: vendor, format: "AudioUnit", bundle_path: "")
 }
@@ -51,7 +55,7 @@ let t0 = Date(timeIntervalSince1970: 1_000)
 check(TickPolicy.interval(panelVisible: true, now: t0, boostUntil: .distantPast) == 0.05, "open → 20 Hz")
 check(TickPolicy.interval(panelVisible: false, now: t0, boostUntil: .distantPast) == 0.5, "closed → 2 Hz")
 check(TickPolicy.interval(panelVisible: false, now: t0, boostUntil: .distantPast, appVolumesSet: true) == 0.1,
-      "closed with an app turned down → 10 Hz, so new clients get their volume within 100 ms")
+      "closed with an app turned down → 10 Hz, for app meter updates")
 check(TickPolicy.interval(panelVisible: true, now: t0, boostUntil: .distantPast, appVolumesSet: true) == 0.05,
       "open stays 20 Hz")
 let boosted = TickPolicy.boostUntil(previous: .distantPast, now: t0, lateBefore: 4, lateNow: 5)

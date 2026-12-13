@@ -1,5 +1,5 @@
 //! Per-app (HAL client) levels and gains through the driver's client table, and pid -> app.
-//! Thread: Main thread only.
+//! Main thread for UI snapshots, gain worker for resolving new clients.
 
 use crate::{AudioSession, RawSession};
 use core::ffi::c_char;
@@ -24,7 +24,12 @@ struct RawAppIdentity {
 }
 
 unsafe extern "C" {
-    fn sz_ca_session_take_clients(session: *mut RawSession, out: *mut RawClient, max: u32) -> u32;
+    fn sz_ca_session_take_clients(
+        session: *mut RawSession,
+        out: *mut RawClient,
+        max: u32,
+        peaks: bool,
+    ) -> u32;
     fn sz_ca_session_set_client_gain(
         session: *mut RawSession,
         slot: u32,
@@ -45,7 +50,7 @@ pub struct ClientLevel {
     pub pid: i32,
     pub peak_left: f32,
     pub peak_right: f32,
-    /// The gain the driver applies to this client now (1 until the app sets one for it).
+    /// Target gain, including the protected startup mute.
     pub applied_gain: f32,
 }
 
@@ -63,7 +68,7 @@ impl AudioSession {
     pub fn take_clients(&mut self) -> Vec<ClientLevel> {
         let mut raw = [RawClient::default(); sz_protocol::MAX_CLIENTS as usize];
         let n = unsafe {
-            sz_ca_session_take_clients(self.raw, raw.as_mut_ptr(), sz_protocol::MAX_CLIENTS)
+            sz_ca_session_take_clients(self.raw, raw.as_mut_ptr(), sz_protocol::MAX_CLIENTS, true)
         };
         raw.iter()
             .take(n as usize)
@@ -75,6 +80,8 @@ impl AudioSession {
                 peak_right: c.peak_right,
                 applied_gain: if c.gain_generation == c.generation {
                     c.gain
+                } else if self.gains.protected {
+                    0.0
                 } else {
                     1.0
                 },
@@ -82,10 +89,19 @@ impl AudioSession {
             .collect()
     }
 
-    /// Sets the gain (0..1, clamped again by the driver) for the client in `slot` while it is
-    /// still `generation`.
-    pub fn set_client_gain(&mut self, slot: u32, generation: u32, gain: f32) {
-        unsafe { sz_ca_session_set_client_gain(self.raw, slot, generation, gain.clamp(0.0, 1.0)) }
+    pub(crate) fn gains_failed(&self) -> bool {
+        self.gains.protected
+            && self
+                .gains
+                .thread
+                .as_ref()
+                .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
+    pub(crate) fn update_gains(&mut self, state: &sz_model::AppState) {
+        let enabled = !state.app_volumes.is_empty();
+        self.protect_clients(enabled);
+        self.gains.update(self.raw, &state.app_volumes);
     }
 }
 
@@ -175,5 +191,94 @@ mod tests {
         let path_id = app_identity_for_id("path:/Applications/Foo Bar.app");
         assert!(path_id.is_some_and(|p| p.name == "Foo Bar"
             && p.bundle_path.as_deref() == Some("/Applications/Foo Bar.app")));
+    }
+}
+
+// A new HAL client must not wait on a busy SwiftUI main thread for its saved gain.
+// The worker owns no session resources. AudioSession joins it before detaching.
+type Volumes = std::collections::BTreeMap<String, sz_model::AppVolume>;
+#[derive(Default, Debug)]
+pub(super) struct GainWorker {
+    protected: bool,
+    tx: Option<std::sync::mpsc::Sender<Volumes>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+struct ClientTable(*mut RawSession);
+// SAFETY: accesses only the stable mapping and atomic client fields, has one gain
+// writer, and is joined before the mapping can be unmapped. Never drains peaks.
+unsafe impl Send for ClientTable {}
+impl ClientTable {
+    fn run(self, rx: &std::sync::mpsc::Receiver<Volumes>) {
+        use std::sync::mpsc::RecvTimeoutError;
+        let mut volumes = Volumes::new();
+        let mut clients = [RawClient::default(); sz_protocol::MAX_CLIENTS as usize];
+        let mut identities = std::collections::HashMap::new();
+        loop {
+            let update = if volumes.is_empty() {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(std::time::Duration::from_millis(10))
+            };
+            match update {
+                Err(RecvTimeoutError::Disconnected) => break,
+                Ok(next) => volumes = rx.try_iter().last().unwrap_or(next),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let n = unsafe {
+                sz_ca_session_take_clients(
+                    self.0,
+                    clients.as_mut_ptr(),
+                    sz_protocol::MAX_CLIENTS,
+                    false,
+                )
+            };
+            for c in clients.iter().take(n as usize) {
+                let gain = if volumes.is_empty() {
+                    1.0
+                } else {
+                    let entry = identities.entry(c.slot).or_insert((0, String::new()));
+                    if entry.0 != c.generation {
+                        let Some(id) = app_identity(c.pid) else {
+                            continue;
+                        };
+                        *entry = (c.generation, id.app_id);
+                    }
+                    volumes
+                        .get(&entry.1)
+                        .copied()
+                        .map_or(1.0, crate::controller::apps::app_gain)
+                };
+                if c.gain_generation != c.generation || c.gain.to_bits() != gain.to_bits() {
+                    unsafe {
+                        sz_ca_session_set_client_gain(self.0, c.slot, c.generation, gain);
+                    }
+                }
+            }
+        }
+    }
+}
+impl GainWorker {
+    fn update(&mut self, raw: *mut RawSession, volumes: &Volumes) {
+        self.protected = !volumes.is_empty();
+        if self.tx.is_none() && self.protected {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let table = ClientTable(raw);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("Sound Zero client gains".to_owned())
+                .spawn(move || table.run(&rx))
+            {
+                self.thread = Some(handle);
+                self.tx = Some(tx);
+            }
+        }
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(volumes.clone());
+        }
+    }
+    pub(super) fn stop(&mut self) {
+        self.tx = None;
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }

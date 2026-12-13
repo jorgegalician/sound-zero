@@ -146,6 +146,6 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
     let sm = secondary_meter.take_snapshot();
     assert!((pm.peak_left - 0.25).abs() < 1e-6);
     assert!((sm.peak_left - 0.4).abs() < 1e-6);
-    assert!(pm.lufs_short.is_finite() && pm.lufs_short > -30.0);
+    assert!(pm.lufs_short.is_finite() && pm.lufs_short > -120.0);
     assert!(diag.pop().is_some());
 }

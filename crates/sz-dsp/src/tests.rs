@@ -96,10 +96,19 @@ fn ring_inspect_safety_tuner_and_meter_exact_boundaries() {
     let (wired_init, wired_min) = compute_safety_floor(64, false);
     assert_eq!((wired_init.frames(), wired_min), (96, 80));
     let (bt_init, bt_min) = compute_safety_floor(512, true);
-    assert_eq!((bt_init.frames(), bt_min), (896, 768));
-    // Even a stale learned 80-frame offset is clamped up to 768 on wireless
+    assert_eq!((bt_init.frames(), bt_min), (1536, 1536));
+    // Even a stale learned 80-frame offset is clamped up to 1536 on wireless
     let bt_tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), bt_min);
-    assert_eq!(bt_tuner.current().frames(), 768);
+    assert_eq!(bt_tuner.current().frames(), 1536);
+
+    for (hz, frames, expected) in [
+        (44_100, 512, 1453),
+        (96_000, 1024, 3072),
+        (192_000, 4096, 8192),
+    ] {
+        let (initial, floor) = crate::safety_for_rate(frames, true, SampleRate::clamp(hz));
+        assert_eq!((initial.frames(), floor), (expected, expected));
+    }
 
     // StereoMeterState: reset_peaks clears peaks and silence decays EMA downward
     let mut meter = StereoMeterState::new(SampleRate::HZ_48000);

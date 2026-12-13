@@ -119,3 +119,41 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 }
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn child_signal_is_attributed_only_to_its_render_thread() -> Result<(), String> {
+        if let Some(dir) = std::env::var_os("SZ_TEST_SIGNAL_DIR") {
+            install_rt_crash_guard(Path::new(&dir));
+            let _guard = RtPluginExecGuard::enter(c"au:test");
+            if std::env::var_os("SZ_TEST_OTHER_THREAD").is_some() {
+                let _ = std::thread::spawn(|| std::process::abort()).join();
+            }
+            std::process::abort();
+        }
+        let dir = std::env::temp_dir().join(format!("sz-signal-{}", std::process::id()));
+        for other in [false, true] {
+            let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+            cmd.args([
+                "--exact",
+                "safe_mode::signal_tests::child_signal_is_attributed_only_to_its_render_thread",
+            ])
+            .env("SZ_TEST_SIGNAL_DIR", &dir)
+            .env_remove("SZ_TEST_OTHER_THREAD");
+            if other {
+                cmd.env("SZ_TEST_OTHER_THREAD", "1");
+            }
+            let result = cmd.output().map_err(|e| e.to_string())?;
+            assert!(!result.status.success());
+            assert_eq!(
+                take_crashed_plugin_id(&dir).as_deref(),
+                (!other).then_some("au:test")
+            );
+        }
+        Ok(())
+    }
+}

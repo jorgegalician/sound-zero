@@ -84,6 +84,7 @@ unsafe impl Sync for BackendHandle {}
 pub struct HostedPlugin {
     descriptor: PluginDescriptor,
     rt_id: CString,
+    faulted: std::sync::atomic::AtomicBool,
     handle: BackendHandle,
 }
 
@@ -127,6 +128,7 @@ impl HostedPlugin {
                 Ok(Self {
                     descriptor: desc.clone(),
                     rt_id,
+                    faulted: std::sync::atomic::AtomicBool::new(false),
                     handle: BackendHandle::Au(raw),
                 })
             }
@@ -159,6 +161,7 @@ impl HostedPlugin {
                 Ok(Self {
                     descriptor: desc.clone(),
                     rt_id,
+                    faulted: std::sync::atomic::AtomicBool::new(false),
                     handle: BackendHandle::Vst3(raw),
                 })
             }
@@ -275,21 +278,7 @@ pub struct SharedHostedProcessor(pub std::sync::Arc<HostedPlugin>);
 
 impl AudioProcessor for SharedHostedProcessor {
     fn process_rt(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let frames = left.len().min(right.len());
-        #[allow(clippy::cast_possible_truncation)]
-        let n = frames as u32;
-        if n == 0 {
-            return;
-        }
-        let _rt_guard = crate::safe_mode::RtPluginExecGuard::enter(&self.0.rt_id);
-        match self.0.handle {
-            BackendHandle::Au(inst) => unsafe {
-                sz_au_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n);
-            },
-            BackendHandle::Vst3(inst) => unsafe {
-                sz_vst3_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n);
-            },
-        }
+        self.0.render(left, right);
     }
 
     fn latency_frames(&self) -> u32 {
@@ -297,26 +286,40 @@ impl AudioProcessor for SharedHostedProcessor {
     }
 }
 
-impl AudioProcessor for HostedPlugin {
-    fn process_rt(&mut self, left: &mut [f32], right: &mut [f32]) {
+impl HostedPlugin {
+    pub fn faulted(&self) -> bool {
+        self.faulted.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn render(&self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
         #[allow(clippy::cast_possible_truncation)]
         let n = frames as u32;
-        if n == 0 {
+        if n == 0 || self.faulted() {
             return;
         }
         let _rt_guard = crate::safe_mode::RtPluginExecGuard::enter(&self.rt_id);
-        match self.handle {
+        let ok = match self.handle {
             BackendHandle::Au(inst) => unsafe {
-                sz_au_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n);
+                sz_au_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n)
             },
             BackendHandle::Vst3(inst) => unsafe {
-                sz_vst3_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n);
+                sz_vst3_process_rt(inst, left.as_mut_ptr(), right.as_mut_ptr(), n)
             },
+        };
+        if !ok {
+            self.faulted
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
-
+}
+impl AudioProcessor for HostedPlugin {
+    fn process_rt(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.render(left, right);
+    }
     fn latency_frames(&self) -> u32 {
+        if self.faulted() {
+            return 0;
+        }
         match self.handle {
             BackendHandle::Au(inst) => unsafe { sz_au_latency_frames(inst) },
             BackendHandle::Vst3(inst) => unsafe { sz_vst3_latency_frames(inst) },

@@ -22,7 +22,7 @@
 #define SZ_DRIVER_BUNDLE_ID "com.soundzero.driver"
 
 #define SZ_SHARED_MAGIC 0x4F525A53u /* "SZRO" little-endian */
-#define SZ_PROTOCOL_VERSION 2u
+#define SZ_PROTOCOL_VERSION 3u
 
 #define SZ_RING_FRAMES 32768u /* 1 << 15 (~682 ms at 48 kHz) */
 #define SZ_CHANNELS 2u
@@ -33,7 +33,7 @@
 #define SZ_MIN_BUFFER_FRAMES 16u
 #define SZ_MAX_BUFFER_FRAMES 4096u
 #define SZ_MIN_SAFETY_OFFSET_FRAMES 16u
-#define SZ_MAX_SAFETY_OFFSET_FRAMES 2048u
+#define SZ_MAX_SAFETY_OFFSET_FRAMES 8192u
 #define SZ_DEFAULT_SAFETY_OFFSET_FRAMES 96u
 
 #define SZ_HEARTBEAT_TIMEOUT_MS 1200ull
@@ -67,7 +67,8 @@ typedef struct sz_app_state {
     uint32_t volume_settable; /* 1 when the output device has its own volume */
     uint32_t reported_latency_frames; /* hardware device + safety + plugin latency from app */
     uint64_t hardware_sample_rate_bits; /* IEEE-754 double bit pattern of active hardware rate */
-    uint8_t _pad[48];
+    uint32_t protect_clients;
+    uint8_t _pad[44];
 } sz_app_state_t;
 
 /* Cacheline-aligned driver-written state (128 bytes). */
@@ -83,7 +84,11 @@ typedef struct sz_driver_state {
     /* Volume set by HAL clients (volume keys, Control Center); `volume_seq` bumped after. */
     uint32_t volume_seq;
     uint32_t volume_scalar_bits;
-    uint8_t _pad[72];
+    int64_t valid_start;
+    uint64_t ring_epoch;
+    uint64_t clock_retries;
+    uint64_t clock_resets;
+    uint8_t _pad[40];
 } sz_driver_state_t;
 
 /* One HAL client: an app's audio connection to the Sound Zero device (32 bytes).
@@ -101,7 +106,7 @@ typedef struct sz_client_slot {
     uint32_t peak_right_bits;
     uint32_t gain_generation;
     uint32_t gain_bits;
-    uint32_t _pad;
+    uint32_t current_gain_bits;
 } sz_client_slot_t;
 
 /* Full shared memory block mapped by both `SoundZero.driver` and `Sound Zero`. */

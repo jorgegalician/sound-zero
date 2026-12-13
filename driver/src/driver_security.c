@@ -6,6 +6,8 @@
 
 #include "driver_internal.h"
 
+_Atomic(bool) g_safety_pending;
+
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 #include <errno.h>
@@ -74,9 +76,7 @@ void sz_load_app_requirement(void) {
 }
 
 static bool sender_meets_requirement(const audit_token_t *token) {
-    if (!g_requirement) {
-        return false;
-    }
+    if (!g_requirement) return false;
     CFDataRef token_data = CFDataCreate(NULL, (const UInt8 *)token, sizeof(*token));
     const void *keys[] = {kSecGuestAttributeAudit};
     const void *vals[] = {token_data};
@@ -186,9 +186,7 @@ void *sz_attach_thread(void *arg) {
             port,
             MACH_MSG_TIMEOUT_NONE,
             MACH_PORT_NULL);
-        if (kr != KERN_SUCCESS) {
-            continue;
-        }
+        if (kr != KERN_SUCCESS) continue;
 
         const bool shape_ok = (m.msg.header.msgh_bits & MACH_MSGH_BITS_COMPLEX) &&
                               m.msg.header.msgh_size == sizeof(m.msg) && m.msg.body.msgh_descriptor_count == 1 &&
@@ -278,6 +276,7 @@ void *sz_attach_thread(void *arg) {
         atomic_store(&g_app_volume_seq, 0u); /* adopt the new session's volume on its first publish */
         atomic_store(&g_volume_settable, false);
         atomic_store(&g_latency, 0u);
+        atomic_store(&g_safety_pending, false);
         uint32_t old_slot = 0;
         sz_shared_block_t *old = sz_block_swap_begin(&g_blocks, fresh, &old_slot);
         sz_clients_publish_all(fresh); /* clients connected before this app attached */
@@ -333,8 +332,10 @@ void *sz_watch_thread(void *arg) {
             g_host->PropertiesChanged(g_host, SZ_OBJ_DEVICE, 1, &la);
         }
         if (has_blk && g_host && req >= SZ_MIN_SAFETY_OFFSET_FRAMES &&
-            req <= SZ_MAX_SAFETY_OFFSET_FRAMES && req != atomic_load(&g_safety)) {
-            g_host->RequestDeviceConfigurationChange(g_host, SZ_OBJ_DEVICE, SZ_CHANGE_SAFETY, NULL);
+            req <= SZ_MAX_SAFETY_OFFSET_FRAMES && req != atomic_load(&g_safety) &&
+            !atomic_exchange(&g_safety_pending, true)) {
+            if (g_host->RequestDeviceConfigurationChange(g_host, SZ_OBJ_DEVICE, SZ_CHANGE_SAFETY, NULL) != noErr)
+                atomic_store(&g_safety_pending, false);
         }
     }
     return NULL;

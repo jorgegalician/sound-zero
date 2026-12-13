@@ -62,17 +62,10 @@ uint32_t sz_clamp_safety_frames(uint32_t requested) {
 
 /* Returns true when `ts` is non-zero and within `max_age_ticks` behind `now_ticks`,
  * or up to `max_future_ticks` ahead (concurrent writer race between clock read and load). */
-static bool sz_tick_within_window(uint64_t ts,
-                                  uint64_t now_ticks,
-                                  uint64_t max_age_ticks,
-                                  uint64_t max_future_ticks,
-                                  bool inclusive_age) {
-    if (ts == 0) {
-        return false;
-    }
-    if (ts > now_ticks) {
-        return (ts - now_ticks) <= max_future_ticks;
-    }
+static bool sz_tick_within_window(uint64_t ts, uint64_t now_ticks, uint64_t max_age_ticks,
+                                  uint64_t max_future_ticks, bool inclusive_age) {
+    if (ts == 0) return false;
+    if (ts > now_ticks) return (ts - now_ticks) <= max_future_ticks;
     const uint64_t age = now_ticks - ts;
     return inclusive_age ? (age <= max_age_ticks) : (age < max_age_ticks);
 }
@@ -81,13 +74,9 @@ bool sz_app_is_alive(const sz_shared_block_t *block,
                      uint64_t now_ticks,
                      uint64_t attach_ticks,
                      double ticks_per_sec) {
-    if (!block || !(ticks_per_sec >= 1e6 && ticks_per_sec <= 1e12)) {
-        return false;
-    }
+    if (!block || !(ticks_per_sec >= 1e6 && ticks_per_sec <= 1e12)) return false;
     const _Atomic uint32_t *clean_ptr = (const _Atomic uint32_t *)&block->app.clean_detach;
-    if (atomic_load_explicit(clean_ptr, memory_order_acquire) != 0) {
-        return false;
-    }
+    if (atomic_load_explicit(clean_ptr, memory_order_acquire) != 0) return false;
 
     const uint64_t skew_ticks = (uint64_t)ticks_per_sec;
     const uint64_t timeout_ticks =
@@ -95,15 +84,11 @@ bool sz_app_is_alive(const sz_shared_block_t *block,
     const _Atomic uint64_t *pulse_ptr = (const _Atomic uint64_t *)&block->app.app_pulse_ticks;
     const uint64_t pulse = atomic_load_explicit(pulse_ptr, memory_order_acquire);
     if (pulse != 0) {
-        if (!sz_tick_within_window(pulse, now_ticks, timeout_ticks, skew_ticks, true)) {
-            return false;
-        }
+        if (!sz_tick_within_window(pulse, now_ticks, timeout_ticks, skew_ticks, true)) return false;
         const _Atomic uint64_t *hb_ptr =
             (const _Atomic uint64_t *)&block->app.clock_heartbeat_ticks;
         const uint64_t hb = atomic_load_explicit(hb_ptr, memory_order_acquire);
-        if (hb != 0) {
-            return sz_tick_within_window(hb, now_ticks, timeout_ticks, skew_ticks, true);
-        }
+        if (hb != 0) return sz_tick_within_window(hb, now_ticks, timeout_ticks, skew_ticks, true);
         const uint64_t pre_io_ticks =
             (uint64_t)((double)SZ_MAX_SILENCE_RECOVERY_MS * 1e-3 * ticks_per_sec);
         return sz_tick_within_window(attach_ticks, now_ticks, pre_io_ticks, skew_ticks, false);
@@ -147,24 +132,16 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
             sz_tick_within_window(hb, now_ticks, one_sec_ticks, one_sec_ticks, false);
 
         if (fresh_hb) {
-            const _Atomic uint32_t *seq_ptr = (const _Atomic uint32_t *)&block->app.anchor_seq;
-            const _Atomic uint64_t *as_ptr =
-                (const _Atomic uint64_t *)&block->app.anchor_sample_bits;
-            const _Atomic uint64_t *ah_ptr =
-                (const _Atomic uint64_t *)&block->app.anchor_host_ticks;
-            const _Atomic uint64_t *tpf_ptr =
-                (const _Atomic uint64_t *)&block->app.ticks_per_frame_bits;
-            const _Atomic uint32_t *ep_ptr = (const _Atomic uint32_t *)&block->app.epoch;
-
+            const sz_app_state_t *a = &block->app;
+            const _Atomic uint32_t *seq_ptr = (const _Atomic uint32_t *)&a->anchor_seq;
+            bool busy = true;
             for (int tries = 0; tries < 4 && !slaved; ++tries) {
                 const uint32_t s1 = atomic_load_explicit(seq_ptr, memory_order_acquire);
-                if ((s1 & 1u) != 0u) {
-                    continue;
-                }
-                a_sample = sz_u64_to_f64(atomic_load_explicit(as_ptr, memory_order_relaxed));
-                a_host = atomic_load_explicit(ah_ptr, memory_order_relaxed);
-                tpf = sz_u64_to_f64(atomic_load_explicit(tpf_ptr, memory_order_relaxed));
-                epoch = atomic_load_explicit(ep_ptr, memory_order_relaxed);
+                if ((s1 & 1u) != 0u) continue;
+                a_sample = sz_u64_to_f64(atomic_load_explicit((const _Atomic uint64_t *)&a->anchor_sample_bits, memory_order_relaxed));
+                a_host = atomic_load_explicit((const _Atomic uint64_t *)&a->anchor_host_ticks, memory_order_relaxed);
+                tpf = sz_u64_to_f64(atomic_load_explicit((const _Atomic uint64_t *)&a->ticks_per_frame_bits, memory_order_relaxed));
+                epoch = atomic_load_explicit((const _Atomic uint32_t *)&a->epoch, memory_order_relaxed);
                 atomic_thread_fence(memory_order_acquire);
                 const uint32_t s2 = atomic_load_explicit(seq_ptr, memory_order_relaxed);
 
@@ -174,7 +151,22 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
                 const bool sample_ok = isfinite(a_sample) && a_sample >= -4.5e15 && a_sample <= 4.5e15;
                 const bool sane = sample_ok && isfinite(tpf) &&
                                   (tpf > nominal_tpf * 0.995) && (tpf < nominal_tpf * 1.005) && host_ok;
-                slaved = (s1 == s2) && sane;
+                busy = s1 != s2;
+                slaved = !busy && sane;
+                if (!busy) break;
+            }
+            if (slaved) {
+                st->anchor_sample = a_sample;
+                st->anchor_host = a_host;
+                st->anchor_tpf = tpf;
+            } else if (busy && st->was_slaved && st->anchor_host &&
+                       sz_tick_within_window(st->anchor_host, now_ticks, one_sec_ticks, one_sec_ticks, false)) {
+                ++st->retries;
+                a_sample = st->anchor_sample;
+                a_host = st->anchor_host;
+                tpf = st->anchor_tpf;
+                epoch = st->last_epoch;
+                slaved = true;
             }
         }
     }
@@ -208,28 +200,40 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
     }
 
     /* Decide discontinuity only after the host_d fallback so `was_slaved` reflects the output. */
+    if (slaved && st->was_slaved && epoch == st->last_epoch && st->last_host &&
+        (out.sample_time <= st->last_sample || out.host_time < st->last_host)) {
+        if (st->last_sample - out.sample_time <= period && out.host_time <= st->last_host + one_sec_ticks) {
+            out.sample_time = st->last_sample;
+            out.host_time = st->last_host;
+        } else {
+            ++st->seed;
+            ++st->resets;
+        }
+    }
     if (slaved != st->was_slaved || (slaved && epoch != st->last_epoch)) {
         st->seed += 1;
+        ++st->resets;
         st->was_slaved = slaved;
         st->last_epoch = epoch;
+    }
+    if (slaved) {
+        st->last_sample = out.sample_time;
+        st->last_host = out.host_time;
     }
     out.seed = st->seed;
     return out;
 }
 
 void sz_clock_reanchor(sz_clock_state_t *st, uint64_t now_ticks) {
+    st->last_host = st->anchor_host = 0;
     st->free_anchor_host = now_ticks;
     st->free_zero_count = 0;
     st->seed += 1;
 }
 
-void sz_ring_write_mix(sz_shared_block_t *block,
-                       int64_t start_sample,
-                       const float *interleaved_stereo,
-                       uint32_t frames) {
-    if (!block || !interleaved_stereo || frames == 0) {
-        return;
-    }
+void sz_ring_write_mix(sz_shared_block_t *block, int64_t start_sample,
+                       const float *interleaved_stereo, uint32_t frames) {
+    if (!block || !interleaved_stereo || frames == 0) return;
     const float *src = interleaved_stereo;
     int64_t start = start_sample;
     uint32_t count = frames;
@@ -240,17 +244,20 @@ void sz_ring_write_mix(sz_shared_block_t *block,
         count = SZ_RING_FRAMES;
     }
 
-    const uint32_t mask = SZ_RING_FRAMES - 1u;
-    const uint32_t idx = (uint32_t)start & mask;
-    const uint32_t first = count < (SZ_RING_FRAMES - idx) ? count : (SZ_RING_FRAMES - idx);
-
-    memcpy(&block->ring[(size_t)idx * SZ_CHANNELS], src, (size_t)first * SZ_CHANNELS * sizeof(float));
-    if (first < count) {
-        memcpy(&block->ring[0],
-               src + (size_t)first * SZ_CHANNELS,
-               (size_t)(count - first) * SZ_CHANNELS * sizeof(float));
+    sz_driver_state_t *d = &block->driver;
+    _Atomic uint64_t *epoch = (_Atomic uint64_t *)&d->ring_epoch;
+    _Atomic int64_t *lo = (_Atomic int64_t *)&d->valid_start;
+    const bool reset = !atomic_load((_Atomic uint32_t *)&d->io_running) ||
+                       start != atomic_load((_Atomic int64_t *)&d->write_end);
+    if (reset) atomic_fetch_add(epoch, 1);
+    const int64_t oldest = start + count - (int64_t)SZ_RING_FRAMES;
+    if (reset || atomic_load(lo) < oldest) atomic_store(lo, reset ? start : oldest);
+    atomic_thread_fence(memory_order_release);
+    for (uint32_t f = 0; f < count; ++f) {
+        size_t i = ((uint32_t)(start + f) & (SZ_RING_FRAMES - 1u)) * SZ_CHANNELS;
+        for (size_t c = 0; c < SZ_CHANNELS; ++c)
+            atomic_store_explicit((_Atomic float *)&block->ring[i+c], src[2*f+c], memory_order_relaxed);
     }
-
     _Atomic uint32_t *last_frames = (_Atomic uint32_t *)&block->driver.last_cycle_frames;
     _Atomic uint64_t *cycles = (_Atomic uint64_t *)&block->driver.cycles_written;
     _Atomic int64_t *write_end = (_Atomic int64_t *)&block->driver.write_end;
@@ -260,6 +267,7 @@ void sz_ring_write_mix(sz_shared_block_t *block,
     atomic_fetch_add_explicit(cycles, 1ull, memory_order_relaxed);
     atomic_store_explicit(write_end, start + (int64_t)count, memory_order_release);
     atomic_store_explicit(io_running, 1u, memory_order_release);
+    if (reset) atomic_fetch_add(epoch, 1);
 }
 
 sz_shared_block_t *sz_block_acquire(sz_block_table_t *tbl, uint32_t *out_slot) {
@@ -308,24 +316,28 @@ static void raise_peak_bits(uint32_t *bits, float peak) {
     }
 }
 
-void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *buf, uint32_t frames) {
+void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *buf, uint32_t frames, bool protect) {
     const bool mine = atomic_load_explicit((const _Atomic uint32_t *)&slot->gain_generation,
                                            memory_order_acquire) == generation;
     const float gain = mine ? sz_volume_from_bits(atomic_load_explicit(
                                   (const _Atomic uint32_t *)&slot->gain_bits, memory_order_relaxed))
-                            : 1.0f;
+                            : (protect ? 0.0f : 1.0f);
+    _Atomic uint32_t *current = (_Atomic uint32_t *)&slot->current_gain_bits;
+    float level = mine ? sz_volume_from_bits(atomic_load(current)) : gain;
     float peak_l = 0.0f;
     float peak_r = 0.0f;
     for (uint32_t f = 0; f < frames; ++f) {
         const float l = buf[2u * f];
         const float r = buf[2u * f + 1u];
-        if (gain != 1.0f) {
-            buf[2u * f] = l * gain;
-            buf[2u * f + 1u] = r * gain;
+        level = gain == 0 ? 0 : level + fminf(1.0f/32, fmaxf(-1.0f/32, gain - level));
+        if (level != 1.0f) {
+            buf[2u * f] = l * level;
+            buf[2u * f + 1u] = r * level;
         }
         if (fabsf(l) > peak_l) peak_l = fabsf(l); /* the app's own level; `>` skips every NaN */
         if (fabsf(r) > peak_r) peak_r = fabsf(r); /* (fmaxf returns NaN for signalling NaNs) */
     }
+    atomic_store(current, sz_volume_to_bits(level));
     raise_peak_bits(&slot->peak_left_bits, peak_l);
     raise_peak_bits(&slot->peak_right_bits, peak_r);
 }

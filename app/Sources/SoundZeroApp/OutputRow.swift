@@ -72,8 +72,15 @@ struct OutputRow: View {
         .padding(.bottom, 2)
     }
 
+    private func effectiveMain(_ device: DeviceModel?) -> UInt16 {
+        let saved = store.state?.outputs.first(where: { $0.is_primary })?.channels ?? 0
+        return Int(saved) + 2 <= Int(device?.output_channels ?? 2) ? saved : 0
+    }
+
     private var usedLefts: Set<UInt16> {
-        Set((store.state?.outputs ?? []).filter { $0.id != output.id }.map(\.channels))
+        Set((store.state?.outputs ?? []).filter { $0.id != output.id }.map {
+            $0.is_primary ? effectiveMain(store.activeDevice) : $0.channels
+        })
     }
 
     private func pairs(_ device: DeviceModel?) -> [UInt16] {
@@ -85,7 +92,8 @@ struct OutputRow: View {
     private func deviceMenu(_ device: DeviceModel?) -> some View {
         var label = device.map { shortDeviceName($0.name) } ?? "No device"
         if let d = device, d.output_channels > 2 {
-            label += " \(output.channels + 1)/\(output.channels + 2)"
+            let left = effectiveMain(d)
+            label += " \(left + 1)/\(left + 2)"
         }
         let activeUid = device?.uid
         return Menu {
@@ -109,7 +117,9 @@ struct OutputRow: View {
     }
 
     private func pairMenu(_ device: DeviceModel?) -> some View {
-        let label = "Outs \(output.channels + 1)/\(output.channels + 2)"
+        let unavailable = Int(output.channels) + 2 > Int(device?.output_channels ?? 0)
+            || abs(Int(output.channels) - Int(effectiveMain(device))) < 2
+        let label = unavailable ? "Suspended" : "Outs \(output.channels + 1)/\(output.channels + 2)"
         return Menu {
             if let d = device { pairToggles(d) }
         } label: {
@@ -122,7 +132,7 @@ struct OutputRow: View {
     private func pairToggles(_ device: DeviceModel) -> some View {
         ForEach(pairs(device), id: \.self) { left in
             Toggle(device.outputPairLabel(leftChannel: left), isOn: Binding(
-                get: { left == output.channels },
+                get: { left == (output.is_primary ? effectiveMain(device) : output.channels) },
                 set: { _ in store.setOutputChannels(outputId: output.id, leftChannel: left) }
             ))
         }
@@ -130,7 +140,7 @@ struct OutputRow: View {
 
     /// + on Main adds an output on the next free pair of the same interface.
     private func addOutputButton(_ device: DeviceModel?) -> some View {
-        let all = (store.state?.outputs ?? []).map(\.channels)
+        let all = (store.state?.outputs ?? []).map { $0.is_primary ? effectiveMain(device) : $0.channels }
         let count = Int((device?.output_channels ?? 0) / 2)
         let free = (0..<min(count, 16)).map { UInt16($0 * 2) }.first { !all.contains($0) }
         let help = free == nil

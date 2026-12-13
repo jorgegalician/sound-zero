@@ -15,7 +15,10 @@ using namespace Steinberg::Vst;
 using namespace sz_vst3;
 
 extern "C" uint32_t sz_vst3_latency_frames(const sz_vst3_instance_t *inst) {
-    return inst ? inst->latency_frames : 0u;
+    if (!inst || !inst->processor) return 0;
+    if (!inst->handler || inst->handler->latency_dirty.exchange(false))
+        inst->latency_frames.store(inst->processor->getLatencySamples());
+    return inst->latency_frames.load();
 }
 
 extern "C" bool sz_vst3_get_state(sz_vst3_instance_t *inst, uint8_t **out_data, size_t *out_len) {
@@ -41,6 +44,7 @@ extern "C" bool sz_vst3_set_state(sz_vst3_instance_t *inst, const uint8_t *data,
     auto *stream = new SzMemoryStream();
     stream->bytes.assign(data, data + len);
     const bool ok = inst->component->setState(stream) == kResultOk;
+    if (ok && inst->handler) inst->handler->latency_dirty.store(true);
     if (ok && inst->controller) {
         stream->pos = 0;
         (void)inst->controller->setComponentState(stream);

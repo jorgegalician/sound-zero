@@ -24,17 +24,21 @@ enum PanelGeometryPolicy {
     }
 }
 
+enum MenuBarMeterPolicy {
+    static func isOverFullScale(_ peakDbFS: Float) -> Bool {
+        peakDbFS > 0
+    }
+}
+
 /// How often the store polls the engine.
 enum TickPolicy {
     /// 20 Hz while the panel is on screen or the menu-bar meter has something to show.
     static let visibleInterval: TimeInterval = 0.05
     /// ~2 Hz while closed and quiet.
     static let closedInterval: TimeInterval = 0.5
-    /// Closed rate once any app is turned down: the tick is what applies an app's volume to a
-    /// client that just connected, so it starts at full level for at most this long.
+    /// Refresh the displayed app levels while the gain worker handles new clients independently.
     static let appVolumeInterval: TimeInterval = 0.1
-    /// After a dropout the closed tick runs at full rate for this long: the safety tuner raises the
-    /// offset one step per tick that saw late callbacks, so at 2 Hz it would recover 10× slower.
+    /// Check measured deficits promptly during a burst of missing audio.
     static let boostDuration: TimeInterval = 3
     /// The menu-bar meter keeps the full rate this long after Main was last heard, so its bars
     /// fall back to the floor smoothly before the tick slows down.

@@ -36,11 +36,11 @@ impl AtomicOutputMeter {
     }
 
     /// Updates peak (max-hold until UI reads) and short-term energy on the audio thread.
-    pub fn publish_rt(&self, state: &StereoMeterState) {
+    pub(crate) fn publish_rt(&self, state: &StereoMeterState, weighted_power: f32) {
         raise_atomic_f32(&self.peak_left_bits, state.peak_left());
         raise_atomic_f32(&self.peak_right_bits, state.peak_right());
         self.mean_square_bits
-            .store(state.mean_square().to_bits(), Ordering::Relaxed);
+            .store(weighted_power.to_bits(), Ordering::Relaxed);
     }
 
     /// Reads current peak & LUFS-S and clears the peak hold for the next UI frame.
@@ -61,7 +61,7 @@ impl AtomicOutputMeter {
         let mean_sq = f32::from_bits(self.mean_square_bits.load(Ordering::Relaxed));
         let max_peak = peak_left.max(peak_right);
         let peak_dbfs = linear_to_dbfs(max_peak);
-        // ITU-R BS.1770 approximate LUFS offset (-0.691 dB from mean square power).
+        // ITU-R BS.1770 LUFS offset (-0.691 dB from mean square power).
         let lufs_short = if mean_sq > 1e-12 {
             -0.691 + 10.0 * mean_sq.log10()
         } else {

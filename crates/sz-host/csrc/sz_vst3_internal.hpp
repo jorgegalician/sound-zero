@@ -26,7 +26,7 @@ struct sz_vst3_instance {
     void *editor_window = nullptr;
     double sample_rate = 48000.0;
     uint32_t max_frames = 4096;
-    uint32_t latency_frames = 0;
+    mutable std::atomic<uint32_t> latency_frames{0};
     Steinberg::int64 sample_pos = 0;
     float *out_l = nullptr;
     float *out_r = nullptr;

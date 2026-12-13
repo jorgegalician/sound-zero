@@ -58,7 +58,7 @@ struct SettingsSection: View {
                     .disabled(driverBusy)
             }
             row {
-                (Text("Diagnostics ") + Text("· \(h.lateCallbacks) dropouts").foregroundStyle(Palette.mut))
+                (Text("Diagnostics ") + Text("· \(h.lateCallbacks) missing blocks · \(h.missedDeadlines) late renders").foregroundStyle(Palette.mut))
                     .monospacedDigit()
                 Spacer()
                 Button("Export…") { exportDiagnostics() }.buttonStyle(LinkButtonStyle())

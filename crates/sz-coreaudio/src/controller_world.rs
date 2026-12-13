@@ -2,7 +2,7 @@
 //! Thread: Main thread only.
 
 use super::{ControllerSnapshot, LiveController};
-use crate::{AudioSession, SessionTelemetry};
+use crate::AudioSession;
 use sz_model::reconciler::ObservedWorld;
 use sz_model::{AppState, ChainOwner, DeviceUid};
 use sz_protocol::SampleRate;
@@ -47,8 +47,13 @@ impl LiveController {
     }
 
     /// Replaces desired state for changes the reducer marks persist-only (app levels, stars,
-    /// presets): the running graph already matches, and app gains follow on the next tick.
+    /// presets): the running graph already matches, and the worker receives changed app gains immediately.
     pub fn set_state_without_rebuild(&mut self, next: AppState) {
+        if next.app_volumes != self.state.app_volumes
+            && let Some(sess) = self.session.as_mut()
+        {
+            sess.update_gains(&next);
+        }
         self.state = next;
     }
 
@@ -71,10 +76,7 @@ impl LiveController {
     /// Non-destructive read-only snapshot for `control.sock` `status`/`diagnostics` (never
     /// consumes world events, advances the safety tuner, triggers reconcile, or resets meters).
     pub fn snapshot_readonly(&self) -> ControllerSnapshot {
-        let telemetry = self
-            .session
-            .as_ref()
-            .map_or_else(SessionTelemetry::default, AudioSession::telemetry);
+        let telemetry = self.live_telemetry();
         let meters = self
             .meters
             .iter()
@@ -84,12 +86,9 @@ impl LiveController {
             active_device_uid: self.active_uid.as_ref().map(|u| u.as_str().to_owned()),
             telemetry,
             meters,
-            recovery_events: Vec::new(),
+            recovery_events: self.health.events.clone(),
             apps: self.apps.last().to_vec(),
-            last_error: self
-                .last_error
-                .clone()
-                .or_else(|| self.plugins.last_load_error().map(str::to_owned)),
+            last_error: self.error(),
         }
     }
 
