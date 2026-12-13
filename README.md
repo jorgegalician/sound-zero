@@ -6,7 +6,7 @@ Low-latency macOS system & hardware audio routing through AU and VST3 plug-in ch
 
 - [docs/SPEC.md](docs/SPEC.md) — Product scope, non-negotiable invariants (I1–I9), v1 boundaries, and side-by-side identifiers.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Crate DAG, 3-thread model, FFI contracts, and the 7-layer verification factory.
-- [docs/UI-DIRECTION.md](docs/UI-DIRECTION.md) — Native macOS SwiftUI overhaul (menu-bar first, compact horizontal signal-flow, adaptive Light & Dark).
+- [Rack + Matrix · approved UI North Star](docs/UI-NORTH-STAR.md) — Start here for the next native UI implementation. Includes the [offline prototype](docs/rack-matrix.html), reference screens and acceptance checks.
 - [docs/DECISIONS.md](docs/DECISIONS.md) — Append-only architectural decision log.
 - [AGENTS.md](AGENTS.md) — Minimal agent rules (only what deterministic tools cannot decide).
 

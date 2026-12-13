@@ -1,6 +1,6 @@
 # Sound Zero — UI Direction (Complete Overhaul)
 
-Status: **Superseded by D12 (2026-12-11)**: menu-bar-only panel in our own Mono · Red look. Kept for history.
+**Historical only.** D12 superseded this direction on 2026-12-11. Use the [approved Rack + Matrix North Star](UI-NORTH-STAR.md) for new work.
 
 ## 1. What we are leaving behind
 
