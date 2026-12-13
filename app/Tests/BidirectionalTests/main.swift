@@ -1,0 +1,166 @@
+import Foundation
+import CSoundZeroFFI
+
+/// Bidirectional Native Swift UI Store <-> `szctl` CLI integration test.
+/// Runs with isolated `SZ_DATA_DIR` and `SZ_CONTROL_SOCK` (Unclaimed consent, Invariant I5:
+/// zero changes to macOS system audio or the user's daily settings).
+@MainActor
+enum BidirectionalSuite {
+    static var failures = 0
+
+    static func check(_ cond: Bool, _ msg: String, line: Int = #line) {
+        if !cond {
+            failures += 1
+            fputs("FAIL line \(line): \(msg)\n", stderr)
+        }
+    }
+
+    static func runSzctl(bin: String, sock: String, _ args: [String]) -> (Int32, String, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        p.arguments = ["--socket", sock] + args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        do {
+            try p.run()
+            // Pump the Main-thread FFI tick while szctl waits on control.sock!
+            let deadline = Date().addingTimeInterval(5.0)
+            while p.isRunning && Date() < deadline {
+                SoundZeroStore.shared.tick()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.015))
+            }
+            if p.isRunning { p.terminate() }
+            p.waitUntilExit()
+        } catch {
+            return (-1, "", "spawn error: \(error)")
+        }
+        let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return (p.terminationStatus, out, err)
+    }
+
+    static func runJson(bin: String, sock: String, _ args: [String]) -> [String: Any]? {
+        let (rc, out, err) = runSzctl(bin: bin, sock: sock, ["--json"] + args)
+        check(rc == 0, "szctl \(args.joined(separator: " ")) exited \(rc): \(err) \(out)")
+        guard let data = out.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            check(false, "szctl did not return JSON object: \(out)")
+            return nil
+        }
+        return obj
+    }
+
+    static func runJsonArray(bin: String, sock: String, _ args: [String]) -> [[String: Any]]? {
+        let (rc, out, err) = runSzctl(bin: bin, sock: sock, ["--json"] + args)
+        check(rc == 0, "szctl \(args.joined(separator: " ")) exited \(rc): \(err) \(out)")
+        guard let data = out.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            check(false, "szctl did not return JSON array: \(out)")
+            return nil
+        }
+        return arr
+    }
+
+    static func run(szctlBin: String, sock: String) {
+        let store = SoundZeroStore.shared
+        store.tick()
+        check(store.state != nil, "isolated store loaded initial state")
+        check(!store.isConsentGranted, "isolated fixture stays Unclaimed (I5)")
+
+        // --- Direction 1: Native Swift UI Store -> szctl CLI readback ---
+        let synthId = store.addHardwareInput(id: "in-synth", leftChannel: 2, name: "Synth")
+        check(synthId == "in-synth", "UI added hardware input in-synth")
+        check(store.addSecondaryOutput(id: "out-phones", leftChannel: 2, name: "Phones"), "UI added secondary output")
+        store.setOutputMirror(outputId: "out-phones", mirror: false)
+        store.setOutputSource(outputId: "out-phones", inputId: "in-synth", enabled: true)
+        store.setRouteGain(outputId: "out-phones", inputId: "in-synth", gain: .db(-6))
+        store.setOutputMonitorMode(outputId: "primary", mode: .side)
+        store.setGlobalBypass(true)
+        check(store.savePreset(name: "Nearfield"), "UI saved Nearfield preset")
+        store.setAppVolume(appId: "com.apple.Music", volume: 0.5)
+        store.setAppFavorite(appId: "com.apple.Music", favorite: true)
+        store.setBufferFrames(128)
+
+        if let caps = runJson(bin: szctlBin, sock: sock, ["capabilities"]) {
+            check((caps["control_protocol_version"] as? Int) == 2, "capabilities reports control protocol v2")
+        }
+        if let stateResp = runJson(bin: szctlBin, sock: sock, ["state"]),
+           let st = stateResp["state"] as? [String: Any] {
+            check((st["global_bypass"] as? Bool) == true, "CLI observes UI global bypass")
+            check((st["buffer_frames"] as? Int) == 128, "CLI observes UI buffer frames 128")
+            let favs = st["favorite_apps"] as? [String] ?? []
+            check(favs.contains("com.apple.Music"), "CLI observes UI favorite app")
+            let outs = st["outputs"] as? [[String: Any]] ?? []
+            check(outs.count == 2, "CLI observes Main + Phones")
+            check((outs.first?["monitor_mode"] as? String) == "side", "CLI observes UI Main Side monitor")
+        }
+        if let routes = runJsonArray(bin: szctlBin, sock: sock, ["routes"]) {
+            let match = routes.first {
+                ($0["output_id"] as? String) == "out-phones" && ($0["input_id"] as? String) == "in-synth"
+            }
+            check((match?["status"] as? String) == "attenuated", "CLI observes UI -6 dB attenuated route")
+            check((match?["gain_db"] as? Int) == -6, "CLI observes exact -6 dB route gain")
+        }
+
+        // --- Direction 2: szctl CLI -> Native Swift UI Store ---
+        _ = runJson(bin: szctlBin, sock: sock, ["route", "gain", "out-phones", "in-synth", "mute"])
+        store.tick()
+        let phonesAfterMute = store.state?.outputs.first(where: { $0.id == "out-phones" })
+        check(phonesAfterMute?.routeGain(for: "in-synth") == .muted, "UI observes CLI route mute")
+
+        _ = runJson(bin: szctlBin, sock: sock, ["output", "mirror", "out-phones", "on"])
+        store.tick()
+        check(store.state?.outputs.first(where: { $0.id == "out-phones" })?.mirrorsPrimary == true,
+              "UI observes CLI Mirror main enabled")
+
+        // Locked route rejected by CLI without mutating UI state.
+        let (lockedRc, _, _) = runSzctl(bin: szctlBin, sock: sock, ["--json", "route", "gain", "out-phones", "system", "-3"])
+        check(lockedRc == 1, "CLI rejects locked mirrored route with exit code 1")
+
+        _ = runJson(bin: szctlBin, sock: sock, ["output", "mirror", "out-phones", "off"])
+        store.tick()
+        check(store.state?.outputs.first(where: { $0.id == "out-phones" })?.routeGain(for: "in-synth") == .muted,
+              "Unmirroring restores preserved muted gain in UI")
+
+        _ = runJson(bin: szctlBin, sock: sock, ["output", "monitor", "primary", "mono"])
+        _ = runJson(bin: szctlBin, sock: sock, ["bypass", "off"])
+        _ = runJson(bin: szctlBin, sock: sock, ["preset", "duplicate", "Nearfield", "Nearfield copy"])
+        _ = runJson(bin: szctlBin, sock: sock, ["preset", "default"])
+        store.tick()
+        check(store.state?.outputs.first(where: { $0.is_primary })?.activeMonitorMode == .mono,
+              "UI observes CLI Mono monitor mode")
+        check(store.globalBypass == false, "UI observes CLI global bypass off")
+        check(store.state?.presets.contains(where: { $0.name == "Nearfield copy" }) == true,
+              "UI observes CLI duplicated preset")
+        check(store.state?.outputs.first(where: { $0.is_primary })?.chain.isEmpty == true,
+              "UI observes CLI Default empty Main chain")
+
+        // Verify wait --field succeeds immediately on matching state.
+        let (waitRc, _, waitErr) = runSzctl(bin: szctlBin, sock: sock, ["--json", "wait", "--field", "state.global_bypass", "--equals", "false", "--timeout-ms", "1500"])
+        check(waitRc == 0, "szctl wait --field matched: \(waitErr)")
+
+        // Clean up and verify persistence file was written in isolated data dir.
+        store.persistLiveState()
+        store.shutdown()
+    }
+}
+
+@main
+struct BidirectionalMain {
+    @MainActor
+    static func main() {
+        let args = CommandLine.arguments
+        guard args.count >= 3 else {
+            fputs("Usage: SoundZeroBidirectionalTest <szctl-bin> <socket-path>\n", stderr)
+            exit(2)
+        }
+        BidirectionalSuite.run(szctlBin: args[1], sock: args[2])
+        if BidirectionalSuite.failures > 0 {
+            fputs("Bidirectional UI <-> CLI test failed with \(BidirectionalSuite.failures) failure(s).\n", stderr)
+            exit(1)
+        }
+        print("Bidirectional native Swift UI <-> szctl CLI test passed.")
+    }
+}

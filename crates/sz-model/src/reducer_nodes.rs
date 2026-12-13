@@ -5,7 +5,8 @@ use crate::reducer::Effect;
 use crate::{
     AppState, AppVolume, DomainError, InputId, InputKind, InputNode, OutputId, OutputNode,
 };
-use sz_protocol::ChannelPair;
+use std::collections::BTreeMap;
+use sz_protocol::{ChannelPair, MonitorMode, RouteGain};
 
 fn changed(effects: &mut Vec<Effect>) {
     effects.push(Effect::RebuildAudioGraph);
@@ -58,6 +59,7 @@ pub(crate) fn remove_input(
     }
     for out in &mut next.outputs {
         out.sources.retain(|s| s != id);
+        out.source_gains.remove(id);
     }
     changed(effects);
     Ok(())
@@ -109,10 +111,110 @@ pub(crate) fn add_secondary_output(
         is_primary: false,
         bypassed: false,
         sources: new.sources,
+        source_gains: BTreeMap::new(),
         chain: Vec::new(),
         mirror_primary: new.mirror_primary,
+        monitor_mode: MonitorMode::Stereo,
     });
     changed(effects);
+    Ok(())
+}
+
+pub(crate) fn output_mut<'a>(
+    next: &'a mut AppState,
+    id: &OutputId,
+) -> Result<&'a mut OutputNode, DomainError> {
+    next.outputs
+        .iter_mut()
+        .find(|o| &o.id == id)
+        .ok_or_else(|| DomainError::UnknownOutput(id.as_str().to_owned()))
+}
+
+pub(crate) fn set_output_source(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    output_id: &OutputId,
+    input_id: &InputId,
+    enabled: bool,
+) -> Result<(), DomainError> {
+    if !next.inputs.iter().any(|i| &i.id == input_id) {
+        return Err(DomainError::UnknownInput(input_id.as_str().to_owned()));
+    }
+    let out = output_mut(next, output_id)?;
+    if out.mirror_primary {
+        return Err(DomainError::OutputMirrorsPrimary(
+            output_id.as_str().to_owned(),
+        ));
+    }
+    if enabled {
+        if !out.sources.contains(input_id) {
+            out.sources.push(input_id.clone());
+        }
+        out.source_gains.remove(input_id);
+    } else {
+        out.sources.retain(|s| s != input_id);
+        out.source_gains.remove(input_id);
+    }
+    changed(effects);
+    Ok(())
+}
+
+pub(crate) fn set_route_gain(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    output_id: &OutputId,
+    input_id: InputId,
+    gain: RouteGain,
+) -> Result<(), DomainError> {
+    if !next.inputs.iter().any(|i| i.id == input_id) {
+        return Err(DomainError::UnknownInput(input_id.as_str().to_owned()));
+    }
+    let out = output_mut(next, output_id)?;
+    if out.mirror_primary {
+        return Err(DomainError::OutputMirrorsPrimary(
+            output_id.as_str().to_owned(),
+        ));
+    }
+    if !out.sources.contains(&input_id) {
+        return Err(DomainError::RouteNotConnected {
+            output_id: output_id.as_str().to_owned(),
+            input_id: input_id.as_str().to_owned(),
+        });
+    }
+    if gain.is_unity() {
+        out.source_gains.remove(&input_id);
+    } else {
+        out.source_gains.insert(input_id, gain);
+    }
+    changed(effects);
+    Ok(())
+}
+
+pub(crate) fn set_output_monitor_mode(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    output_id: &OutputId,
+    mode: MonitorMode,
+) -> Result<(), DomainError> {
+    let out = output_mut(next, output_id)?;
+    if out.monitor_mode != mode {
+        out.monitor_mode = mode;
+        changed(effects);
+    }
+    Ok(())
+}
+
+pub(crate) fn clear_output_chain(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    output_id: &OutputId,
+) -> Result<(), DomainError> {
+    let out = output_mut(next, output_id)?;
+    if !out.chain.is_empty() || out.bypassed {
+        out.chain.clear();
+        out.bypassed = false;
+        changed(effects);
+    }
     Ok(())
 }
 

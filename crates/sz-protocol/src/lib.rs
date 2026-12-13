@@ -4,11 +4,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod mix;
 #[cfg(kani)]
 mod proofs;
 mod shm;
 mod types;
 
+pub use mix::{MAX_ROUTE_GAIN_DB, MIN_ROUTE_GAIN_DB, MonitorMode, RouteGain, RouteGainDb};
 pub use shm::{
     AttachStatus, RATE_SCALAR_MAX_Q32, RATE_SCALAR_MIN_Q32, RATE_SCALAR_NOMINAL_Q32, RawAppState,
     RawDriverState, RawSharedBlockHeader, RawSharedHeader, SanitizedAppState,

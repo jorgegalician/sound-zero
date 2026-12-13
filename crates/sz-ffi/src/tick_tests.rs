@@ -25,6 +25,9 @@ fn device(name: &str, channels: u32, hw: Option<HardwareVolume>) -> DeviceDto {
 
 fn payload_json(devices: &[DeviceDto], device_volume: Option<f32>) -> serde_json::Value {
     let payload = TickPayload {
+        control_protocol_version: CONTROL_PROTOCOL_VERSION,
+        revision: 1,
+        app_version: env!("CARGO_PKG_VERSION"),
         state: None,
         active_device_uid: None,
         devices: Some(devices),
@@ -60,6 +63,7 @@ fn airpods_volume_is_sent_and_internal_fields_stay_private() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
     use std::path::PathBuf;
     use std::process::Command;
@@ -69,11 +73,20 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
     if let Some(input) = state.inputs.first_mut() {
         input.bypassed = true;
     }
+    if let Some(primary) = state.outputs.first_mut() {
+        primary.monitor_mode = sz_protocol::MonitorMode::Side;
+        if let Ok(g) = sz_protocol::RouteGain::from_db(-6) {
+            primary.source_gains.insert(sz_model::InputId::system(), g);
+        }
+    }
     let devices = [
         device("Babyface", 12, None),
         device("AirPods", 2, Some(HardwareVolume::Stereo)),
     ];
     let payload = TickPayload {
+        control_protocol_version: CONTROL_PROTOCOL_VERSION,
+        revision: 1,
+        app_version: env!("CARGO_PKG_VERSION"),
         state: Some(&state),
         active_device_uid: Some("AirPods-uid".to_owned()),
         devices: Some(&devices),

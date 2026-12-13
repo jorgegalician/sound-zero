@@ -10,8 +10,9 @@ use sz_engine::diag::{DiagEvent, DiagKind, DiagRing};
 use sz_engine::meters::AtomicOutputMeter;
 use sz_engine::{
     CompiledGraph, CompiledInput, CompiledOutput, InputSource, LinearGainProcessor, OutputFeed,
+    RouteFeed,
 };
-use sz_protocol::{ChannelPair, SampleRate};
+use sz_protocol::{ChannelPair, MonitorMode, SampleRate};
 
 struct CountingAlloc;
 
@@ -72,7 +73,8 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
             CompiledOutput {
                 channels: ChannelPair::PAIR_1_2,
                 bypassed: false,
-                feed: OutputFeed::Inputs(vec![0, 1]),
+                monitor_mode: MonitorMode::Stereo,
+                feed: OutputFeed::Inputs(vec![RouteFeed::unity(0), RouteFeed::unity(1)]),
                 chain: vec![Box::new(LinearGainProcessor { gain: 0.5 })],
                 meter: StereoMeterState::new(rate),
                 atomic_meter: Some(Arc::clone(&primary_meter)),
@@ -81,7 +83,8 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
             CompiledOutput {
                 channels: ChannelPair::PAIR_5_6,
                 bypassed: false,
-                feed: OutputFeed::Inputs(vec![0]),
+                monitor_mode: MonitorMode::Stereo,
+                feed: OutputFeed::Inputs(vec![RouteFeed::unity(0)]),
                 chain: Vec::new(),
                 meter: StereoMeterState::new(rate),
                 atomic_meter: Some(Arc::clone(&secondary_meter)),
@@ -90,6 +93,7 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
             CompiledOutput {
                 channels: ChannelPair::PAIR_3_4,
                 bypassed: false,
+                monitor_mode: MonitorMode::Stereo,
                 feed: OutputFeed::MirrorFirst,
                 chain: vec![Box::new(LinearGainProcessor { gain: 2.0 })],
                 meter: StereoMeterState::new(rate),

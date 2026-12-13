@@ -1,7 +1,7 @@
 //! `szctl apps | app-volume | app-fav`: the APPS list (favourites plus apps heard in the last
 //! 10 s, D18) and per-app volume and favourites over `control.sock`.
 
-use crate::send_request;
+use crate::rpc::{CliError, send_request};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -15,7 +15,7 @@ pub(crate) fn print_usage() {
     }
 }
 
-fn listed_apps(sock: &Path) -> Result<Vec<Value>, String> {
+fn listed_apps(sock: &Path) -> Result<Vec<Value>, CliError> {
     let cur = send_request(sock, &json!({"op": "status"}))?;
     Ok(cur
         .get("apps")
@@ -26,7 +26,7 @@ fn listed_apps(sock: &Path) -> Result<Vec<Value>, String> {
 
 /// A listed app by exact id, exact name, or a unique name fragment (case-insensitive); else an
 /// id-shaped query is taken as-is, so an app can be starred before it plays.
-fn resolve_app_id(apps: &[Value], query: &str) -> Result<String, String> {
+fn resolve_app_id(apps: &[Value], query: &str) -> Result<String, CliError> {
     let id_of = |a: &Value| a.get("id").and_then(Value::as_str).map(str::to_owned);
     let name_of = |a: &Value| {
         a.get("name")
@@ -40,14 +40,18 @@ fn resolve_app_id(apps: &[Value], query: &str) -> Result<String, String> {
         .find(|a| id_of(a).as_deref() == Some(query))
         .or_else(|| apps.iter().find(|a| name_of(a) == q))
     {
-        return id_of(a).ok_or_else(|| "app without id".to_owned());
+        return id_of(a).ok_or_else(|| CliError::command("app without id"));
     }
     let partial: Vec<&Value> = apps.iter().filter(|a| name_of(a).contains(&q)).collect();
     match partial.as_slice() {
-        [one] => id_of(one).ok_or_else(|| "app without id".to_owned()),
+        [one] => id_of(one).ok_or_else(|| CliError::command("app without id")),
         [] if query.contains('.') || query.contains(':') => Ok(query.to_owned()),
-        [] => Err(format!("No listed app matching '{query}'")),
-        _ => Err(format!("'{query}' matches several apps; use its bundle id")),
+        [] => Err(CliError::command(format!(
+            "No listed app matching '{query}'"
+        ))),
+        _ => Err(CliError::command(format!(
+            "'{query}' matches several apps; use its bundle id"
+        ))),
     }
 }
 
@@ -70,10 +74,11 @@ fn print_apps(apps: &[Value]) {
     }
 }
 
-pub(crate) fn cmd_apps(sock: &Path, args: &[String]) -> Result<(), String> {
+pub(crate) fn cmd_apps(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
     let apps = listed_apps(sock)?;
-    if args.get(1).map(String::as_str) == Some("--json") {
-        let out = serde_json::to_string_pretty(&apps).map_err(|e| e.to_string())?;
+    if json_mode || args.get(1).map(String::as_str) == Some("--json") {
+        let out =
+            serde_json::to_string_pretty(&apps).map_err(|e| CliError::command(e.to_string()))?;
         println!("{out}");
     } else {
         print_apps(&apps);
@@ -81,8 +86,12 @@ pub(crate) fn cmd_apps(sock: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn cmd_app_volume(sock: &Path, args: &[String]) -> Result<(), String> {
-    let usage = || "Usage: szctl app-volume <app> <0-100>".to_owned();
+pub(crate) fn cmd_app_volume(
+    sock: &Path,
+    args: &[String],
+    json_mode: bool,
+) -> Result<(), CliError> {
+    let usage = || CliError::usage("Usage: szctl app-volume <app> <0-100>");
     let query = args.get(1).ok_or_else(usage)?;
     let pct: f64 = args
         .get(2)
@@ -94,16 +103,20 @@ pub(crate) fn cmd_app_volume(sock: &Path, args: &[String]) -> Result<(), String>
         "cmd": "SetAppVolume", "app_id": id, "volume": pct / 100.0
     }});
     let data = send_request(sock, &req)?;
-    print_apps(
-        data.get("apps")
-            .and_then(Value::as_array)
-            .map_or(&[], Vec::as_slice),
-    );
+    if json_mode {
+        crate::rpc::print_json(&data)?;
+    } else {
+        print_apps(
+            data.get("apps")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice),
+        );
+    }
     Ok(())
 }
 
-pub(crate) fn cmd_app_fav(sock: &Path, args: &[String]) -> Result<(), String> {
-    let usage = || "Usage: szctl app-fav <app> <on|off>".to_owned();
+pub(crate) fn cmd_app_fav(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
+    let usage = || CliError::usage("Usage: szctl app-fav <app> <on|off>");
     let query = args.get(1).ok_or_else(usage)?;
     let favorite = match args.get(2).map(String::as_str) {
         Some("on") => true,
@@ -115,11 +128,15 @@ pub(crate) fn cmd_app_fav(sock: &Path, args: &[String]) -> Result<(), String> {
         "cmd": "SetAppFavorite", "app_id": id, "favorite": favorite
     }});
     let data = send_request(sock, &req)?;
-    print_apps(
-        data.get("apps")
-            .and_then(Value::as_array)
-            .map_or(&[], Vec::as_slice),
-    );
+    if json_mode {
+        crate::rpc::print_json(&data)?;
+    } else {
+        print_apps(
+            data.get("apps")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice),
+        );
+    }
     Ok(())
 }
 
@@ -134,7 +151,7 @@ mod tests {
             json!({"id": "com.apple.Music", "name": "Music"}),
             json!({"id": "com.apple.MusicRecognition", "name": "Music Recognition"}),
         ];
-        let r = |q: &str| resolve_app_id(&apps, q);
+        let r = |q: &str| resolve_app_id(&apps, q).map_err(|e| e.message);
         assert_eq!(r("com.apple.Music"), Ok("com.apple.Music".to_owned()));
         assert_eq!(
             r("music"),

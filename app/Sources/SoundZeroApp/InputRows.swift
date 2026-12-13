@@ -1,27 +1,28 @@
 import SwiftUI
 
-/// Hardware inputs of the active interface, each with its own plug-in chain. The first row's +
-/// adds the next free pair (up to the engine's four); with none, an "INPUT · None" row offers +.
+/// Hardware input rows in Rack (hidden when the active device has < 2 input channels).
 struct InputRows: View {
     let store: SoundZeroStore
     let ui: PanelState
 
-    /// `MAX_HARDWARE_INPUTS` in `sz-model`.
-    private static var maxInputs: Int { 4 }
+    private static let maxInputs = 4
 
     var body: some View {
-        let device = store.activeDevice
-        let inputs = store.hardwareInputs
-        if let device, device.input_channels >= 2 {
+        if let device = store.activeDevice, device.input_channels >= 2 {
+            let inputs = store.hardwareInputs
             if inputs.isEmpty {
-                RowShell(
-                    id: "input-none", ui: ui, meter: nil, kind: "INPUT", name: "None",
-                    nameColor: Palette.mut, expandable: false,
-                    control: { EmptyView() },
-                    device: { EmptyView() },
-                    add: { addButton(device) },
-                    well: { EmptyView() }
-                )
+                HStack {
+                    Text("No hardware inputs")
+                        .font(SZFont.ui(12))
+                        .foregroundStyle(Palette.mut)
+                    Spacer()
+                    addButton(device)
+                }
+                .padding(.vertical, 10)
+                .padding(.leading, 20)
+                .padding(.trailing, 50)
+                .frame(minHeight: 48)
+                .background(Palette.panel)
             } else {
                 ForEach(Array(inputs.enumerated()), id: \.element.id) { index, input in
                     row(input, device: device, first: index == 0)
@@ -32,27 +33,63 @@ struct InputRows: View {
 
     private func row(_ input: InputNodeModel, device: DeviceModel, first: Bool) -> some View {
         let left = input.hardwareChannels ?? 0
-        return RowShell(
-            id: input.id, ui: ui,
-            meter: (input.id, store.globalBypass || input.isBypassed),
-            kind: "INPUT", name: input.name,
+        let chainSummary = input.chain.isEmpty
+            ? "Add plug-in"
+            : input.chain.map(\.display_name).joined(separator: " → ")
+        return RackRowShell(
+            id: input.id,
+            store: store,
+            ui: ui,
+            meterNodeId: input.id,
+            meterDimmed: store.globalBypass || input.isBypassed,
+            name: input.name,
+            subtitle: chainSummary,
+            selectOutputOnOpen: false,
+            topDivider: !first,
             control: {
                 VolumeSlider(
-                    value: nil, disabledHelp: "Set the gain on \(device.name)",
-                    label: "\(input.name) gain", onChange: { _ in }
+                    value: nil,
+                    disabledHelp: "Set \(input.name) gain on \(device.name)",
+                    label: "\(input.name) gain",
+                    onChange: { _ in }
                 )
             },
-            device: { pairMenu(input, current: left, device: device) },
-            add: { if first { addButton(device) } },
-            well: {
-                ChainWell(
-                    store: store, ui: ui,
-                    node: WellNode(
-                        ref: .input(input.id), name: input.name,
-                        chain: input.chain, bypassed: input.isBypassed
-                    ),
-                    onRemove: { store.removeInput(id: input.id) }
-                ) { EmptyView() }
+            selector: { pairMenu(input, current: left, device: device) },
+            add: {
+                if first {
+                    addButton(device)
+                } else {
+                    Color.clear.frame(width: RowMetrics.actionWidth, height: 1)
+                }
+            },
+            drawer: {
+                TrayRow(alignment: .top) {
+                    ChainLabelColumn(
+                        ownerId: input.id,
+                        nodeName: input.name,
+                        hasSlots: !input.chain.isEmpty,
+                        bypassed: input.isBypassed
+                    ) {
+                        store.setChainBypass(.input(input.id), bypassed: !input.isBypassed)
+                    }
+                } content: {
+                    ChainWell(
+                        store: store,
+                        ui: ui,
+                        node: WellNode(
+                            ref: .input(input.id),
+                            name: input.name,
+                            chain: input.chain,
+                            bypassed: input.isBypassed
+                        ),
+                        removeTitle: "Remove input",
+                        onRemove: {
+                            ui.openNodeId = nil
+                            if ui.selectedSourceId == input.id { ui.selectedSourceId = "system" }
+                            store.removeInput(id: input.id)
+                        }
+                    )
+                }
             }
         )
     }
@@ -70,17 +107,21 @@ struct InputRows: View {
         let full = store.hardwareInputs.count >= Self.maxInputs
         let help = full
             ? "Sound Zero handles up to \(Self.maxInputs) inputs"
-            : free == nil ? "\(device.name) has no free input pair" : "Add an input"
+            : free == nil ? "No free input pair" : "Add input"
         return Button {
             guard let left = free, !full else { return }
-            store.addHardwareInput(leftChannel: left, name: device.inputPairLabel(leftChannel: left))
+            let label = device.inputPairLabel(leftChannel: left)
+            if let newId = store.addHardwareInput(leftChannel: left, name: label) {
+                ui.openNodeId = newId
+            }
         } label: {
-            Text("+").font(SZFont.ui(16))
+            Text("+").font(SZFont.ui(16, .regular)).foregroundStyle(Color.white)
         }
-        .buttonStyle(SquareButtonStyle())
+        .buttonStyle(SquareButtonStyle(size: 28, radius: 6, bordered: true, fill: Palette.slot))
         .disabled(free == nil || full)
         .help(help)
-        .accessibilityLabel(help)
+        .accessibilityLabel("Add input")
+        .accessibilityIdentifier(AccessibilityID.rackAddInput)
     }
 
     private func pairMenu(_ input: InputNodeModel, current: UInt16, device: DeviceModel) -> some View {
@@ -96,83 +137,170 @@ struct InputRows: View {
             DropdownLabel(text: label)
         }
         .plainMenu()
-        .accessibilityLabel("\(input.name) channels: \(label)")
+        .accessibilityLabel("\(input.name) channel pair: \(label)")
+        .accessibilityIdentifier(AccessibilityID.rackPair(input.id))
     }
 }
 
-/// Everything macOS plays through Sound Zero. Its meter is the system input; the well lists
-/// favourites plus apps heard in the last 10 s (`sz_model::app_list`, D18), each with its own
-/// level, volume and star.
+/// System audio row (always last in Rack) with independent app disclosure.
 struct AppsRow: View {
     let store: SoundZeroStore
     let ui: PanelState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let system = store.state?.inputs.first(where: { $0.id == "system" })
-        RowShell(
-            id: "system", ui: ui,
-            meter: ("system", store.globalBypass || (system?.isBypassed ?? false)),
-            kind: "APPS", name: "System audio", expandable: !store.apps.isEmpty,
-            control: { EmptyView() },
-            device: { EmptyView() },
-            add: { EmptyView() },
-            well: {
-                VStack(spacing: 2) {
-                    ForEach(store.apps) { app in AppLine(store: store, app: app) }
+        let summary = summaryText
+        VStack(spacing: 0) {
+            HStack(spacing: 15) {
+                StereoMeter(
+                    nodeId: "system",
+                    dimmed: store.globalBypass || (system?.isBypassed ?? false),
+                    label: "System",
+                    feed: store.meters
+                )
+                .frame(width: RowMetrics.meterWidth, height: 32)
+
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        ui.appsExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 14) {
+                        Text("System")
+                            .font(SZFont.ui(14, .semibold))
+                            .foregroundStyle(Palette.tx)
+                        Text(summary)
+                            .font(SZFont.ui(12))
+                            .foregroundStyle(Palette.mut)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Group {
+                            if ui.appsExpanded {
+                                ChevronDownGlyph()
+                                    .stroke(style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                            } else {
+                                ChevronRightGlyph()
+                                    .stroke(style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                            }
+                        }
+                        .frame(width: 14, height: 14)
+                        .foregroundStyle(Palette.mut)
+                        .padding(.trailing, 5)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(ui.appsExpanded ? "Collapse System apps" : "Expand System apps")
+                .accessibilityValue(summary)
+                .accessibilityIdentifier(AccessibilityID.rackSystemToggle)
             }
-        )
+            .padding(.leading, 20)
+            .padding(.trailing, 15)
+            .padding(.vertical, 10)
+            .frame(minHeight: 54)
+            .background(Palette.panel)
+            .overlay(alignment: .top) { Hairline(color: Color(hex: 0x343434)) }
+
+            if ui.appsExpanded {
+                VStack(spacing: 2) {
+                    if store.apps.isEmpty {
+                        Text("Apps playing audio or starred appear here.")
+                            .font(SZFont.ui(12))
+                            .foregroundStyle(Palette.mut)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(store.apps) { app in
+                            AppLine(store: store, app: app)
+                        }
+                    }
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+                .padding(.leading, 45)
+                .padding(.trailing, 21)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.appsBg)
+                .overlay(alignment: .top) { Hairline(color: Color(hex: 0x2C2C2C)) }
+            }
+        }
+    }
+
+    private var summaryText: String {
+        if store.apps.isEmpty { return "No active apps" }
+        if ui.appsExpanded {
+            return store.apps.count == 1 ? "1 app" : "\(store.apps.count) apps"
+        }
+        return store.apps.map(\.name).joined(separator: ", ")
     }
 }
 
-/// icon · mini meter · name · volume · star.
+/// App row: vertical mini meter · real app icon · name · horizontal slider · star.
 private struct AppLine: View {
     let store: SoundZeroStore
     let app: AppRowModel
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
+            StereoMeter(
+                nodeId: MeterFeed.appKey(app.id),
+                dimmed: store.globalBypass,
+                label: app.name,
+                feed: store.meters
+            )
+            .frame(width: 8, height: 20)
+
             Image(nsImage: AppIcons.icon(for: app.bundlePath))
                 .resizable()
-                .frame(width: 20, height: 20)
+                .frame(width: 16, height: 16)
                 .opacity(app.playing ? 1 : 0.45)
                 .help(app.playing ? "Playing" : "Silent")
                 .accessibilityHidden(true)
-            StereoMeter(nodeId: MeterFeed.appKey(app.id), dimmed: store.globalBypass, label: app.name)
-                .frame(width: 8, height: 18)
+
             Text(app.name)
-                .font(SZFont.ui(13))
+                .font(SZFont.ui(13, .medium))
                 .foregroundStyle(app.playing ? Palette.tx : Palette.mut)
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
             VolumeSlider(
-                value: app.volume, disabledHelp: "",
+                value: app.volume,
+                disabledHelp: "",
                 label: "\(app.name) volume",
+                sliderWidth: 186,
+                readoutWidth: 36,
+                accessibilityId: AccessibilityID.appSlider(app.id),
                 onChange: { store.setAppVolume(appId: app.id, volume: $0) }
             )
+
             Button {
                 store.setAppFavorite(appId: app.id, favorite: !app.favorite)
             } label: {
                 StarGlyph()
-                    .fill(app.favorite ? Palette.acc : .clear)
-                    .overlay(StarGlyph().stroke(app.favorite ? Palette.acc : Palette.faint, lineWidth: 1.3))
-                    .frame(width: 14, height: 14)
-                    .frame(width: 26, height: 26)
+                    .fill(app.favorite ? Color.white : .clear)
+                    .overlay(
+                        StarGlyph().stroke(app.favorite ? Color.white : Color(hex: 0x999999), lineWidth: 1.3)
+                    )
+                    .frame(width: 15, height: 15)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(app.favorite ? "Remove from favourites" : "Always keep in the list")
-            .accessibilityLabel(app.favorite ? "Remove \(app.name) from favourites" : "Add \(app.name) to favourites")
+            .help(app.favorite ? "Always show \(app.name)" : "Always show \(app.name)")
+            .accessibilityLabel("Always show \(app.name)")
+            .accessibilityAddTraits(.isToggle)
+            .accessibilityValue(app.favorite ? "On" : "Off")
+            .accessibilityIdentifier(AccessibilityID.appStar(app.id))
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 4)
-        .frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Palette.slot))
+        .frame(minHeight: 36)
         .accessibilityElement(children: .contain)
     }
 }
 
-/// App icons by bundle path, loaded once.
 @MainActor
 enum AppIcons {
     private static var cache: [String: NSImage] = [:]
@@ -187,7 +315,6 @@ enum AppIcons {
     }
 }
 
-/// Five-point star (the design's favourite toggle).
 struct StarGlyph: Shape {
     func path(in r: CGRect) -> Path {
         let pts: [(CGFloat, CGFloat)] = [

@@ -211,10 +211,12 @@ fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency(
         name: "Secondary".to_owned(),
         channels: sz_protocol::ChannelPair::PAIR_5_6,
         sources: vec![sz_model::InputId::system()],
+        source_gains: std::collections::BTreeMap::new(),
         chain: vec![slot],
         bypassed: false,
         is_primary: false,
         mirror_primary: false,
+        monitor_mode: sz_protocol::MonitorMode::Stereo,
     });
     let data_dir = temp_data_dir("sweep-secondary");
     let mut pool = PluginPool::with_data_dir(data_dir.clone());

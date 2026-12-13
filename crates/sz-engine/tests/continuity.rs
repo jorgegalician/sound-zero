@@ -2,8 +2,9 @@
 use sz_dsp::StereoMeterState;
 use sz_engine::{
     CompiledGraph, CompiledInput, CompiledOutput, InputSource, LinearGainProcessor, OutputFeed,
+    RouteFeed,
 };
-use sz_protocol::{ChannelPair, SampleRate};
+use sz_protocol::{ChannelPair, MonitorMode, SampleRate};
 
 #[test]
 fn stereo_fallback_preserves_main_and_restores_saved_routes() {
@@ -18,7 +19,8 @@ fn stereo_fallback_preserves_main_and_restores_saved_routes() {
     let output = |channels, gain| CompiledOutput {
         channels,
         bypassed: false,
-        feed: OutputFeed::Inputs(vec![0]),
+        monitor_mode: MonitorMode::Stereo,
+        feed: OutputFeed::Inputs(vec![RouteFeed::unity(0)]),
         chain: vec![Box::new(LinearGainProcessor { gain })],
         meter: StereoMeterState::new(rate),
         atomic_meter: None,

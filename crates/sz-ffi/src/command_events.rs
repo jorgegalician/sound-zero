@@ -7,13 +7,62 @@ use sz_coreaudio::controller::LiveController;
 use sz_host::scanner::validate_vst3_bundle_path;
 use sz_model::reducer::Event;
 use sz_model::{
-    AppState, AppVolume, ChainPreset, DeviceUid, InputId, OutputId, PluginFormat, PluginSlot,
-    PluginSlotStatus,
+    AppState, AppVolume, ChainPreset, DeviceUid, DomainError, InputId, OutputId, PluginFormat,
+    PluginSlot, PluginSlotStatus,
 };
 use sz_protocol::{BufferFrames, ChannelPair};
 
 fn err(e: impl core::fmt::Debug) -> String {
     format!("{e:?}")
+}
+
+pub(crate) fn format_domain_error(e: &DomainError) -> String {
+    match e {
+        DomainError::EmptyIdentifier(field) => format!("'{field}' cannot be empty."),
+        DomainError::UnsupportedSchema(v) => format!("Unsupported settings schema version {v}."),
+        DomainError::InvalidPrimaryCount(n) => {
+            format!("Invalid routing state: expected 1 primary output, found {n}.")
+        }
+        DomainError::DuplicateInputId(id) => format!("Input '{id}' already exists."),
+        DomainError::DuplicateOutputId(id) => format!("Output '{id}' already exists."),
+        DomainError::UnknownInput(id) => format!("Input '{id}' does not exist."),
+        DomainError::UnknownOutput(id) => format!("Output '{id}' does not exist."),
+        DomainError::UnknownPreset(name) => format!("Preset '{name}' does not exist."),
+        DomainError::CannotRemovePrimaryOutput => "Main output cannot be removed.".to_owned(),
+        DomainError::CannotRemoveSystemInput => "System input cannot be removed.".to_owned(),
+        DomainError::PrimaryCannotMirror => "Main output cannot mirror itself.".to_owned(),
+        DomainError::OutputMirrorsPrimary(id) => format!(
+            "Output '{id}' mirrors Main; turn off Mirror main before changing its routes or gains."
+        ),
+        DomainError::RouteNotConnected {
+            output_id,
+            input_id,
+        } => format!("Route '{input_id}' -> '{output_id}' is not connected; connect it first."),
+        DomainError::TooManyHardwareInputs(n) => format!(
+            "Sound Zero supports at most {} hardware inputs (attempted {n}).",
+            sz_model::MAX_HARDWARE_INPUTS
+        ),
+        DomainError::OverlappingOutputChannels { first, second } => format!(
+            "Output channel pair {}/{} overlaps with {}/{}.",
+            second.left() + 1,
+            second.right() + 1,
+            first.left() + 1,
+            first.right() + 1
+        ),
+        DomainError::OverlappingInputChannels { first, second } => format!(
+            "Input channel pair {}/{} overlaps with {}/{}.",
+            second.left() + 1,
+            second.right() + 1,
+            first.left() + 1,
+            first.right() + 1
+        ),
+        DomainError::ConsentRequired => {
+            "System audio consent is required before selecting a device.".to_owned()
+        }
+        DomainError::PluginBlockedBySafeMode(id) => {
+            format!("Plug-in '{id}' is blocked by safe mode; unblock it in Settings first.")
+        }
+    }
 }
 
 fn pair(left_channel: u16) -> Result<ChannelPair, String> {
@@ -91,6 +140,22 @@ pub(crate) fn events_for(
         } => one(Event::SetOutputMirror {
             output_id: output(output_id)?,
             mirror_primary,
+        }),
+        UiCommand::SetRouteGain {
+            output_id,
+            input_id,
+            gain,
+        } => one(Event::SetRouteGain {
+            output_id: output(output_id)?,
+            input_id: input(input_id)?,
+            gain,
+        }),
+        UiCommand::SetOutputMonitorMode { output_id, mode } => one(Event::SetOutputMonitorMode {
+            output_id: output(output_id)?,
+            mode,
+        }),
+        UiCommand::ClearOutputChain { output_id } => one(Event::ClearOutputChain {
+            output_id: output(output_id)?,
         }),
         UiCommand::AddHardwareInput {
             id,
@@ -173,19 +238,44 @@ pub(crate) fn events_for(
             to_index,
         }),
         UiCommand::SaveChainPreset { name, output_id } => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err("Preset name cannot be empty.".to_owned());
+            }
+            if trimmed.eq_ignore_ascii_case("default") {
+                return Err(
+                    "Preset name 'Default' is reserved for the empty Main chain; choose another name."
+                        .to_owned(),
+                );
+            }
             let owner = sz_model::ChainOwner::Output(output(output_id)?);
             let slots = ctrl
                 .capture_chain_states(&owner)
                 .ok_or_else(|| "unknown output".to_owned())?;
-            one(Event::SavePreset(ChainPreset { name, slots }))
+            one(Event::SavePreset(ChainPreset {
+                name: trimmed.to_owned(),
+                slots,
+            }))
         }
         UiCommand::DuplicateChainPreset {
             source_name,
             new_name,
-        } => one(Event::DuplicatePreset {
-            source_name,
-            new_name,
-        }),
+        } => {
+            let trimmed = new_name.trim();
+            if trimmed.is_empty() {
+                return Err("New preset name cannot be empty.".to_owned());
+            }
+            if trimmed.eq_ignore_ascii_case("default") {
+                return Err(
+                    "Preset name 'Default' is reserved for the empty Main chain; choose another name."
+                        .to_owned(),
+                );
+            }
+            one(Event::DuplicatePreset {
+                source_name,
+                new_name: trimmed.to_owned(),
+            })
+        }
         UiCommand::ApplyChainPreset { name, output_id } => one(Event::ApplyPresetToOutput {
             preset_name: name,
             output_id: output(output_id)?,

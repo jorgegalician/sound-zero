@@ -12,7 +12,7 @@ pub mod storage;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use sz_protocol::{BufferFrames, ChannelPair, SampleRate};
+use sz_protocol::{BufferFrames, ChannelPair, MonitorMode, RouteGain, SampleRate};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
@@ -45,7 +45,7 @@ impl DeviceUid {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct InputId(String);
 
 impl InputId {
@@ -156,11 +156,33 @@ pub struct OutputNode {
     pub is_primary: bool,
     pub bypassed: bool,
     pub sources: Vec<InputId>,
+    /// Per-connection attenuation/mute for connected `sources` (D21).
+    /// Missing entry for a connected source means unity (`0 dB`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_gains: BTreeMap<InputId, RouteGain>,
     pub chain: Vec<PluginSlot>,
     /// Plays the primary output's signal after the primary's chain (then its own chain) instead
     /// of mixing `sources`. Never set on the primary itself.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub mirror_primary: bool,
+    /// Per-output stereo audition monitoring mode (D22). Omitted when `Stereo`.
+    #[serde(default, skip_serializing_if = "MonitorMode::is_default")]
+    pub monitor_mode: MonitorMode,
+}
+
+impl OutputNode {
+    /// Returns the route gain for `input_id`, or `None` when not connected.
+    pub fn route_gain(&self, input_id: &InputId) -> Option<RouteGain> {
+        if !self.sources.contains(input_id) {
+            return None;
+        }
+        Some(
+            self.source_gains
+                .get(input_id)
+                .copied()
+                .unwrap_or(RouteGain::UNITY),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,8 +241,10 @@ impl AppState {
                 is_primary: true,
                 bypassed: false,
                 sources: vec![InputId::system()],
+                source_gains: BTreeMap::new(),
                 chain: Vec::new(),
                 mirror_primary: false,
+                monitor_mode: MonitorMode::Stereo,
             }],
             presets: Vec::new(),
             blocked_plugin_ids: Vec::new(),
@@ -288,6 +312,14 @@ impl AppState {
                     return Err(DomainError::UnknownInput(src.as_str().to_owned()));
                 }
             }
+            for src in a.source_gains.keys() {
+                if !a.sources.contains(src) {
+                    return Err(DomainError::RouteNotConnected {
+                        output_id: a.id.as_str().to_owned(),
+                        input_id: src.as_str().to_owned(),
+                    });
+                }
+            }
         }
 
         // Input IDs are unique, and never reuse an output ID (chains are addressed by either).
@@ -347,6 +379,11 @@ pub enum DomainError {
     CannotRemovePrimaryOutput,
     CannotRemoveSystemInput,
     PrimaryCannotMirror,
+    OutputMirrorsPrimary(String),
+    RouteNotConnected {
+        output_id: String,
+        input_id: String,
+    },
     TooManyHardwareInputs(usize),
     OverlappingOutputChannels {
         first: ChannelPair,

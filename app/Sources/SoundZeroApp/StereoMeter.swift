@@ -77,6 +77,7 @@ final class MeterLayerView: NSView {
     var dimmed = false {
         didSet { if dimmed != oldValue { applyColors() } }
     }
+    weak var customFeed: MeterFeed?
 
     private struct Side {
         let track = CALayer()
@@ -119,6 +120,16 @@ final class MeterLayerView: NSView {
 
     override var isFlipped: Bool { false }
 
+    /// Applies an immediate snapshot from `feed` (used for initial layout and offline renders).
+    func snap(feed: MeterFeed) {
+        let r = feed.reading(nodeId)
+        for (i, target) in [r.left, r.right].enumerated() {
+            sides[i].level = target
+            sides[i].holdDb = target > Self.floorDb ? min(0, target + 3.5) : -120
+        }
+        render()
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
@@ -128,7 +139,11 @@ final class MeterLayerView: NSView {
             side.track.frame = CGRect(x: x, y: 0, width: barWidth, height: bounds.height)
             side.fill.frame = side.track.bounds
         }
-        render()
+        if let feed = customFeed {
+            snap(feed: feed)
+        } else {
+            render()
+        }
         CATransaction.commit()
     }
 
@@ -150,7 +165,7 @@ final class MeterLayerView: NSView {
     /// Instant attack, linear release; peak hold for 1.5 s, then falls.
     func advance(feed: MeterFeed, dt: Float, now: CFTimeInterval) {
         guard window != nil else { return }
-        let r = feed.reading(nodeId)
+        let r = (customFeed ?? feed).reading(nodeId)
         for (i, target) in [r.left, r.right].enumerated() {
             var s = sides[i]
             s.level = target >= s.level ? target : max(target, s.level - Self.releaseDbPerSec * dt)
@@ -206,6 +221,7 @@ struct StereoMeter: NSViewRepresentable {
     let nodeId: String
     let dimmed: Bool
     var label = "Output"
+    var feed: MeterFeed? = nil
 
     func makeNSView(context: Context) -> MeterLayerView {
         let v = MeterLayerView(frame: .zero)
@@ -221,8 +237,11 @@ struct StereoMeter: NSViewRepresentable {
     private func configure(_ v: MeterLayerView) {
         v.nodeId = nodeId
         v.dimmed = dimmed
+        v.customFeed = feed
+        if let feed { v.snap(feed: feed) }
         v.setAccessibilityElement(true)
         v.setAccessibilityRole(.levelIndicator)
         v.setAccessibilityLabel("\(label) stereo peak meter")
+        v.setAccessibilityIdentifier(AccessibilityID.meter(nodeId))
     }
 }

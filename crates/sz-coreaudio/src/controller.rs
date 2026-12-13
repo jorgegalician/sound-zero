@@ -90,6 +90,10 @@ impl LiveController {
         &self.state
     }
 
+    pub fn data_dir(&self) -> &std::path::Path {
+        self.plugins.data_dir()
+    }
+
     pub fn handle_sleep(&mut self) {
         self.sync_live_plugin_states();
         self.plugins.clear_active_sentinel();
@@ -121,6 +125,7 @@ impl LiveController {
         if device_changed {
             self.volume_settle.clear();
         }
+        let prev_state = self.state.clone();
         self.state = next;
         if let Some(c) = claim_output {
             self.claim_output = c;
@@ -136,7 +141,12 @@ impl LiveController {
             let t = sess.telemetry();
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let rate = SampleRate::clamp(t.sample_rate as u32);
-            let (graph, _, meters) = Self::compile_graph(&self.state, &mut self.plugins, rate);
+            let (graph, _, meters) = crate::graph_compiler::compile_graph_transition(
+                Some(&prev_state),
+                &self.state,
+                &mut self.plugins,
+                rate,
+            );
             let (main, max) = self.plugins.path_latency(&self.state, self.health.channels);
             self.health.main_latency = main;
             sess.set_plugin_latency(max);

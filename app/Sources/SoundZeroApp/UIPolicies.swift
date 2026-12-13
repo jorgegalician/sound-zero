@@ -4,17 +4,146 @@ import Foundation
 /// Pure UI rules, kept free of SwiftUI/AppKit so `tools/verify/test_app_policies.sh` can compile
 /// and test them with `swiftc` alone (with `SoundZeroModels.swift`).
 
+/// Stable accessibility identifiers used across Rack, Matrix, Manage presets, Settings, and
+/// automated verification journeys (`docs/UI-VERIFICATION.md`).
+enum AccessibilityID {
+    static let headerPin = "sz.header.pin"
+    static let headerStatus = "sz.header.status"
+    static let viewRack = "sz.header.view.rack"
+    static let viewMatrix = "sz.header.view.matrix"
+    static let headerSettings = "sz.header.settings"
+
+    static let rackAddOutput = "sz.rack.add.output"
+    static let rackAddInput = "sz.rack.add.input"
+    static let rackSystemToggle = "sz.rack.system.toggle"
+
+    static func rackRow(_ id: String) -> String { "sz.rack.row.\(id)" }
+    static func rackToggle(_ id: String) -> String { "sz.rack.row.\(id).toggle" }
+    static func rackDevice(_ id: String) -> String { "sz.rack.row.\(id).device" }
+    static func rackPair(_ id: String) -> String { "sz.rack.row.\(id).pair" }
+    static func rackMirror(_ id: String) -> String { "sz.rack.row.\(id).mirror" }
+    static func rackSource(_ outId: String, _ inId: String) -> String { "sz.rack.source.\(outId).\(inId)" }
+    static func rackGainLink(_ outId: String) -> String { "sz.rack.gain.\(outId)" }
+    static func rackRemove(_ id: String) -> String { "sz.rack.remove.\(id)" }
+
+    static func appSlider(_ bundleId: String) -> String { "sz.app.\(bundleId).slider" }
+    static func appStar(_ bundleId: String) -> String { "sz.app.\(bundleId).star" }
+    static func meter(_ nodeId: String) -> String { "sz.meter.\(nodeId)" }
+
+    static func chainBypass(_ ownerId: String) -> String { "sz.chain.\(ownerId).bypass" }
+    static func chainAdd(_ ownerId: String) -> String { "sz.chain.\(ownerId).add" }
+    static func chainSearch(_ ownerId: String) -> String { "sz.chain.\(ownerId).search" }
+    static func chainSlot(_ ownerId: String, _ index: Int) -> String { "sz.chain.\(ownerId).slot.\(index)" }
+
+    static let matrixDevice = "sz.matrix.device"
+    static func matrixCol(_ outId: String) -> String { "sz.matrix.col.\(outId)" }
+    static func matrixCell(_ outId: String, _ inId: String) -> String { "sz.matrix.cell.\(outId).\(inId)" }
+    static let matrixGainSlider = "sz.matrix.gain.slider"
+    static let matrixGainDisconnect = "sz.matrix.gain.disconnect"
+    static let matrixGainConnect = "sz.matrix.gain.connect"
+
+    static func monitorMode(_ outId: String, _ mode: MonitorModeModel) -> String {
+        "sz.monitor.\(outId).\(mode.rawValue)"
+    }
+
+    static let footerPreset = "sz.footer.preset"
+    static let footerBypass = "sz.footer.bypass"
+    static let presetMenuDefault = "sz.preset.menu.default"
+    static let presetMenuManage = "sz.preset.menu.manage"
+    static func presetMenuItem(_ name: String) -> String { "sz.preset.menu.\(name)" }
+
+    static let presetsNewName = "sz.presets.newname"
+    static let presetsSaveAs = "sz.presets.saveas"
+    static let presetsSaveChanges = "sz.presets.savechanges"
+    static func presetsRow(_ name: String) -> String { "sz.presets.row.\(name)" }
+
+    static let settingsBuffer = "sz.settings.buffer"
+    static let settingsLogin = "sz.settings.login"
+    static let settingsDriver = "sz.settings.driver"
+    static let settingsExport = "sz.settings.export"
+    static let settingsUnblockAll = "sz.settings.unblock"
+    static let settingsUninstall = "sz.settings.uninstall"
+    static let settingsQuit = "sz.settings.quit"
+}
+
+/// Matrix cell gain interaction rules (1 dB per arrow step or 4 px vertical drag, -60..0 + Mute).
+enum RouteGainPolicy {
+    static let minSlider = -61
+    static let maxSlider = 0
+    static let dragPixelsPerDb: CGFloat = 4
+
+    static func step(from current: RouteGainModel, delta: Int) -> RouteGainModel {
+        let next = min(maxSlider, max(minSlider, current.sliderInt + delta))
+        return RouteGainModel.fromSliderInt(next)
+    }
+
+    /// Vertical drag: dragging UP (`translationY < 0`) increases gain (+1 dB per 4 pt).
+    static func dragged(from start: RouteGainModel, translationY: CGFloat) -> RouteGainModel {
+        let steps = Int((-translationY / dragPixelsPerDb).rounded(.towardZero))
+        return step(from: start, delta: steps)
+    }
+}
+
+/// Layered Escape dismissal rule (`docs/UI-NORTH-STAR.md`).
+enum EscapeAction: Equatable {
+    case closePresetMenu
+    case closePluginSearch
+    case closeSubPage
+    case hideTransientPanel
+    case collapseRackDrawer
+    case none
+}
+
+enum EscapePolicy {
+    static func resolve(
+        presetMenuOpen: Bool,
+        searchOpen: Bool,
+        subPageOpen: Bool,
+        pinned: Bool,
+        drawerOpen: Bool
+    ) -> EscapeAction {
+        if presetMenuOpen { return .closePresetMenu }
+        if searchOpen { return .closePluginSearch }
+        if subPageOpen { return .closeSubPage }
+        if !pinned { return .hideTransientPanel }
+        if drawerOpen { return .collapseRackDrawer }
+        return .none
+    }
+}
+
+/// Preset name validation for Save As (Default is protected; duplicates rejected case-insensitively).
+enum PresetValidationPolicy {
+    static func validateNewName(_ raw: String, existing: [String]) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return "Choose a preset name."
+        }
+        if trimmed.lowercased() == "default" {
+            return "Choose a unique name. Default is reserved for the empty chain."
+        }
+        if existing.contains(where: { $0.lowercased() == trimmed.lowercased() }) {
+            return "Choose a unique name. Default is reserved for the empty chain."
+        }
+        return nil
+    }
+
+    static func uniqueCopyName(from base: String, existing: [String]) -> String {
+        let lower = Set(existing.map { $0.lowercased() })
+        var candidate = "\(base) copy"
+        while lower.contains(candidate.lowercased()) {
+            candidate += " copy"
+        }
+        return candidate
+    }
+}
+
 /// Where the menu-bar panel's window goes. The frame depends only on the status item and the
-/// screen, never on the panel's content height: resizing the window while SwiftUI animates a row
-/// or the settings opening made NSHostingView re-place the content outside the animation, so the
-/// panel's top edge jumped down and slid back. The window stays this size while open and the
-/// panel is drawn at its top (the rest is transparent, so clicks fall through).
+/// screen, never on the panel's content height (D16).
 enum PanelGeometryPolicy {
     static let gapBelowStatusItem: CGFloat = 6
     static let screenMargin: CGFloat = 8
     static let minHeight: CGFloat = 200
 
-    /// `statusItem` and `screen` (the visible frame) in AppKit screen coordinates (origin bottom-left).
     static func frame(statusItem: CGRect, screen: CGRect, width: CGFloat) -> CGRect {
         var x = statusItem.midX - width / 2
         x = max(screen.minX + screenMargin, min(x, screen.maxX - width - screenMargin))
@@ -32,22 +161,13 @@ enum MenuBarMeterPolicy {
 
 /// How often the store polls the engine.
 enum TickPolicy {
-    /// 20 Hz while the panel is on screen or the menu-bar meter has something to show.
     static let visibleInterval: TimeInterval = 0.05
-    /// ~2 Hz while closed and quiet.
     static let closedInterval: TimeInterval = 0.5
-    /// Refresh the displayed app levels while the gain worker handles new clients independently.
     static let appVolumeInterval: TimeInterval = 0.1
-    /// Check measured deficits promptly during a burst of missing audio.
     static let boostDuration: TimeInterval = 3
-    /// The menu-bar meter keeps the full rate this long after Main was last heard, so its bars
-    /// fall back to the floor smoothly before the tick slows down.
     static let meterHoldDuration: TimeInterval = 2
-    /// Main peaks at or below this read as silence (the meter's floor is -60 dBFS).
     static let audibleDb: Float = -80
 
-    /// `meterActive`: apps are playing into Sound Zero or Main was heard recently
-    /// (`meterActiveUntil`), so the menu-bar meter needs the full rate.
     static func interval(
         panelVisible: Bool, now: Date, boostUntil: Date, appVolumesSet: Bool = false,
         meterActive: Bool = false
@@ -56,21 +176,18 @@ enum TickPolicy {
         return appVolumesSet ? appVolumeInterval : closedInterval
     }
 
-    /// New boost deadline after a tick: extended only when the dropout count went up.
     static func boostUntil(
         previous: Date, now: Date, lateBefore: UInt64, lateNow: UInt64
     ) -> Date {
         lateNow > lateBefore ? now.addingTimeInterval(boostDuration) : previous
     }
 
-    /// New menu-bar meter deadline after a tick that read Main's peak `mainPeakDb`.
     static func meterActiveUntil(previous: Date, now: Date, mainPeakDb: Float) -> Date {
         mainPeakDb > audibleDb ? now.addingTimeInterval(meterHoldDuration) : previous
     }
 }
 
-/// SF Symbol for the active output device in the menu bar: the product when the name says it
-/// (AirPods, HomePod, the Mac's own speakers), else what the transport implies.
+/// SF Symbol for the active output device in the menu bar (D19).
 enum DeviceIconPolicy {
     static let fallback = "speaker.wave.2"
     static let noDevice = "speaker.slash"
@@ -102,7 +219,6 @@ enum DeviceIconPolicy {
         case "hdmi", "displayport":
             return n.contains("tv") ? "tv" : "display"
         case "usb", "thunderbolt", "pci", "firewire", "avb":
-            // Studio Display and other monitors with speakers arrive over USB/Thunderbolt.
             return n.contains("display") ? "display" : "hifireceiver"
         case "aggregate":
             return "rectangle.stack"
@@ -116,8 +232,6 @@ enum DeviceIconPolicy {
 
 /// Plug-in search (⌘K) ranking and the Return rule.
 enum PluginSearchPolicy {
-    /// Name prefix first ("pro" → Pro-Q 4), then a word prefix, then any substring or vendor;
-    /// catalog order within each rank. Empty query keeps the whole catalog.
     static func rank(_ catalog: [PluginCatalogItem], query raw: String) -> [PluginCatalogItem] {
         let q = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return catalog }
@@ -132,8 +246,6 @@ enum PluginSearchPolicy {
         return ranked.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
     }
 
-    /// Return inserts only once the list was narrowed by typing or a result was picked with the
-    /// arrows, so a stray Return never drops the alphabetically first plug-in into a chain.
     static func pickOnReturn(
         query: String, usedArrows: Bool, highlighted: Int, resultCount: Int
     ) -> Int? {

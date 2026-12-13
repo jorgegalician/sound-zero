@@ -47,11 +47,30 @@ pub(crate) fn remove_plugin_slot(
     owner: &ChainOwner,
     slot_index: usize,
 ) -> Result<(), DomainError> {
-    let chain = chain_mut(next, owner)?;
-    if slot_index < chain.len() {
-        chain.remove(slot_index);
-        effects.push(Effect::RebuildAudioGraph);
-        effects.push(Effect::PersistState);
+    let became_empty = {
+        let chain = chain_mut(next, owner)?;
+        if slot_index < chain.len() {
+            chain.remove(slot_index);
+            effects.push(Effect::RebuildAudioGraph);
+            effects.push(Effect::PersistState);
+            chain.is_empty()
+        } else {
+            false
+        }
+    };
+    if became_empty {
+        match owner {
+            ChainOwner::Output(id) => {
+                if let Some(o) = next.outputs.iter_mut().find(|o| &o.id == id) {
+                    o.bypassed = false;
+                }
+            }
+            ChainOwner::Input(id) => {
+                if let Some(i) = next.inputs.iter_mut().find(|i| &i.id == id) {
+                    i.bypassed = false;
+                }
+            }
+        }
     }
     Ok(())
 }

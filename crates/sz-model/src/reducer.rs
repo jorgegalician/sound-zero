@@ -11,7 +11,7 @@ use crate::{
     OutputId, PluginSlot, PluginSlotStatus,
 };
 use serde::{Deserialize, Serialize};
-use sz_protocol::{BufferFrames, ChannelPair, SampleRate};
+use sz_protocol::{BufferFrames, ChannelPair, MonitorMode, RouteGain, SampleRate};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
@@ -66,6 +66,18 @@ pub enum Event {
         output_id: OutputId,
         input_id: InputId,
         enabled: bool,
+    },
+    SetRouteGain {
+        output_id: OutputId,
+        input_id: InputId,
+        gain: RouteGain,
+    },
+    SetOutputMonitorMode {
+        output_id: OutputId,
+        mode: MonitorMode,
+    },
+    ClearOutputChain {
+        output_id: OutputId,
     },
     SavePreset(ChainPreset),
     DeletePreset {
@@ -173,12 +185,7 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             output_id,
             bypassed,
         } => {
-            let out = next
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == output_id)
-                .ok_or_else(|| DomainError::UnknownOutput(output_id.as_str().to_owned()))?;
-            out.bypassed = bypassed;
+            nodes::output_mut(&mut next, &output_id)?.bypassed = bypassed;
             effects.push(Effect::RebuildAudioGraph);
             effects.push(Effect::PersistState);
         }
@@ -215,12 +222,7 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             output_id,
             mirror_primary,
         } => {
-            let out = next
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == output_id)
-                .ok_or_else(|| DomainError::UnknownOutput(output_id.as_str().to_owned()))?;
-            out.mirror_primary = mirror_primary;
+            nodes::output_mut(&mut next, &output_id)?.mirror_primary = mirror_primary;
             effects.push(Effect::RebuildAudioGraph);
             effects.push(Effect::PersistState);
         }
@@ -262,24 +264,17 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             output_id,
             input_id,
             enabled,
-        } => {
-            if !next.inputs.iter().any(|i| i.id == input_id) {
-                return Err(DomainError::UnknownInput(input_id.as_str().to_owned()));
-            }
-            let out = next
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == output_id)
-                .ok_or_else(|| DomainError::UnknownOutput(output_id.as_str().to_owned()))?;
-            if enabled {
-                if !out.sources.contains(&input_id) {
-                    out.sources.push(input_id);
-                }
-            } else {
-                out.sources.retain(|s| s != &input_id);
-            }
-            effects.push(Effect::RebuildAudioGraph);
-            effects.push(Effect::PersistState);
+        } => nodes::set_output_source(&mut next, &mut effects, &output_id, &input_id, enabled)?,
+        Event::SetRouteGain {
+            output_id,
+            input_id,
+            gain,
+        } => nodes::set_route_gain(&mut next, &mut effects, &output_id, input_id, gain)?,
+        Event::SetOutputMonitorMode { output_id, mode } => {
+            nodes::set_output_monitor_mode(&mut next, &mut effects, &output_id, mode)?;
+        }
+        Event::ClearOutputChain { output_id } => {
+            nodes::clear_output_chain(&mut next, &mut effects, &output_id)?;
         }
         Event::SavePreset(preset) => {
             next.presets.retain(|p| p.name != preset.name);
@@ -322,11 +317,10 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
                     cloned
                 })
                 .collect();
-            let out = next
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == output_id)
-                .ok_or_else(|| DomainError::UnknownOutput(output_id.as_str().to_owned()))?;
+            let out = nodes::output_mut(&mut next, &output_id)?;
+            if slots.is_empty() {
+                out.bypassed = false;
+            }
             out.chain = slots;
             effects.push(Effect::RebuildAudioGraph);
             effects.push(Effect::PersistState);
@@ -398,3 +392,7 @@ mod tests;
 #[cfg(test)]
 #[path = "reducer_input_tests.rs"]
 mod input_tests;
+
+#[cfg(test)]
+#[path = "reducer_mix_tests.rs"]
+mod mix_tests;

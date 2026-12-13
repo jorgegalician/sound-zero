@@ -1,7 +1,7 @@
 //! Typed UI command dispatch for `sz-ffi` bridging `SwiftUI` actions to `sz-model` + `LiveController`.
 //! Thread: Main thread only.
 
-use crate::command_events::events_for;
+use crate::command_events::{events_for, format_domain_error};
 use crate::schema::{UiCommand, persist_state};
 use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::volume::{self, VolumeScalar};
@@ -56,7 +56,7 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
     let mut effects = Vec::new();
     for event in events {
         let (next, fx) = reduce(state.as_ref().unwrap_or_else(|| ctrl.state()), event)
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| format_domain_error(&e))?;
         state = Some(next);
         effects.extend(fx);
     }
@@ -137,7 +137,7 @@ mod tests {
         };
         assert_eq!(
             apply_ui_command(&mut ctrl, mirror_main),
-            Err("PrimaryCannotMirror".to_owned())
+            Err("Main output cannot mirror itself.".to_owned())
         );
         let bypass = UiCommand::SetInputBypass {
             input_id: "system".to_owned(),

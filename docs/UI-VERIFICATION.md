@@ -46,3 +46,71 @@ Keep the existing command name, scripts and owner-only socket compatible. Preser
 - **Audio.** Test the reducer, persistence, socket, graph and render output at the lowest relevant layers. For example, send a known signal to two independent unity outputs with no FX. Set one route to −6 dB, wait for smoothing and measure its amplitude ratio near 0.5012 while the other stays at 1. Mute and disconnect should both silence that contribution but differ in state. Test asymmetric L/R signals, mirror tap order, clipping, rapid edits and restart.
 - **Appearance.** Match all seven captures with stable fonts, scale, fixture, time and meter values. Review the initial native baselines against the approved design. Compare future native renders on a pinned environment, save actual, expected and diff images on failure, and require explicit review for baseline updates. Also check long names, constrained height, scrolling, reduced motion and keyboard focus. Never mask entire controls to quiet a diff.
 - **Completion.** Run deterministic regression checks in `./tools/gate.sh`. Keep separate, documented runs for unlocked desktop and real hardware coverage. Demonstrate that representative regressions fail the appropriate test. Report pass, fail or blocked per journey with evidence. Missing permissions, hardware or fixtures must never produce a pass. Keep the gate fully green and disclose outstanding live checks.
+
+## Running the safe verification suite
+
+All safe regression checks use disposable settings (`SZ_DATA_DIR`), isolated sockets (`SZ_CONTROL_SOCK`), and deterministic fixtures so they never alter your daily audio setup:
+
+- **One command to run all 15 safe journeys:** `./tools/verify/run_journeys.py` (add `--json` for structured output; `--list` to inspect IDs and bound `AccessibilityID`s; `--check-map` to validate docs/AX/baseline/CLI sync).
+- **Reproduce one failing journey:** `./tools/verify/run_journeys.py --id <id>` (for example `./tools/verify/run_journeys.py --id route`).
+- **Full verification gate (Layers 2–7):** `./tools/gate.sh`.
+- **Native visual regression (7 reference screens + 2 edge cases):** `./tools/verify/test_ui_visual.sh` (diff artifacts land in `build/ui-visual-diffs/<screen>/`; update baselines only after explicit visual review via `./tools/verify/test_ui_visual.sh --update-baselines`).
+- **Bidirectional native Swift UI Store ↔ `szctl` CLI check:** `./tools/verify/test_ui_cli_bidirectional.sh`.
+- **Unlocked desktop Accessibility audit (separate live check):** `swift tools/verify/ax_audit.swift` (requires an unlocked desktop, Accessibility permission, and a running build of `Sound Zero.app`).
+
+## Runnable `szctl` examples (isolated socket)
+
+Point `szctl` at an isolated or running socket via `--socket <path>` (or `SZ_CONTROL_SOCK`):
+
+```bash
+# Discover capabilities, protocol version and build identity
+szctl --socket "$SOCK" --json capabilities
+
+# Read versioned state + normalized route matrix (unity | attenuated | muted | disconnected | mirrored)
+szctl --socket "$SOCK" --json state
+szctl --socket "$SOCK" --json routes
+
+# Explicit controls (each returns updated state or exits nonzero with actionable error)
+szctl --socket "$SOCK" input add in-synth 2 "Synth"
+szctl --socket "$SOCK" output add out-phones 2 "Phones"           # starts mirrored
+szctl --socket "$SOCK" output mirror out-phones off               # unlocks independent routes
+szctl --socket "$SOCK" route connect out-phones in-synth          # connects at 0 dB
+szctl --socket "$SOCK" route gain out-phones in-synth -6          # -6 dB attenuation
+szctl --socket "$SOCK" route gain out-phones in-synth mute        # retains connection at 0.0
+szctl --socket "$SOCK" route disconnect out-phones in-synth       # removes connection
+szctl --socket "$SOCK" output monitor primary side                # stereo|mono|left|right|side
+szctl --socket "$SOCK" preset save "Nearfield"
+szctl --socket "$SOCK" preset duplicate "Nearfield" "Nearfield copy"
+szctl --socket "$SOCK" preset default                             # protected empty Main chain
+
+# Bounded wait (exit 0 on match, exit 3 with diagnostics on timeout)
+szctl --socket "$SOCK" --json wait --field state.global_bypass --equals false --timeout-ms 2000
+
+# Cleanup (restores initial state in disposable test fixture)
+szctl --socket "$SOCK" output remove out-phones
+szctl --socket "$SOCK" input remove in-synth
+```
+
+Example `capabilities --json` excerpt:
+```json
+{
+  "product": "Sound Zero",
+  "control_protocol_version": 2,
+  "schema_version": 1,
+  "monitor_modes": ["stereo", "mono", "left", "right", "side"],
+  "route_gain": { "min_db": -60, "max_db": 0, "supports_mute": true, "unity_db": 0 },
+  "max_hardware_inputs": 4
+}
+```
+
+Example `routes --json` entry:
+```json
+{
+  "output_id": "out-phones",
+  "input_id": "in-synth",
+  "status": "attenuated",
+  "connected": true,
+  "mirrored": false,
+  "gain_db": -6
+}
+```

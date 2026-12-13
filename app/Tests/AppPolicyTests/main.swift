@@ -115,6 +115,44 @@ check(icon("Babyface Pro", "usb") == "hifireceiver", "USB interface")
 check(icon("Thing", "unknown") == DeviceIconPolicy.fallback, "unknown transport → speaker")
 check(DeviceIconPolicy.symbol(for: nil) == DeviceIconPolicy.noDevice, "no device → speaker.slash")
 
+// MARK: - Rack + Matrix policies: RouteGain, MonitorMode, Escape layering, Preset validation, Accessibility IDs.
+
+check(RouteGainModel.unity.displayText == "0 dB", "unity formats as 0 dB")
+check(RouteGainModel.db(-6).displayText == "−6 dB", "negative dB uses minus sign")
+check(RouteGainModel.muted.displayText == "Mute", "muted formats as Mute")
+check(RouteGainModel.muted.sliderInt == -61, "mute sits at far-left slider position -61")
+check(RouteGainModel.fromSliderInt(-61) == .muted, "-61 maps to muted")
+check(RouteGainModel.fromSliderInt(-60) == .db(-60), "-60 maps to audible -60 dB")
+check(RouteGainModel.fromSliderInt(5) == .db(0), "clamped above 0 dB")
+check(RouteGainPolicy.step(from: .db(-6), delta: 1) == .db(-5), "arrow up steps +1 dB")
+check(RouteGainPolicy.step(from: .db(-60), delta: -1) == .muted, "step below -60 enters Mute")
+check(RouteGainPolicy.step(from: .muted, delta: 1) == .db(-60), "step up from Mute reaches -60 dB")
+check(RouteGainPolicy.dragged(from: .db(-6), translationY: -12) == .db(-3), "drag up 12 pt = +3 dB")
+check(RouteGainPolicy.dragged(from: .db(-6), translationY: 8) == .db(-8), "drag down 8 pt = -2 dB")
+
+check(EscapePolicy.resolve(presetMenuOpen: true, searchOpen: true, subPageOpen: true, pinned: false, drawerOpen: true) == .closePresetMenu,
+      "Escape closes preset menu first")
+check(EscapePolicy.resolve(presetMenuOpen: false, searchOpen: true, subPageOpen: true, pinned: false, drawerOpen: true) == .closePluginSearch,
+      "Escape closes plugin search before subpanel")
+check(EscapePolicy.resolve(presetMenuOpen: false, searchOpen: false, subPageOpen: true, pinned: false, drawerOpen: true) == .closeSubPage,
+      "Escape returns from subpanel to mix")
+check(EscapePolicy.resolve(presetMenuOpen: false, searchOpen: false, subPageOpen: false, pinned: false, drawerOpen: true) == .hideTransientPanel,
+      "Unpinned Escape preserves native transient dismissal")
+check(EscapePolicy.resolve(presetMenuOpen: false, searchOpen: false, subPageOpen: false, pinned: true, drawerOpen: true) == .collapseRackDrawer,
+      "Pinned Escape collapses open Rack drawer")
+
+check(PresetValidationPolicy.validateNewName("", existing: []) != nil, "empty preset name rejected")
+check(PresetValidationPolicy.validateNewName("default", existing: []) != nil, "Default is reserved")
+check(PresetValidationPolicy.validateNewName("NEARFIELD", existing: ["Nearfield"]) != nil, "case-insensitive duplicate rejected")
+check(PresetValidationPolicy.validateNewName("Mastering", existing: ["Nearfield"]) == nil, "unique name accepted")
+check(PresetValidationPolicy.uniqueCopyName(from: "Nearfield", existing: ["Nearfield", "Nearfield copy"]) == "Nearfield copy copy",
+      "duplicate name appends copy cleanly")
+
+check(AccessibilityID.matrixCell("primary", "in-synth") == "sz.matrix.cell.primary.in-synth",
+      "matrix cell ID encodes both ends of the route")
+check(AccessibilityID.monitorMode("primary", .side) == "sz.monitor.primary.side",
+      "monitor mode ID encodes output and mode")
+
 if failures > 0 {
     print("\(failures) app policy check(s) failed")
     exit(1)

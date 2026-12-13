@@ -5,6 +5,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod mix;
+
+pub use mix::{GAIN_RAMP_MS, advance_gain, apply_monitor_mode, gain_ramp_step, monitor_sample};
 use sz_protocol::{RingCapacityFrames, SafetyOffsetFrames, SampleRate};
 
 /// Maps a monotonic 64-bit sample position into a power-of-two ring buffer slot index.

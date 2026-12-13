@@ -75,10 +75,14 @@ rm -f /tmp/sound_zero_driver_fuzz
 
 step "Layer 3 & 5: Rust tests (integration, proptest, differential, snapshot, RT alloc trap, DST simulation)"
 cargo build -p sz-host --bin sz-vst3-scanner
+cargo build -p sz-ctl
 cargo test --workspace
 
-step "Layer 3: App UI policy tests (search Return rule, ranking, tick rate, panel geometry)"
+step "Layer 3: App UI policy tests (search Return rule, ranking, tick rate, panel geometry, Rack+Matrix rules)"
 ./tools/verify/test_app_policies.sh
+
+step "Layer 3: Feature-map journey sync check (docs, AX IDs, baselines, szctl help)"
+python3 tools/verify/run_journeys.py --check-map
 
 step "Layer 3 & 6: Installer package (payload paths, ownership, signatures, scripts, uninstall dry run)"
 ./tools/verify/test_pkg.sh
@@ -123,6 +127,10 @@ step "Layer 6: Build Rust FFI staticlib and native SwiftUI app"
 cargo build --release -p sz-ffi
 rm -f "$ROOT/app/.build/debug/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/debug/SoundZero"
 (cd "$ROOT/app" && swift build)
+
+step "Layer 3 & 6: Native visual regression (all 7 reference screens + edge cases) & bidirectional UI <-> szctl"
+./tools/verify/test_ui_visual.sh
+./tools/verify/test_ui_cli_bidirectional.sh
 
 step "Layer 7: Validate agent rule eval suite"
 python3 evals/run_evals.py

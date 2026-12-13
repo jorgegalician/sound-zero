@@ -163,3 +163,19 @@ fn attach_status_decoding_is_total() {
         assert!(st == AttachStatus::BadMessage);
     }
 }
+
+/// Every valid route gain stays in `[0.0, 1.0]`, never amplifies, and strictly increases with dB.
+#[kani::proof]
+fn route_gain_is_bounded_and_monotonic() {
+    let raw: i8 = kani::any();
+    let clamped = crate::RouteGainDb::clamp(raw);
+    assert!(crate::RouteGainDb::new(clamped.db()).is_ok());
+    let lin = clamped.linear();
+    assert!(lin.is_finite() && lin > 0.0 && lin <= 1.0);
+    if clamped.db() == 0 {
+        assert!(lin == 1.0);
+    } else if let Ok(next) = crate::RouteGainDb::new(clamped.db() + 1) {
+        assert!(next.linear() > lin);
+    }
+    assert!(crate::RouteGain::Muted.linear() == 0.0);
+}

@@ -3,8 +3,7 @@ import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings, opened in place under the header by the gear: buffer, launch at login, driver,
-/// diagnostics, blocked plug-ins (only when any are blocked), uninstall, quit.
+/// In-place Settings subpanel matching `docs/ui-reference/settings.png` (no Done button).
 struct SettingsSection: View {
     let store: SoundZeroStore
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -15,12 +14,23 @@ struct SettingsSection: View {
 
     var body: some View {
         let h = store.health
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Engraved(text: "BUFFER")
-                // Wireless outputs keep their own buffer (the engine never sets it), so the
-                // control shows what is running.
-                let wireless = h.driverHolding && h.isWireless
+        let wireless = h.driverHolding && h.isWireless
+        let shownBuffer = wireless ? h.bufferFrames : (store.state?.buffer_frames ?? 64)
+        let blocked = store.state?.blocked_plugin_ids ?? []
+
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Settings")
+                .font(SZFont.ui(13, .semibold))
+                .foregroundStyle(Palette.tx)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .bottom) { Hairline(color: Color(hex: 0x2B2B2B)) }
+                .accessibilityAddTraits(.isHeader)
+
+            settingsRow {
+                Text("Buffer")
+                    .font(SZFont.ui(13, .semibold))
+                    .foregroundStyle(Palette.tx)
                 Menu {
                     ForEach(Self.buffers, id: \.self) { f in
                         Toggle("\(f) samples", isOn: Binding(
@@ -29,95 +39,119 @@ struct SettingsSection: View {
                         ))
                     }
                 } label: {
-                    DropdownLabel(
-                        text: "\(wireless ? h.bufferFrames : store.state?.buffer_frames ?? 64) samples",
-                        width: nil, height: 30)
+                    DropdownLabel(text: "\(shownBuffer) samples", width: 108, height: 30)
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .plainMenu()
                 .disabled(wireless)
                 .opacity(wireless ? 0.6 : 1)
                 .accessibilityLabel("Buffer size")
+                .accessibilityIdentifier(AccessibilityID.settingsBuffer)
+
                 Text(latencyNote(h, wireless: wireless))
-                    .font(SZFont.ui(11.5))
+                    .font(SZFont.ui(12))
                     .monospacedDigit()
                     .foregroundStyle(Palette.mut)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
-            .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 14))
 
-            row {
-                Toggle(isOn: $launchAtLogin) { Text("Launch at login") }
-                    .toggleStyle(SwitchToggleStyle())
-                    .onChange(of: launchAtLogin) { _, want in setLaunchAtLogin(want) }
+            settingsRow {
+                CheckBox(
+                    title: "Launch at login",
+                    isOn: launchAtLogin,
+                    accessibilityId: AccessibilityID.settingsLogin
+                ) {
+                    launchAtLogin.toggle()
+                    setLaunchAtLogin(launchAtLogin)
+                }
+                Spacer(minLength: 0)
             }
-            row {
-                Text("Driver ") + Text(driverStatus).foregroundStyle(Palette.mut)
-                Spacer()
+
+            settingsRow {
+                Text("Driver · \(store.driverInstalled ? "installed" : "not installed")")
+                    .font(SZFont.ui(13))
+                    .foregroundStyle(Palette.tx)
+                Spacer(minLength: 8)
                 if driverBusy { ProgressView().controlSize(.mini) }
                 Button(store.driverInstalled ? "Reinstall" : "Install") { installDriver() }
-                    .buttonStyle(LinkButtonStyle())
+                    .buttonStyle(GhostButtonStyle(height: 30))
                     .disabled(driverBusy)
+                    .accessibilityIdentifier(AccessibilityID.settingsDriver)
             }
-            row {
-                (Text("Diagnostics ") + Text("· \(h.lateCallbacks) missing blocks · \(h.missedDeadlines) late renders").foregroundStyle(Palette.mut))
+
+            settingsRow {
+                let drops = h.lateCallbacks == 1 ? "1 dropout" : "\(h.lateCallbacks) dropouts"
+                Text("Diagnostics · \(drops)")
+                    .font(SZFont.ui(13))
                     .monospacedDigit()
-                Spacer()
-                Button("Export…") { exportDiagnostics() }.buttonStyle(LinkButtonStyle())
+                    .foregroundStyle(Palette.tx)
+                Spacer(minLength: 8)
+                Button("Export JSON…") { exportDiagnostics() }
+                    .buttonStyle(GhostButtonStyle(height: 30))
+                    .accessibilityIdentifier(AccessibilityID.settingsExport)
             }
-            if let blocked = store.state?.blocked_plugin_ids, !blocked.isEmpty {
-                row {
-                    Text("Blocked plug-ins ") + Text("· \(blocked.count)").foregroundStyle(Palette.mut)
-                    Spacer()
+
+            if !blocked.isEmpty {
+                settingsRow {
+                    Text("Blocked plug-ins · \(blocked.count)")
+                        .font(SZFont.ui(13))
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.tx)
+                    Spacer(minLength: 8)
                     Button("Unblock all") { blocked.forEach(store.unblockPlugin) }
-                        .buttonStyle(LinkButtonStyle())
+                        .buttonStyle(GhostButtonStyle(height: 30))
+                        .accessibilityIdentifier(AccessibilityID.settingsUnblockAll)
                 }
             }
-            row {
-                Text("Remove Sound Zero from this Mac")
-                Spacer()
-                Button("Uninstall…") { uninstall() }
-                    .buttonStyle(LinkButtonStyle(color: Palette.red))
-                    .disabled(driverBusy)
-            }
+
             if let note {
-                row { Text(note).font(SZFont.ui(11.5)).foregroundStyle(Palette.mut) }
+                settingsRow {
+                    Text(note)
+                        .font(SZFont.ui(12))
+                        .foregroundStyle(Palette.mut)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            row {
+
+            HStack(spacing: 10) {
+                Button("Uninstall…") { uninstall() }
+                    .buttonStyle(GhostButtonStyle(height: 30))
+                    .disabled(driverBusy)
+                    .accessibilityIdentifier(AccessibilityID.settingsUninstall)
+                Spacer(minLength: 8)
                 Button {
                     store.shutdown()
                     NSApp.terminate(nil)
                 } label: {
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("Quit Sound Zero")
-                        Spacer()
-                        Text("⌘Q").font(SZFont.ui(12)).foregroundStyle(Palette.dim)
+                        Text("⌘Q").foregroundStyle(Palette.mut)
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GhostButtonStyle(height: 30))
+                .accessibilityIdentifier(AccessibilityID.settingsQuit)
             }
+            .padding(.top, 10)
+            .frame(minHeight: 41)
         }
-        .font(SZFont.ui(13))
-        .background(Palette.well)
-        .overlay(alignment: .top) { Hairline(color: Palette.hair2) }
+        .padding(.top, 14)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.toolBg)
     }
 
     private func latencyNote(_ h: HealthModel, wireless: Bool) -> String {
-        guard h.driverHolding, h.safetyFrames > 0 else { return "Added latency shows once audio is running" }
-        let latency = String(format: "%.1f ms added · safety offset %d frames", h.addedLatencyMs, h.safetyFrames)
-        guard wireless else { return latency }
-        return "Set by this wireless output · \(latency)"
+        if wireless { return "Set by wireless output" }
+        guard h.safetyFrames > 0 else { return "Safety offset shows once audio is running" }
+        return "Safety offset \(h.safetyFrames) frames"
     }
 
-    private var driverStatus: String {
-        guard store.driverInstalled else { return "· not installed" }
-        return store.health.driverHolding ? "· installed, attached" : "· installed"
-    }
-
-    private func row(@ViewBuilder _ content: () -> some View) -> some View {
-        HStack(spacing: 8) { content() }
-            .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .top) { Hairline() }
+    private func settingsRow(@ViewBuilder _ content: () -> some View) -> some View {
+        HStack(spacing: 10) { content() }
+            .padding(.vertical, 8)
+            .frame(minHeight: 44, alignment: .leading)
+            .overlay(alignment: .bottom) { Hairline(color: Color(hex: 0x2B2B2B)) }
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {
@@ -151,8 +185,6 @@ struct SettingsSection: View {
         }
     }
 
-    /// Confirms, then runs the bundled uninstaller as root. Nothing is released before the
-    /// administrator prompt succeeds, so cancelling leaves Sound Zero running as it was.
     private func uninstall() {
         guard let script = Bundle.main.resourceURL?.appendingPathComponent("uninstall.sh").path,
               FileManager.default.isExecutableFile(atPath: script) else {
@@ -170,7 +202,6 @@ struct SettingsSection: View {
         NSApp.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let purge = alert.suppressionButton?.state == .on
-        // Unregister while the bundle still exists; restore it if the uninstall doesn't happen.
         let wasLoginItem = SMAppService.mainApp.status == .enabled
         if wasLoginItem { try? SMAppService.mainApp.unregister() }
         driverBusy = true

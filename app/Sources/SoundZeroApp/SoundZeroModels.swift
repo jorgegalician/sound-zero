@@ -1,5 +1,99 @@
 import Foundation
 
+/// Per-connection route attenuation (`-60...0 dB`) or `muted` (D21).
+enum RouteGainModel: Codable, Equatable, Hashable {
+    case db(Int)
+    case muted
+
+    static let unity = RouteGainModel.db(0)
+
+    enum CodingKeys: String, CodingKey { case db }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let str = try? single.decode(String.self), str == "muted" {
+            self = .muted
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let db = try container.decode(Int.self, forKey: .db)
+        self = .db(min(0, max(-60, db)))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .muted:
+            var c = encoder.singleValueContainer()
+            try c.encode("muted")
+        case .db(let db):
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(db, forKey: .db)
+        }
+    }
+
+    var isMuted: Bool { self == .muted }
+
+    /// Integer slider position `-61...0` where `-61` maps to `.muted`.
+    var sliderInt: Int {
+        switch self {
+        case .muted: -61
+        case .db(let v): min(0, max(-60, v))
+        }
+    }
+
+    static func fromSliderInt(_ value: Int) -> RouteGainModel {
+        value <= -61 ? .muted : .db(min(0, max(-60, value)))
+    }
+
+    var displayText: String {
+        switch self {
+        case .muted: "Mute"
+        case .db(0): "0 dB"
+        case .db(let v): "−\(abs(v)) dB"
+        }
+    }
+
+    var spokenText: String {
+        switch self {
+        case .muted: "Muted"
+        case .db(0): "0 decibels"
+        case .db(let v): "minus \(abs(v)) decibels"
+        }
+    }
+
+    var fraction: Double {
+        Double(sliderInt + 61) / 61.0
+    }
+
+    var jsonValue: Any {
+        switch self {
+        case .muted: "muted"
+        case .db(let v): ["db": v]
+        }
+    }
+}
+
+/// Per-output stereo audition monitoring mode (D22).
+enum MonitorModeModel: String, Codable, CaseIterable, Equatable, Hashable, Identifiable {
+    case stereo
+    case mono
+    case left
+    case right
+    case side
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .stereo: "Stereo"
+        case .mono: "Mono"
+        case .left: "Left"
+        case .right: "Right"
+        case .side: "Side"
+        }
+    }
+}
+
 struct DeviceModel: Codable, Identifiable, Hashable {
     let uid: String
     let name: String
@@ -23,7 +117,7 @@ struct DeviceModel: Codable, Identifiable, Hashable {
         if idx < output_pair_names.count {
             return output_pair_names[idx]
         }
-        return "Outs \(leftChannel + 1)/\(leftChannel + 2)"
+        return "Out \(leftChannel + 1)/\(leftChannel + 2)"
     }
 
     func inputPairLabel(leftChannel: UInt16) -> String {
@@ -73,6 +167,15 @@ struct AppRowModel: Identifiable, Equatable {
         playing = m.playing
         favorite = m.favorite
     }
+
+    init(id: String, name: String, bundlePath: String?, volume: Float, playing: Bool, favorite: Bool) {
+        self.id = id
+        self.name = name
+        self.bundlePath = bundlePath
+        self.volume = volume
+        self.playing = playing
+        self.favorite = favorite
+    }
 }
 
 struct TelemetryModel: Codable {
@@ -89,7 +192,7 @@ struct TelemetryModel: Codable {
     let is_wireless: Bool?
 }
 
-struct PluginSlotModel: Codable, Identifiable {
+struct PluginSlotModel: Codable, Identifiable, Equatable {
     let plugin_id: String
     let display_name: String
     let format: String
@@ -99,7 +202,7 @@ struct PluginSlotModel: Codable, Identifiable {
     var id: String { "\(plugin_id)-\(display_name)" }
 }
 
-struct InputNodeModel: Codable, Identifiable {
+struct InputNodeModel: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let kind: InputKindModel
@@ -113,7 +216,7 @@ struct InputNodeModel: Codable, Identifiable {
     }
 }
 
-enum InputKindModel: Codable {
+enum InputKindModel: Codable, Equatable {
     case system
     case hardware(channels: UInt16)
 
@@ -144,26 +247,37 @@ enum InputKindModel: Codable {
     }
 }
 
-struct OutputNodeModel: Codable, Identifiable {
+struct OutputNodeModel: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let channels: UInt16
     let is_primary: Bool
     let bypassed: Bool
     let sources: [String]
+    /// Per-source attenuation/mute (`nil` or missing key means unity 0 dB for connected sources).
+    let source_gains: [String: RouteGainModel]?
     let chain: [PluginSlotModel]
     /// Plays Main's post-chain signal instead of `sources`. Omitted by the engine when false.
     let mirror_primary: Bool?
+    /// Per-output stereo audition mode (omitted when Stereo).
+    let monitor_mode: MonitorModeModel?
+
     var mirrorsPrimary: Bool { mirror_primary ?? false }
+    var activeMonitorMode: MonitorModeModel { monitor_mode ?? .stereo }
+
+    func routeGain(for inputId: String) -> RouteGainModel? {
+        guard !mirrorsPrimary, sources.contains(inputId) else { return nil }
+        return source_gains?[inputId] ?? .unity
+    }
 }
 
-struct ChainPresetModel: Codable, Identifiable {
+struct ChainPresetModel: Codable, Identifiable, Equatable {
     let name: String
     let slots: [PluginSlotModel]
     var id: String { name }
 }
 
-struct AppStateModel: Codable {
+struct AppStateModel: Codable, Equatable {
     let schema_version: UInt32
     let consent: String
     let selected_device_uid: String?
@@ -183,6 +297,9 @@ struct AppStateModel: Codable {
 /// `state` and `devices` are `nil` when unchanged since the previous tick (delta encoding in
 /// `sz-ffi/src/tick.rs`); keep the last received value.
 struct TickPayloadModel: Codable {
+    let control_protocol_version: UInt32?
+    let revision: UInt64?
+    let app_version: String?
     let state: AppStateModel?
     let active_device_uid: String?
     let devices: [DeviceModel]?
@@ -197,7 +314,7 @@ struct TickPayloadModel: Codable {
     let quit_requested: Bool?
 }
 
-struct PluginCatalogItem: Codable, Identifiable {
+struct PluginCatalogItem: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let vendor: String

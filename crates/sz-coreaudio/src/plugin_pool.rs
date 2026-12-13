@@ -283,6 +283,11 @@ impl Drop for PluginPool {
 }
 
 pub fn app_support_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("SZ_DATA_DIR")
+        && !custom.trim().is_empty()
+    {
+        return PathBuf::from(custom);
+    }
     std::env::var("HOME").map_or_else(
         |_| std::env::temp_dir().join("SoundZero"),
         |h| PathBuf::from(h).join("Library/Application Support/SoundZero"),

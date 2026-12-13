@@ -98,3 +98,25 @@ fn meter_stays_finite_for_any_samples() {
     assert!(m.peak_right().is_finite() && m.peak_right() >= 0.0);
     assert!(m.mean_square().is_finite() && m.mean_square() >= 0.0);
 }
+
+/// Monitoring modes never amplify above the input stereo peak and never produce non-finite output
+/// on bounded finite audio samples (D22).
+#[kani::proof]
+fn monitor_mode_never_clips_or_amplifies() {
+    let l: f32 = kani::any();
+    let r: f32 = kani::any();
+    kani::assume(l.is_finite() && r.is_finite() && l.abs() <= 64.0 && r.abs() <= 64.0);
+    let peak = l.abs().max(r.abs());
+    let idx: u8 = kani::any();
+    kani::assume(idx < 5);
+    let mode = match idx {
+        0 => sz_protocol::MonitorMode::Stereo,
+        1 => sz_protocol::MonitorMode::Mono,
+        2 => sz_protocol::MonitorMode::Left,
+        3 => sz_protocol::MonitorMode::Right,
+        _ => sz_protocol::MonitorMode::Side,
+    };
+    let (ol, or) = crate::monitor_sample(mode, l, r);
+    assert!(ol.is_finite() && or.is_finite());
+    assert!(ol.abs() <= peak + 1e-5 && or.abs() <= peak + 1e-5);
+}

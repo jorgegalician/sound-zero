@@ -152,9 +152,17 @@ impl TelemetryDto {
     }
 }
 
+pub(crate) const CONTROL_PROTOCOL_VERSION: u32 = 2;
+
 /// `state` and `devices` are `None` when unchanged since the last UI tick (delta mode).
 #[derive(Serialize)]
 struct TickPayload<'a> {
+    /// Control protocol version for machine-readable clients (`szctl`).
+    control_protocol_version: u32,
+    /// Monotonically increasing state/device revision (used by `szctl wait --revision`).
+    revision: u64,
+    /// App package version.
+    app_version: &'static str,
     state: Option<&'a AppState>,
     active_device_uid: Option<String>,
     devices: Option<&'a [DeviceDto]>,
@@ -234,6 +242,7 @@ pub(crate) struct UiSync {
     pub(crate) command_error: Option<String>,
     pub(crate) pending_save: Option<Instant>,
     pub(crate) cache: DeviceCache,
+    pub(crate) revision: u64,
     sent_state: Option<AppState>,
     sent_device_revision: u64,
 }
@@ -273,8 +282,15 @@ pub(crate) fn build_tick_json(
             .map(VolumeScalar::get)
     };
     let state = controller.state();
-    let send_state = !delta || sync.sent_state.as_ref() != Some(state);
-    let send_devices = !delta || sync.sent_device_revision != sync.cache.revision;
+    let state_changed = sync.sent_state.as_ref() != Some(state);
+    let devices_changed = sync.sent_device_revision != sync.cache.revision;
+    if sync.revision == 0 {
+        sync.revision = 1;
+    } else if devices_changed {
+        sync.revision = sync.revision.saturating_add(1);
+    }
+    let send_state = !delta || state_changed;
+    let send_devices = !delta || devices_changed;
     if delta {
         if send_state {
             if sync
@@ -289,6 +305,9 @@ pub(crate) fn build_tick_json(
         sync.sent_device_revision = sync.cache.revision;
     }
     let payload = TickPayload {
+        control_protocol_version: CONTROL_PROTOCOL_VERSION,
+        revision: sync.revision,
+        app_version: env!("CARGO_PKG_VERSION"),
         state: send_state.then_some(state),
         active_device_uid: snap.active_device_uid,
         devices: send_devices.then_some(sync.cache.devices.as_slice()),

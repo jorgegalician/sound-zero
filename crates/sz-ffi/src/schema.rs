@@ -6,6 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use sz_model::storage::{deserialize_and_migrate, serialize_state};
 use sz_model::{AppState, ChainOwner, PluginFormat};
+use sz_protocol::{MonitorMode, RouteGain};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd")]
@@ -49,6 +50,18 @@ pub(crate) enum UiCommand {
     SetOutputMirror {
         output_id: String,
         mirror_primary: bool,
+    },
+    SetRouteGain {
+        output_id: String,
+        input_id: String,
+        gain: RouteGain,
+    },
+    SetOutputMonitorMode {
+        output_id: String,
+        mode: MonitorMode,
+    },
+    ClearOutputChain {
+        output_id: String,
     },
     /// Adds a hardware input pair; it plays through the primary output until unticked there.
     AddHardwareInput {

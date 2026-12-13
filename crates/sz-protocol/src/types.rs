@@ -16,6 +16,7 @@ pub enum ProtocolError {
     RingCapacityInvalid(u32),
     BadMagic(u32),
     UnsupportedVersion(u32),
+    RouteGainOutOfRange(i8),
 }
 
 /// Validated sample rate in Hz (`8_000..=192_000`).

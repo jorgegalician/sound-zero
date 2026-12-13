@@ -5,89 +5,42 @@
 #![forbid(unsafe_code)]
 
 mod apps_cmd;
+mod chain_preset_cmd;
+mod routing_cmd;
+mod rpc;
 mod status;
-use status::print_human_status;
+mod wait_cmd;
 
+use rpc::{CliError, default_socket_path, print_json, send_command, send_request};
 use serde_json::{Value, json};
+use status::{cmd_quit, cmd_restart, print_human_status};
 use std::env;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
-use std::thread;
-use std::time::{Duration, Instant};
-
-fn default_socket_path() -> PathBuf {
-    if let Ok(p) = env::var("SZ_CONTROL_SOCK")
-        && !p.trim().is_empty()
-    {
-        return PathBuf::from(p);
-    }
-    env::var("HOME").map_or_else(
-        |_| PathBuf::from("/tmp/SoundZero/control.sock"),
-        |h| PathBuf::from(h).join("Library/Application Support/SoundZero/control.sock"),
-    )
-}
-
-fn default_app_bundle() -> PathBuf {
-    let apps = PathBuf::from("/Applications/Sound Zero.app");
-    if apps.exists() {
-        apps
-    } else {
-        PathBuf::from("/Users/Shared/SoundZero/Sound Zero.app")
-    }
-}
-
-fn send_request(sock: &Path, req: &Value) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(sock).map_err(|e| {
-        format!(
-            "Cannot connect to Sound Zero.app at {} ({e}). Is Sound Zero.app running?",
-            sock.display()
-        )
-    })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    writeln!(stream, "{req}").map_err(|e| format!("write failed: {e}"))?;
-    stream.flush().map_err(|e| format!("flush failed: {e}"))?;
-
-    let mut line = String::new();
-    let mut reader = BufReader::new(stream);
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("read failed: {e}"))?;
-    let resp: Value =
-        serde_json::from_str(&line).map_err(|e| format!("invalid JSON reply: {e}"))?;
-    if resp.get("ok").and_then(Value::as_bool) == Some(true) {
-        Ok(resp.get("data").cloned().unwrap_or(Value::Null))
-    } else {
-        let msg = resp
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown error");
-        Err(msg.to_owned())
-    }
-}
+use std::process::ExitCode;
 
 fn print_usage() {
-    println!("szctl — Remote control CLI for the running Sound Zero.app");
+    println!("szctl — Remote control CLI for the running Sound Zero.app (zero-audio)");
+    println!();
+    println!("Global options:");
+    println!(
+        "  --socket <path>                   Override control.sock path (or set SZ_CONTROL_SOCK)"
+    );
+    println!("  --json                            Emit machine-readable JSON output");
     println!();
     println!("Commands:");
     println!(
         "  status [--json]                   Show active device, latency, safety, dropouts, bypass"
     );
     println!("  bypass <on|off|toggle>            Set or toggle global bypass");
-    println!(
-        "  output-bypass <id> <on|off>       Bypass a single output (e.g. primary, secondary)"
-    );
+    println!("  output-bypass <id> <on|off>       Bypass a single output (compatibility alias)");
     println!("  device <name-or-uid>              Switch active hardware output device");
     println!(
         "  start <name-or-uid>               Grant consent and start routing to a device (first run)"
     );
     apps_cmd::print_usage();
-    println!("  preset list                       List saved chain presets");
-    println!("  preset load <name>                Apply preset to primary chain");
-    println!("  preset save <name>                Save current primary chain as preset");
-    println!("  preset delete <name>              Delete saved preset");
+    routing_cmd::print_usage();
+    chain_preset_cmd::print_usage();
+    wait_cmd::print_usage();
     println!("  diagnostics                       Print full JSON diagnostics report");
     println!(
         "  quit                              Cleanly save state, restore macOS output, and quit app"
@@ -97,72 +50,11 @@ fn print_usage() {
     );
 }
 
-fn cmd_quit(sock: &Path) -> Result<(), String> {
-    if UnixStream::connect(sock).is_err() {
-        println!("Sound Zero.app is not running.");
-        return Ok(());
-    }
-    let _ = send_request(sock, &json!({"op": "quit"}))?;
-    let deadline = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < deadline {
-        if UnixStream::connect(sock).is_err() {
-            println!("Sound Zero.app quit cleanly.");
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    Err("Timed out waiting for Sound Zero.app to exit.".to_owned())
-}
-
-fn cmd_restart(sock: &Path) -> Result<(), String> {
-    if UnixStream::connect(sock).is_ok() {
-        cmd_quit(sock)?;
-        thread::sleep(Duration::from_millis(250));
-    }
-    let app = default_app_bundle();
-    let st = Command::new("open")
-        .arg(&app)
-        .status()
-        .map_err(|e| format!("failed to launch {}: {e}", app.display()))?;
-    if !st.success() {
-        return Err(format!("open {} exited with {st}", app.display()));
-    }
-
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while Instant::now() < deadline {
-        if let Ok(data) = send_request(sock, &json!({"op": "status"})) {
-            let holding = data
-                .get("telemetry")
-                .and_then(|t| t.get("driver_holding"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let consent = data
-                .get("state")
-                .and_then(|s| s.get("consent"))
-                .and_then(Value::as_str)
-                .unwrap_or("Unclaimed");
-            if holding || consent != "Granted" {
-                print_human_status(&data);
-                return Ok(());
-            }
-        }
-        thread::sleep(Duration::from_millis(120));
-    }
-    if let Ok(data) = send_request(sock, &json!({"op": "status"})) {
-        print_human_status(&data);
-        if let Some(err) = data.get("last_error").and_then(Value::as_str) {
-            return Err(format!("restarted with error: {err}"));
-        }
-        return Ok(());
-    }
-    Err("Sound Zero.app did not expose control.sock within 6 seconds.".to_owned())
-}
-
-fn cmd_bypass(sock: &Path, args: &[String]) -> Result<(), String> {
+fn cmd_bypass(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
     let mode = args
         .get(1)
         .map(String::as_str)
-        .ok_or_else(|| "Usage: szctl bypass <on|off|toggle>".to_owned())?;
+        .ok_or_else(|| CliError::usage("Usage: szctl bypass <on|off|toggle>"))?;
     let want = match mode {
         "on" => true,
         "off" => false,
@@ -173,157 +65,290 @@ fn cmd_bypass(sock: &Path, args: &[String]) -> Result<(), String> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         }
-        _ => return Err("Expected on | off | toggle".to_owned()),
+        _ => return Err(CliError::usage("Expected on | off | toggle")),
     };
-    let req = json!({"op": "command", "payload": {"cmd": "SetGlobalBypass", "bypassed": want}});
-    print_human_status(&send_request(sock, &req)?);
-    Ok(())
-}
-
-fn cmd_output_bypass(sock: &Path, args: &[String]) -> Result<(), String> {
-    let oid = args
-        .get(1)
-        .ok_or_else(|| "Usage: szctl output-bypass <output_id> <on|off>".to_owned())?;
-    let want = match args.get(2).map(String::as_str) {
-        Some("on") => true,
-        Some("off") => false,
-        _ => return Err("Expected on | off".to_owned()),
-    };
-    let req = json!({
-        "op": "command",
-        "payload": {"cmd": "SetOutputBypass", "output_id": oid, "bypassed": want}
-    });
-    print_human_status(&send_request(sock, &req)?);
-    Ok(())
-}
-
-fn cmd_device(sock: &Path, args: &[String]) -> Result<(), String> {
-    let query = args
-        .get(1)
-        .ok_or_else(|| "Usage: szctl device <name-or-uid>".to_owned())?;
-    let uid = resolve_device_uid(sock, query)?;
-    let req = json!({"op": "command", "payload": {"cmd": "SelectDevice", "device_uid": uid}});
-    print_human_status(&send_request(sock, &req)?);
-    Ok(())
-}
-
-/// Explicit owner consent (Invariant I5, D15): the same action as the panel's Start button.
-fn cmd_start(sock: &Path, args: &[String]) -> Result<(), String> {
-    let query = args
-        .get(1)
-        .ok_or_else(|| "Usage: szctl start <name-or-uid>".to_owned())?;
-    let uid = resolve_device_uid(sock, query)?;
-    let req = json!({"op": "command", "payload": {
-        "cmd": "GrantConsentAndStart", "device_uid": uid, "claim_system_output": true
-    }});
-    print_human_status(&send_request(sock, &req)?);
-    Ok(())
-}
-
-fn resolve_device_uid(sock: &Path, query: &str) -> Result<String, String> {
-    let cur = send_request(sock, &json!({"op": "status"}))?;
-    let q = query.to_lowercase();
-    cur.get("devices")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter().find_map(|d| {
-                let u = d.get("uid").and_then(Value::as_str)?;
-                let n = d.get("name").and_then(Value::as_str).unwrap_or("");
-                (u == query || n.to_lowercase().contains(&q)).then(|| u.to_owned())
-            })
-        })
-        .ok_or_else(|| format!("No connected device matching '{query}'"))
-}
-
-fn cmd_preset(sock: &Path, args: &[String]) -> Result<(), String> {
-    match args.get(1).map(String::as_str) {
-        Some("list") => {
-            let cur = send_request(sock, &json!({"op": "status"}))?;
-            if let Some(arr) = cur
-                .get("state")
-                .and_then(|s| s.get("presets"))
-                .and_then(Value::as_array)
-            {
-                for p in arr {
-                    if let Some(name) = p.get("name").and_then(Value::as_str) {
-                        println!("{name}");
-                    }
-                }
-            }
-            Ok(())
-        }
-        Some(action @ ("load" | "save" | "delete")) => {
-            let name = args
-                .get(2)
-                .ok_or_else(|| format!("Usage: szctl preset {action} <name>"))?;
-            let payload = match action {
-                "load" => {
-                    json!({"cmd": "ApplyChainPreset", "name": name, "output_id": "primary"})
-                }
-                "save" => {
-                    json!({"cmd": "SaveChainPreset", "name": name, "output_id": "primary"})
-                }
-                _ => json!({"cmd": "DeleteChainPreset", "name": name}),
-            };
-            let _ = send_request(sock, &json!({"op": "command", "payload": payload}))?;
-            println!("Preset {action}: '{name}'.");
-            Ok(())
-        }
-        _ => Err("Usage: szctl preset <list|load|save|delete> [name]".to_owned()),
+    let data = send_command(sock, &json!({"cmd": "SetGlobalBypass", "bypassed": want}))?;
+    if json_mode {
+        print_json(&data)
+    } else {
+        print_human_status(&data);
+        Ok(())
     }
 }
 
-fn run(args: &[String]) -> Result<(), String> {
-    let sock = default_socket_path();
+fn cmd_output_bypass(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
+    let oid = args
+        .get(1)
+        .ok_or_else(|| CliError::usage("Usage: szctl output-bypass <output_id> <on|off>"))?;
+    let want = match args.get(2).map(String::as_str) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => return Err(CliError::usage("Expected on | off")),
+    };
+    let data = send_command(
+        sock,
+        &json!({"cmd": "SetOutputBypass", "output_id": oid, "bypassed": want}),
+    )?;
+    if json_mode {
+        print_json(&data)
+    } else {
+        print_human_status(&data);
+        Ok(())
+    }
+}
+
+fn resolve_device_uid(sock: &Path, query: &str) -> Result<String, CliError> {
+    let cur = send_request(sock, &json!({"op": "status"}))?;
+    let q = query.to_lowercase();
+    let arr = cur
+        .get("devices")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    if let Some(uid) = arr.iter().find_map(|d| {
+        let u = d.get("uid").and_then(Value::as_str)?;
+        (u == query).then(|| u.to_owned())
+    }) {
+        return Ok(uid);
+    }
+    let matches: Vec<String> = arr
+        .iter()
+        .filter_map(|d| {
+            let u = d.get("uid").and_then(Value::as_str)?;
+            let n = d.get("name").and_then(Value::as_str).unwrap_or("");
+            n.to_lowercase().contains(&q).then(|| u.to_owned())
+        })
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(CliError::command(format!(
+            "No connected device matching '{query}'"
+        ))),
+        _ => Err(CliError::command(format!(
+            "'{query}' matches multiple devices; pass an exact device UID."
+        ))),
+    }
+}
+
+fn cmd_device(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
+    let query = args
+        .get(1)
+        .ok_or_else(|| CliError::usage("Usage: szctl device <name-or-uid>"))?;
+    let uid = resolve_device_uid(sock, query)?;
+    let data = send_command(sock, &json!({"cmd": "SelectDevice", "device_uid": uid}))?;
+    if json_mode {
+        print_json(&data)
+    } else {
+        print_human_status(&data);
+        Ok(())
+    }
+}
+
+fn cmd_start(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
+    let query = args
+        .get(1)
+        .ok_or_else(|| CliError::usage("Usage: szctl start <name-or-uid>"))?;
+    let uid = resolve_device_uid(sock, query)?;
+    let data = send_command(
+        sock,
+        &json!({"cmd": "GrantConsentAndStart", "device_uid": uid, "claim_system_output": true}),
+    )?;
+    if json_mode {
+        print_json(&data)
+    } else {
+        print_human_status(&data);
+        Ok(())
+    }
+}
+
+fn cmd_volume_or_buffer(
+    sock: &Path,
+    cmd: &str,
+    args: &[String],
+    json_mode: bool,
+) -> Result<(), CliError> {
+    if cmd == "volume" {
+        if let Some(raw) = args.get(1) {
+            let pct: f64 = raw
+                .trim_end_matches('%')
+                .parse()
+                .ok()
+                .filter(|v: &f64| (0.0..=100.0).contains(v))
+                .ok_or_else(|| CliError::usage("Usage: szctl volume [0-100]"))?;
+            let data = send_command(
+                sock,
+                &json!({"cmd": "SetDeviceVolume", "scalar": pct / 100.0}),
+            )?;
+            return if json_mode {
+                print_json(&data)
+            } else {
+                println!("Volume: {pct:.0}%");
+                Ok(())
+            };
+        }
+        let data = send_request(sock, &json!({"op": "status"}))?;
+        let vol = data.get("device_volume").cloned().unwrap_or(Value::Null);
+        return if json_mode {
+            print_json(&json!({"device_volume": vol}))
+        } else {
+            match vol.as_f64() {
+                Some(v) => println!("{:.0}%", v * 100.0),
+                None => println!("On device (unavailable)"),
+            }
+            Ok(())
+        };
+    }
+    if let Some(raw) = args.get(1) {
+        let frames: u32 = raw
+            .parse()
+            .map_err(|_| CliError::usage("Usage: szctl buffer [32|64|128|256|512]"))?;
+        let data = send_command(sock, &json!({"cmd": "SetBufferFrames", "frames": frames}))?;
+        return if json_mode {
+            print_json(&data)
+        } else {
+            println!("Buffer: {frames} samples");
+            Ok(())
+        };
+    }
+    let data = send_request(sock, &json!({"op": "status"}))?;
+    let buf = data
+        .get("state")
+        .and_then(|s| s.get("buffer_frames"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if json_mode {
+        print_json(&json!({"buffer_frames": buf}))
+    } else {
+        println!("{buf} samples");
+        Ok(())
+    }
+}
+
+fn parse_global_flags(raw: &[String]) -> Result<(PathBuf, bool, Vec<String>), CliError> {
+    let mut sock = default_socket_path();
+    let mut json_mode = false;
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        match raw.get(i).map(String::as_str) {
+            Some("--socket") => {
+                let p = raw
+                    .get(i + 1)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| CliError::usage("--socket requires a path"))?;
+                sock = PathBuf::from(p);
+                i += 2;
+            }
+            Some("--json") => {
+                json_mode = true;
+                i += 1;
+            }
+            Some(arg) => {
+                rest.push(arg.to_owned());
+                i += 1;
+            }
+            None => break,
+        }
+    }
+    Ok((sock, json_mode, rest))
+}
+
+fn run(sock: &Path, json_mode: bool, args: &[String]) -> Result<(), CliError> {
     let Some(cmd) = args.first().map(String::as_str) else {
         print_usage();
         return Ok(());
     };
     match cmd {
+        "-h" | "--help" | "help" => {
+            print_usage();
+            Ok(())
+        }
+        "capabilities" => print_json(&send_request(sock, &json!({"op": "capabilities"}))?),
         "status" => {
-            let data = send_request(&sock, &json!({"op": "status"}))?;
-            if args.get(1).map(String::as_str) == Some("--json") {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?
-                );
+            let data = send_request(sock, &json!({"op": "status"}))?;
+            if json_mode {
+                print_json(&data)
             } else {
                 print_human_status(&data);
+                Ok(())
+            }
+        }
+        "state" => {
+            let mut data = send_request(sock, &json!({"op": "status"}))?;
+            let routes = routing_cmd::normalized_routes(&data);
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("routes".to_owned(), Value::Array(routes));
+            }
+            print_json(&data)
+        }
+        "devices" => {
+            let data = send_request(sock, &json!({"op": "status"}))?;
+            let devices = data.get("devices").cloned().unwrap_or_else(|| json!([]));
+            if json_mode {
+                return print_json(&devices);
+            }
+            for d in devices.as_array().map_or(&[][..], Vec::as_slice) {
+                println!(
+                    "{:<32} out={} in={} vol={} uid={}",
+                    d.get("name").and_then(Value::as_str).unwrap_or("?"),
+                    d.get("output_channels")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    d.get("input_channels").and_then(Value::as_u64).unwrap_or(0),
+                    d.get("has_volume")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    d.get("uid").and_then(Value::as_str).unwrap_or("?"),
+                );
             }
             Ok(())
         }
-        "bypass" => cmd_bypass(&sock, args),
-        "output-bypass" => cmd_output_bypass(&sock, args),
-        "device" => cmd_device(&sock, args),
-        "start" => cmd_start(&sock, args),
-        "preset" => cmd_preset(&sock, args),
-        "apps" => apps_cmd::cmd_apps(&sock, args),
-        "app-volume" => apps_cmd::cmd_app_volume(&sock, args),
-        "app-fav" => apps_cmd::cmd_app_fav(&sock, args),
-        "diagnostics" => {
-            let data = send_request(&sock, &json!({"op": "diagnostics"}))?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?
-            );
-            Ok(())
-        }
-        "quit" => cmd_quit(&sock),
-        "restart" => cmd_restart(&sock),
+        "bypass" => cmd_bypass(sock, args, json_mode),
+        "output-bypass" => cmd_output_bypass(sock, args, json_mode),
+        "device" => cmd_device(sock, args, json_mode),
+        "start" => cmd_start(sock, args, json_mode),
+        "preset" => chain_preset_cmd::cmd_preset(sock, args, json_mode),
+        "apps" => apps_cmd::cmd_apps(sock, args, json_mode),
+        "app-volume" => apps_cmd::cmd_app_volume(sock, args, json_mode),
+        "app-fav" => apps_cmd::cmd_app_fav(sock, args, json_mode),
+        "outputs" => routing_cmd::cmd_outputs(sock, json_mode),
+        "output" => routing_cmd::cmd_output(sock, args, json_mode),
+        "inputs" => routing_cmd::cmd_inputs(sock, json_mode),
+        "input" => routing_cmd::cmd_input(sock, args, json_mode),
+        "routes" => routing_cmd::cmd_routes(sock, json_mode),
+        "route" => routing_cmd::cmd_route(sock, args, json_mode),
+        "chain" => chain_preset_cmd::cmd_chain(sock, args, json_mode),
+        "volume" | "buffer" => cmd_volume_or_buffer(sock, cmd, args, json_mode),
+        "wait" => wait_cmd::cmd_wait(sock, args, json_mode),
+        "diagnostics" => print_json(&send_request(sock, &json!({"op": "diagnostics"}))?),
+        "quit" => cmd_quit(sock, json_mode),
+        "restart" => cmd_restart(sock, json_mode),
         _ => {
             print_usage();
-            Err(format!("Unknown command: {cmd}"))
+            Err(CliError::usage(format!("Unknown command: {cmd}")))
         }
     }
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    match run(&args) {
+    let raw: Vec<String> = env::args().skip(1).collect();
+    let json_requested = raw.iter().any(|a| a == "--json");
+    let res =
+        parse_global_flags(&raw).and_then(|(sock, json_mode, rest)| run(&sock, json_mode, &rest));
+    match res {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("szctl error: {e}");
-            ExitCode::from(1)
+            if json_requested {
+                let obj = json!({
+                    "ok": false,
+                    "code": e.code,
+                    "error": e.message,
+                    "details": e.details,
+                });
+                println!("{obj}");
+            } else {
+                eprintln!("szctl error [{}]: {}", e.code, e.message);
+            }
+            ExitCode::from(e.exit_code)
         }
     }
 }

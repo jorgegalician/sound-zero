@@ -35,20 +35,20 @@ Every invariant is enforced by at least one automated check (type system, static
 | **Audio path** | Output device selection by UID, fallback when disconnected, sample-rate following (8–192 kHz), buffer-size selection, safety learned per device, rate and native buffer (D20) | Single hardware clock domain (one interface). |
 | **Audio path** | Idle pause, sleep/wake recovery, `coreaudiod` restart recovery | Verified via `sz-sim` fault schedules before hardware tests. |
 | **Inputs** | **System Audio** (via virtual output) + **Hardware inputs** on the active interface (e.g. Babyface mic/line pairs or mono channels) | Each input can carry an optional plug-in chain and route to any configured output. |
-| **Outputs** | **Primary output pair** + **Secondary output pair(s)** on the same interface (e.g. analyzer on outs 5/6, or secondary monitors on 3/4) | Each output has an optional plug-in chain (or raw unprocessed pass-through) and independent bypass. No two outputs may claim overlapping channels (enforced by types). |
+| **Outputs** | **Primary output pair** + **Secondary output pair(s)** on the same interface (e.g. analyzer on outs 5/6, or secondary monitors on 3/4) | Each output has an optional plug-in chain (or raw unprocessed pass-through), independent bypass, per-connection attenuation (`-60..=0 dB` + `Mute`, D21), and per-output stereo audition monitoring (`Stereo`, `Mono`, `Left`, `Right`, `Side`, D22). No two outputs may claim overlapping channels (enforced by types). |
 | **Outputs** | **Device volume** slider (workspace primary output + menu bar) and **macOS volume keys** (via the driver's volume control, D11), both driving the output device's own `VolumeScalar` | Only for consumer outputs with their own volume (Bluetooth/AirPods, built-in, AirPlay, HDMI/DisplayPort, <= 2 channels). Audio interfaces show a disabled slider: level stays on the hardware. Never a digital gain. |
 | **Plug-ins** | **AU** (native macOS AudioToolbox/AVFoundation) + **VST3** (MIT Steinberg VST3 SDK 3.8+) hosting | Out-of-process scanning, native `NSView` editor windows, stereo / dual-mono / mono slot layouts, crash blocklist, HAL IOProc workgroup propagation. Zero JUCE dependency. |
 | **Apps** | **Per-app volume** for apps playing through Sound Zero, with per-app level meters and favourites (D14, D18) | Attenuate-only gain applied by the driver per HAL client; keyed by bundle id. The list shows favourites plus apps that emitted audio in the last 10 s (`sz_model::app_list`). |
 | **Presets & Shortcuts** | Named chain presets (save, recall, duplicate, modified indicator) + **macOS Shortcuts** (`AppIntents`) | Load preset, toggle global bypass, toggle output bypass. |
-| **Monitoring** | Global bypass, per-output bypass, peak (with hold) & LUFS-S level metering, dropout counter, diagnostics export | Clean, accurate metering; no built-in EQ/Gain plugins required. |
-| **UI** | Native macOS 15+ SwiftUI overhaul: menu-bar first + compact horizontal signal-flow workspace (`Inputs -> Chains -> Outputs`), adaptive Light & Dark mode | Apple HIG materials, VoiceOver accessibility, Reduce Motion support. English-only in v1. |
+| **Monitoring** | Global bypass, per-output bypass, per-output stereo audition modes (`Stereo`, `Mono`, `Left`, `Right`, `Side`, D22), peak (with hold) & LUFS-S level metering, dropout counter, diagnostics export | Clean, accurate metering and non-clipping stereo auditioning; no built-in EQ/Gain plugins or multi-band crossovers required. |
+| **UI** | Native macOS 15+ SwiftUI menu-bar panel in Mono · Red (`Rack + Matrix` views, inline row drawers, in-place Manage presets & Settings, D12/D23) + `AppIntents` Shortcuts | VoiceOver accessibility with stable identifiers, keyboard navigation, Reduce Motion support. English-only in v1. |
 
 ### Explicitly out of scope for v1
 
 - Multi-device outputs with a second resampled clock
 - Per-app plug-in chains and per-app routing (per-app volume moved into v1 by D14)
 - Virtual microphone output (`Sound Zero Mic`)
-- Built-in Gain / parametric EQ plug-ins and listen-mode crossovers (mono/L/R/side/bands)
+- Built-in Gain / parametric EQ plug-ins and multi-band listen-mode crossovers (the five flat stereo audition modes — Stereo, Mono, Left, Right, Side — moved into v1 by D22)
 - Spanish localization (English-only in v1; strings still centralized for clean future addition)
 - Intel Macs and macOS versions older than 15
 - Instruments / MIDI-only plug-ins (audio effects only)

@@ -47,8 +47,9 @@ extension SoundZeroStore {
         dispatch(["cmd": "SetOutputChannels", "output_id": outputId, "left_channel": leftChannel])
     }
 
-    /// New outputs start as "Mirror main", like the design's + on Main.
-    func addSecondaryOutput(id: String, leftChannel: UInt16, name: String) {
+    /// New secondary outputs start with Mirror main checked (D13 / Rack + Matrix).
+    @discardableResult
+    func addSecondaryOutput(id: String, leftChannel: UInt16, name: String) -> Bool {
         dispatch([
             "cmd": "AddSecondaryOutput", "id": id, "left_channel": leftChannel, "name": name,
             "mirror_primary": true,
@@ -70,11 +71,25 @@ extension SoundZeroStore {
         dispatch(["cmd": "SetOutputMirror", "output_id": outputId, "mirror_primary": mirror])
     }
 
-    func addHardwareInput(leftChannel: UInt16, name: String) {
+    func setRouteGain(outputId: String, inputId: String, gain: RouteGainModel) {
         dispatch([
-            "cmd": "AddHardwareInput", "id": "in-\(UUID().uuidString.prefix(8).lowercased())",
-            "left_channel": leftChannel, "name": name,
+            "cmd": "SetRouteGain", "output_id": outputId, "input_id": inputId,
+            "gain": gain.jsonValue,
         ])
+    }
+
+    func setOutputMonitorMode(outputId: String, mode: MonitorModeModel) {
+        dispatch([
+            "cmd": "SetOutputMonitorMode", "output_id": outputId, "mode": mode.rawValue,
+        ])
+    }
+
+    @discardableResult
+    func addHardwareInput(id: String = "in-\(UUID().uuidString.prefix(8).lowercased())", leftChannel: UInt16, name: String) -> String? {
+        if dispatch(["cmd": "AddHardwareInput", "id": id, "left_channel": leftChannel, "name": name]) {
+            return id
+        }
+        return nil
     }
 
     func removeInput(id: String) {
@@ -85,7 +100,7 @@ extension SoundZeroStore {
         dispatch(["cmd": "SetInputChannels", "input_id": inputId, "left_channel": leftChannel])
     }
 
-    /// The row Bypass: skips that node's own plug-ins.
+    /// The row Chain power icon: skips that node's own plug-ins.
     func setChainBypass(_ chain: ChainRef, bypassed: Bool) {
         switch chain {
         case .output(let id): dispatch(["cmd": "SetOutputBypass", "output_id": id, "bypassed": bypassed])
@@ -146,7 +161,14 @@ extension SoundZeroStore {
         dispatch(["cmd": "PersistLiveState"])
     }
 
-    // MARK: - Presets (chain presets on Main)
+    // MARK: - Presets (chain presets on Main + protected Default)
+
+    /// Applies the built-in protected Default (clears Main's plug-in chain and chain bypass only).
+    func applyDefaultPreset() {
+        if dispatch(["cmd": "ClearOutputChain", "output_id": "primary"]) {
+            selectedPreset = Self.defaultPresetSentinel
+        }
+    }
 
     func applyPreset(name: String) {
         if dispatch(["cmd": "ApplyChainPreset", "name": name, "output_id": "primary"]) {
@@ -155,10 +177,13 @@ extension SoundZeroStore {
     }
 
     /// Saves Main's live chain (with plug-in state) under `name`, replacing a preset of that name.
-    func savePreset(name: String) {
+    @discardableResult
+    func savePreset(name: String) -> Bool {
         if dispatch(["cmd": "SaveChainPreset", "name": name, "output_id": "primary"]) {
             selectedPreset = name
+            return true
         }
+        return false
     }
 
     func deletePreset(name: String) {
@@ -171,10 +196,20 @@ extension SoundZeroStore {
         dispatch(["cmd": "DuplicateChainPreset", "source_name": sourceName, "new_name": newName])
     }
 
-    /// The footer's preset: the one applied or saved this session, else the one whose plug-ins
-    /// (ids, formats and on/off, in order) match Main's chain.
+    var isDefaultPresetSelected: Bool {
+        if selectedPreset == Self.defaultPresetSentinel { return true }
+        guard let state else { return true }
+        let chain = state.outputs.first(where: \.is_primary)?.chain ?? []
+        if let sel = selectedPreset, state.presets.contains(where: { $0.name == sel }) {
+            return false
+        }
+        return chain.isEmpty && !state.presets.contains(where: { $0.slots.isEmpty })
+    }
+
+    /// The active saved preset name, or `nil` when Default or Unsaved is active.
     var currentPreset: String? {
         guard let state else { return nil }
+        if selectedPreset == Self.defaultPresetSentinel { return nil }
         if let sel = selectedPreset, state.presets.contains(where: { $0.name == sel }) {
             return sel
         }
@@ -182,16 +217,22 @@ extension SoundZeroStore {
         return state.presets.first(where: { Self.sameChain($0.slots, chain) })?.name
     }
 
-    /// Main's chain no longer matches the current preset (or has plug-ins and no preset).
-    /// Plug-in parameter edits are not compared: their state is only captured on save.
+    /// Display label in the footer (`Default`, saved preset name, or `Unsaved`).
+    var presetDisplayName: String {
+        if let currentPreset { return currentPreset }
+        if isDefaultPresetSelected { return "Default" }
+        return "Unsaved"
+    }
+
+    /// Main's chain no longer matches the selected preset (or Default with non-empty chain).
     var presetHasChanges: Bool {
         guard let state else { return false }
         let chain = state.outputs.first(where: \.is_primary)?.chain ?? []
-        guard let name = currentPreset,
-              let preset = state.presets.first(where: { $0.name == name }) else {
-            return !chain.isEmpty
+        if let name = currentPreset,
+           let preset = state.presets.first(where: { $0.name == name }) {
+            return !Self.sameChain(preset.slots, chain)
         }
-        return !Self.sameChain(preset.slots, chain)
+        return !chain.isEmpty
     }
 
     private static func sameChain(_ a: [PluginSlotModel], _ b: [PluginSlotModel]) -> Bool {

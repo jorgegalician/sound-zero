@@ -53,8 +53,13 @@ final class SoundZeroStore {
     /// The APPS list without its levels (those go to `meters`), so it changes only when an app
     /// starts, stops, or its volume or star changes.
     private(set) var apps: [AppRowModel] = []
-    /// Last chain preset applied or saved on Main this session (the footer's selection).
+    /// Built-in protected Default selection sentinel (distinct from a legacy saved preset named "Default").
+    static let defaultPresetSentinel = "__sz_default__"
+
+    /// Last chain preset applied or saved on Main this session (or `defaultPresetSentinel`).
     var selectedPreset: String?
+    /// Optional local dispatcher used exclusively by offline verification harnesses (nil in live app).
+    @ObservationIgnored var testDispatcher: (([String: Any]) -> Bool)?
 
     @ObservationIgnored let meters = MeterFeed()
     /// Main's post-chain peaks (dBFS) after every tick, open panel or not: the menu-bar meter.
@@ -74,6 +79,35 @@ final class SoundZeroStore {
         handle = sz_app_new()
         tick()
         reschedule()
+    }
+
+    /// Offline initializer used exclusively by visual/UI verification harnesses (never invoked by the shipping app).
+    init(
+        fixtureState: AppStateModel,
+        devices: [DeviceModel],
+        activeDeviceUid: String?,
+        deviceVolume: Float?,
+        health: HealthModel,
+        apps: [AppLevelModel] = [],
+        meters meterSnapshots: [MeterModel] = [],
+        driverInstalled: Bool = true,
+        lastError: String? = nil,
+        selectedPreset: String? = nil,
+        pluginCatalog: [PluginCatalogItem] = []
+    ) {
+        self.handle = nil
+        self.state = fixtureState
+        self.devices = devices
+        self.activeDeviceUid = activeDeviceUid
+        self.deviceVolume = deviceVolume
+        self.health = health
+        self.apps = apps.map(AppRowModel.init)
+        self.driverInstalled = driverInstalled
+        self.lastError = lastError
+        self.selectedPreset = selectedPreset
+        self.fullPluginCatalog = pluginCatalog
+        self.pluginCatalog = pluginCatalog
+        self.meters.ingest(meterSnapshots, apps: apps)
     }
 
     func shutdown() {
@@ -163,6 +197,9 @@ final class SoundZeroStore {
 
     @discardableResult
     func dispatch(_ payload: [String: Any]) -> Bool {
+        if let testDispatcher {
+            return testDispatcher(payload)
+        }
         guard let h = handle,
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let str = String(data: data, encoding: .utf8) else {

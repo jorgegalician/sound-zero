@@ -7,9 +7,9 @@ use crate::plugin_pool::PluginPool;
 use std::sync::Arc;
 use sz_dsp::StereoMeterState;
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
-use sz_engine::{CompiledGraph, CompiledInput, CompiledOutput, InputSource, OutputFeed};
+use sz_engine::{CompiledGraph, CompiledInput, CompiledOutput, InputSource, OutputFeed, RouteFeed};
 use sz_model::{AppState, ChainOwner, InputKind};
-use sz_protocol::{ChannelPair, SampleRate};
+use sz_protocol::{ChannelPair, RouteGain, SampleRate};
 
 /// Live meter handle for one input or output node, keyed by the node's id.
 #[derive(Debug, Clone)]
@@ -44,6 +44,17 @@ pub struct NodeMeterReading {
 /// Compiles desired `AppState` into an immutable RT `CompiledGraph`, the hardware input pairs
 /// the IO layer must capture, and one meter per input and output node.
 pub fn compile_graph(
+    state: &AppState,
+    pool: &mut PluginPool,
+    rate: SampleRate,
+) -> (CompiledGraph, Vec<ChannelPair>, Vec<NodeMeter>) {
+    compile_graph_transition(None, state, pool, rate)
+}
+
+/// Compiles `state` with optional `previous` state so changed per-connection route gains ramp
+/// smoothly from their previous linear gain across the hot-swap (D21).
+pub fn compile_graph_transition(
+    previous: Option<&AppState>,
     state: &AppState,
     pool: &mut PluginPool,
     rate: SampleRate,
@@ -94,10 +105,19 @@ pub fn compile_graph(
         let feed = if out.mirror_primary {
             OutputFeed::MirrorFirst
         } else {
+            let prev_out = previous.and_then(|p| p.outputs.iter().find(|o| o.id == out.id));
             OutputFeed::Inputs(
                 out.sources
                     .iter()
-                    .filter_map(|src| state.inputs.iter().position(|i| &i.id == src))
+                    .filter_map(|src| {
+                        let idx = state.inputs.iter().position(|i| &i.id == src)?;
+                        let target = out.route_gain(src).unwrap_or(RouteGain::UNITY).linear();
+                        let start = prev_out
+                            .filter(|po| !po.mirror_primary)
+                            .and_then(|po| po.route_gain(src))
+                            .map_or(target, RouteGain::linear);
+                        Some(RouteFeed::ramped(idx, start, target))
+                    })
                     .collect(),
             )
         };
@@ -107,6 +127,7 @@ pub fn compile_graph(
         outputs.push(CompiledOutput {
             channels: out.channels,
             bypassed: out.bypassed,
+            monitor_mode: out.monitor_mode,
             feed,
             chain,
             meter: StereoMeterState::new(rate),

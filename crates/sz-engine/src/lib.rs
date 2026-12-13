@@ -7,12 +7,14 @@
 pub mod diag;
 mod loudness;
 pub mod meters;
+pub mod mix;
 use loudness::Loudness;
+pub use mix::RouteFeed;
 
 use crate::meters::AtomicOutputMeter;
 use std::sync::Arc;
-use sz_dsp::StereoMeterState;
-use sz_protocol::{ChannelPair, SampleRate};
+use sz_dsp::{StereoMeterState, apply_monitor_mode, gain_ramp_step};
+use sz_protocol::{ChannelPair, MonitorMode, SampleRate};
 
 /// Narrow real-time audio plug-in boundary (AU / VST3 adapters implement this behind C ABI).
 pub trait AudioProcessor: Send {
@@ -71,10 +73,10 @@ impl core::fmt::Debug for CompiledInput {
 }
 
 /// What an output plays before its own chain.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OutputFeed {
-    /// Sum of these processed inputs (indices into `CompiledGraph::inputs`).
-    Inputs(Vec<usize>),
+    /// Weighted sum of these processed inputs (each with its own smoothed gain, D21).
+    Inputs(Vec<RouteFeed>),
     /// The first output's signal after its chain ("Mirror main"). The compiler puts the primary
     /// output first; a first output set to mirror plays silence.
     MirrorFirst,
@@ -84,6 +86,7 @@ pub enum OutputFeed {
 pub struct CompiledOutput {
     pub channels: ChannelPair,
     pub bypassed: bool,
+    pub monitor_mode: MonitorMode,
     pub feed: OutputFeed,
     pub chain: Vec<Box<dyn AudioProcessor>>,
     pub meter: StereoMeterState,
@@ -95,6 +98,7 @@ impl core::fmt::Debug for CompiledOutput {
         f.debug_struct("CompiledOutput")
             .field("channels", &self.channels)
             .field("bypassed", &self.bypassed)
+            .field("monitor_mode", &self.monitor_mode)
             .field("feed", &self.feed)
             .field("chain_len", &self.chain.len())
             .field("meter", &self.meter)
@@ -132,12 +136,9 @@ fn add_into(dst: &mut [f32], src: &[f32]) {
     }
 }
 
-fn run_node(
+fn run_chain_and_sanitize(
     chain: &mut [Box<dyn AudioProcessor>],
     process: bool,
-    meter: &mut StereoMeterState,
-    loudness: &mut Loudness,
-    atomic: Option<&Arc<AtomicOutputMeter>>,
     left: &mut [f32],
     right: &mut [f32],
 ) {
@@ -151,6 +152,15 @@ fn run_node(
             *x = 0.0;
         }
     }
+}
+
+fn publish_meter(
+    meter: &mut StereoMeterState,
+    loudness: &mut Loudness,
+    atomic: Option<&Arc<AtomicOutputMeter>>,
+    left: &[f32],
+    right: &[f32],
+) {
     meter.reset_peaks();
     meter.process_block(left, right);
     if let Some(pub_meter) = atomic {
@@ -167,6 +177,7 @@ pub struct CompiledGraph {
     pub global_bypass: bool,
     pub inputs: Vec<CompiledInput>,
     pub outputs: Vec<CompiledOutput>,
+    gain_step: f32,
     input_bufs: Vec<StereoBuf>,
     levels: Vec<Loudness>,
     mirror: StereoBuf,
@@ -184,6 +195,7 @@ impl CompiledGraph {
         Self {
             sample_rate,
             global_bypass,
+            gain_step: gain_ramp_step(sample_rate),
             levels: (0..inputs.len() + outputs.len())
                 .map(|_| Loudness::new(sample_rate))
                 .collect(),
@@ -195,6 +207,19 @@ impl CompiledGraph {
             outputs,
             mirror: StereoBuf::new(max_block_frames),
             scratch: StereoBuf::new(max_block_frames),
+        }
+    }
+
+    /// Updates a connected route's target gain in-place (smoothed over ~5 ms in `process_block_rt`).
+    pub fn set_route_target_gain(&mut self, output_idx: usize, input_idx: usize, target_gain: f32) {
+        if let Some(out) = self.outputs.get_mut(output_idx)
+            && let OutputFeed::Inputs(routes) = &mut out.feed
+        {
+            for r in routes {
+                if r.input_index == input_idx {
+                    r.target_gain = target_gain.clamp(0.0, 1.0);
+                }
+            }
         }
     }
 
@@ -241,15 +266,8 @@ impl CompiledGraph {
                 l.fill(0.0);
                 r.fill(0.0);
             }
-            run_node(
-                &mut inp.chain,
-                active && !inp.bypassed,
-                &mut inp.meter,
-                level,
-                inp.atomic_meter.as_ref(),
-                l,
-                r,
-            );
+            run_chain_and_sanitize(&mut inp.chain, active && !inp.bypassed, l, r);
+            publish_meter(&mut inp.meter, level, inp.atomic_meter.as_ref(), l, r);
         }
 
         let (Some(ml), Some(mr)) = (
@@ -280,20 +298,25 @@ impl CompiledGraph {
                 continue;
             };
 
-            mix(&out.feed, idx, &self.input_bufs, sl, sr, ml, mr);
-            run_node(
-                &mut out.chain,
-                active && !out.bypassed,
-                &mut out.meter,
-                level,
-                out.atomic_meter.as_ref(),
+            mix_feed(
+                &mut out.feed,
+                idx,
+                &self.input_bufs,
                 sl,
                 sr,
+                ml,
+                mr,
+                self.gain_step,
             );
+            run_chain_and_sanitize(&mut out.chain, active && !out.bypassed, sl, sr);
+            // Mirror tap sits immediately after Main's chain and BEFORE Main's listening monitor
+            // mode (D22), so auditioning Mono/Side on Main never alters mirrored secondary outputs.
             if idx == 0 && mirror_needed {
                 ml.copy_from_slice(sl);
                 mr.copy_from_slice(sr);
             }
+            apply_monitor_mode(out.monitor_mode, sl, sr);
+            publish_meter(&mut out.meter, level, out.atomic_meter.as_ref(), sl, sr);
 
             for (ch, src) in [(channels.left(), &*sl), (channels.right(), &*sr)] {
                 if let Some(dst) = device_out_channels.get_mut(usize::from(ch)) {
@@ -307,28 +330,25 @@ impl CompiledGraph {
     }
 }
 
-fn mix(
-    feed: &OutputFeed,
+#[allow(clippy::too_many_arguments)]
+fn mix_feed(
+    feed: &mut OutputFeed,
     idx: usize,
     inputs: &[StereoBuf],
     sl: &mut [f32],
     sr: &mut [f32],
     ml: &[f32],
     mr: &[f32],
+    gain_step: f32,
 ) {
     match feed {
-        OutputFeed::Inputs(indices) => {
-            let mut feeds = indices.iter().filter_map(|&i| inputs.get(i));
-            if let Some(first) = feeds.next() {
-                copy_or_zero(sl, &first.left);
-                copy_or_zero(sr, &first.right);
-                for buf in feeds {
-                    add_into(sl, &buf.left);
-                    add_into(sr, &buf.right);
+        OutputFeed::Inputs(routes) => {
+            sl.fill(0.0);
+            sr.fill(0.0);
+            for route in routes {
+                if let Some(buf) = inputs.get(route.input_index) {
+                    mix::add_scaled(sl, sr, &buf.left, &buf.right, route, gain_step);
                 }
-            } else {
-                sl.fill(0.0);
-                sr.fill(0.0);
             }
         }
         OutputFeed::MirrorFirst if idx == 0 => {

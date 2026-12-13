@@ -4,18 +4,19 @@
 
 mod command_events;
 mod commands;
+pub mod control_dispatch;
 pub mod control_server;
 mod schema;
 mod tick;
 
 use crate::commands::apply_ui_command;
+use crate::control_dispatch::{build_diagnostics_value, handle_control_json};
 use crate::control_server::ControlServer;
 use crate::schema::{UiCommand, load_persisted_state, persist_state};
-use crate::tick::{
-    DRIVER_PATH, TelemetryDto, UiSync, build_tick_json, collect_device_dtos, is_driver_installed,
-};
+use crate::tick::{UiSync, build_tick_json};
 use core::ffi::{CStr, c_char};
 use std::ffi::CString;
+use std::path::PathBuf;
 use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::plugin_pool::app_support_dir;
 use sz_host::safe_mode::{
@@ -27,10 +28,37 @@ use sz_model::reducer::{Event, reduce};
 /// Opaque live application handle owned by the `SwiftUI` host on the Main thread.
 #[derive(Debug)]
 pub struct SzApp {
-    controller: LiveController,
+    pub(crate) controller: LiveController,
     control_server: Option<ControlServer>,
-    ui_sync: UiSync,
-    quit_requested: bool,
+    pub(crate) socket_path: PathBuf,
+    pub(crate) ui_sync: UiSync,
+    pub(crate) quit_requested: bool,
+}
+
+impl SzApp {
+    /// Starts an isolated headless control instance backed by a disposable socket and data dir
+    /// (for integration tests without touching the user's daily audio setup).
+    pub fn new_isolated(
+        state: sz_model::AppState,
+        socket_path: PathBuf,
+        data_dir: PathBuf,
+    ) -> std::io::Result<Self> {
+        let control_server = ControlServer::start_at(socket_path.clone())?;
+        let mut ui_sync = UiSync::default();
+        ui_sync.revision = 1;
+        Ok(Self {
+            controller: LiveController::new_with_data_dir(state, false, data_dir),
+            control_server: Some(control_server),
+            socket_path,
+            ui_sync,
+            quit_requested: false,
+        })
+    }
+
+    /// Drains any pending `control.sock` requests on the caller thread.
+    pub fn drain_control(&mut self) {
+        drain_control_requests(self);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -65,10 +93,12 @@ pub extern "C" fn sz_app_new() -> *mut SzApp {
             || app_support_dir().join("control.sock"),
             std::path::PathBuf::from,
         );
-    let control_server = ControlServer::start_at(sock_path).ok();
+    let control_server = ControlServer::start_at(sock_path.clone()).ok();
+    ui_sync.revision = 1;
     Box::into_raw(Box::new(SzApp {
         controller,
         control_server,
+        socket_path: sock_path,
         ui_sync,
         quit_requested: false,
     }))
@@ -90,30 +120,16 @@ pub unsafe extern "C" fn sz_app_free(app: *mut SzApp) {
 }
 
 /// Full snapshot for `control.sock` clients (`szctl status` / command replies).
-fn full_tick_json(a: &mut SzApp) -> Option<String> {
+pub(crate) fn full_tick_json(a: &mut SzApp) -> Option<String> {
     build_tick_json(&mut a.controller, &mut a.ui_sync, a.quit_requested, false)
 }
 
-fn build_diagnostics_value(a: &SzApp) -> serde_json::Value {
-    let snap = a.controller.snapshot_readonly();
-    let live_state = a.controller.snapshot_state_with_live_plugins();
-    serde_json::json!({
-        "product": "Sound Zero",
-        "version": env!("CARGO_PKG_VERSION"),
-        "driver_installed": is_driver_installed(),
-        "driver_path": DRIVER_PATH,
-        "active_device_uid": snap.active_device_uid,
-        "last_error": snap.last_error.or_else(||a.ui_sync.storage_error.clone()),
-        "recovery_events":snap.recovery_events,
-        "telemetry": TelemetryDto::from_session(&snap.telemetry),
-        "devices": collect_device_dtos(),
-        "state": live_state,
-    })
-}
-
-fn dispatch(a: &mut SzApp, cmd: UiCommand) -> Result<(), String> {
+pub(crate) fn dispatch(a: &mut SzApp, cmd: UiCommand) -> Result<(), String> {
     let volume = matches!(cmd, UiCommand::SetAppVolume { .. });
     let result = apply_ui_command(&mut a.controller, cmd);
+    if result.is_ok() {
+        a.ui_sync.revision = a.ui_sync.revision.max(1).saturating_add(1);
+    }
     if volume && result.is_ok() {
         a.ui_sync.pending_save = Some(std::time::Instant::now());
     }
@@ -129,86 +145,6 @@ fn drain_control_requests(a: &mut SzApp) {
     while let Some(req) = a.control_server.as_ref().and_then(ControlServer::try_recv) {
         let reply = handle_control_json(a, &req.raw_json);
         let _ = req.reply.send(reply);
-    }
-}
-
-/// Allowlist of safe remote-control commands accepted over `control.sock` (Invariant I5 & I8).
-/// Consent (`GrantConsentAndStart`) is accepted because the socket is owner-only `0600`: only the
-/// owner's own `szctl start` can send it (D15). Per-app volume and favourites are accepted for
-/// `szctl apps` (D18): they only attenuate. Still refuses arbitrary plugin loading
-/// (`AddPluginSlot`), unblocking, and UI editor commands over IPC.
-fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
-    matches!(
-        cmd,
-        UiCommand::GrantConsentAndStart { .. }
-            | UiCommand::SelectDevice { .. }
-            | UiCommand::SetBufferFrames { .. }
-            | UiCommand::SetGlobalBypass { .. }
-            | UiCommand::SetOutputBypass { .. }
-            | UiCommand::SetDeviceVolume { .. }
-            | UiCommand::SetAppVolume { .. }
-            | UiCommand::SetAppFavorite { .. }
-            | UiCommand::TogglePluginSlotBypass { .. }
-            | UiCommand::SaveChainPreset { .. }
-            | UiCommand::DuplicateChainPreset { .. }
-            | UiCommand::ApplyChainPreset { .. }
-            | UiCommand::DeleteChainPreset { .. }
-            | UiCommand::PersistLiveState
-    )
-}
-
-fn handle_control_json(a: &mut SzApp, raw: &str) -> String {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return r#"{"ok":false,"error":"invalid JSON request"}"#.to_owned();
-    };
-    let op = val
-        .get("op")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    match op {
-        "status" => match full_tick_json(a)
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        {
-            Some(data) => serde_json::json!({"ok": true, "data": data}).to_string(),
-            None => r#"{"ok":false,"error":"failed to serialize status"}"#.to_owned(),
-        },
-        "diagnostics" => {
-            let data = build_diagnostics_value(a);
-            serde_json::json!({"ok": true, "data": data}).to_string()
-        }
-        "quit" => {
-            let live = a.controller.snapshot_state_with_live_plugins();
-            if let Err(e) = persist_state(&live) {
-                return serde_json::json!({"ok":false,"error":e}).to_string();
-            }
-            a.quit_requested = true;
-            r#"{"ok":true,"data":{"quitting":true}}"#.to_owned()
-        }
-        "command" => {
-            let Some(payload) = val.get("payload") else {
-                return r#"{"ok":false,"error":"missing payload"}"#.to_owned();
-            };
-            match serde_json::from_value::<UiCommand>(payload.clone()) {
-                Ok(cmd) => {
-                    if !is_allowed_over_control_sock(&cmd) {
-                        return r#"{"ok":false,"error":"command not permitted over control.sock"}"#
-                            .to_owned();
-                    }
-                    match dispatch(a, cmd) {
-                        Ok(()) => match full_tick_json(a)
-                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                        {
-                            Some(data) => serde_json::json!({"ok": true, "data": data}).to_string(),
-                            None => r#"{"ok":true}"#.to_owned(),
-                        },
-                        Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
-                    }
-                }
-                Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
-            }
-        }
-        _ => r#"{"ok":false,"error":"unknown op (expected status|diagnostics|command|quit)"}"#
-            .to_owned(),
     }
 }
 
@@ -316,23 +252,37 @@ pub unsafe extern "C" fn sz_string_free(ptr: *mut c_char) {
 #[cfg(test)]
 mod control_sock_tests {
     use super::*;
+    use crate::control_dispatch::is_allowed_over_control_sock;
 
     fn parse(raw: &str) -> Option<UiCommand> {
         serde_json::from_str(raw).ok()
     }
 
     #[test]
-    fn app_volume_and_favourites_are_allowed_but_plugin_loading_is_not() {
+    fn app_volume_mix_and_routing_are_allowed_but_plugin_loading_is_not() {
         for ok in [
             r#"{"cmd":"SetAppVolume","app_id":"com.apple.Music","volume":0.5}"#,
             r#"{"cmd":"SetAppFavorite","app_id":"com.apple.Music","favorite":true}"#,
+            r#"{"cmd":"SetRouteGain","output_id":"primary","input_id":"system","gain":{"db":-6}}"#,
+            r#"{"cmd":"SetRouteGain","output_id":"primary","input_id":"system","gain":"muted"}"#,
+            r#"{"cmd":"SetOutputMonitorMode","output_id":"primary","mode":"side"}"#,
+            r#"{"cmd":"ClearOutputChain","output_id":"primary"}"#,
+            r#"{"cmd":"SetOutputMirror","output_id":"out-1","mirror_primary":false}"#,
         ] {
             assert!(
                 parse(ok).is_some_and(|c| is_allowed_over_control_sock(&c)),
                 "{ok}"
             );
         }
-        let unblock = r#"{"cmd":"UnblockPlugin","plugin_id":"x"}"#;
-        assert!(parse(unblock).is_some_and(|c| !is_allowed_over_control_sock(&c)));
+        for denied in [
+            r#"{"cmd":"UnblockPlugin","plugin_id":"x"}"#,
+            r#"{"cmd":"OpenPluginEditor","chain":{"Output":"primary"},"slot_index":0}"#,
+            r#"{"cmd":"AddPluginSlot","chain":{"Output":"primary"},"plugin_id":"au:1:2:3","display_name":"EQ","format":"AudioUnit","bundle_path":null}"#,
+        ] {
+            assert!(
+                parse(denied).is_some_and(|c| !is_allowed_over_control_sock(&c)),
+                "{denied}"
+            );
+        }
     }
 }

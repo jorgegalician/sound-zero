@@ -2,31 +2,110 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// UI-only panel state shared between the controller and the SwiftUI content.
+enum MixView: Equatable {
+    case rack
+    case matrix
+}
+
+enum PanelSubPage: Equatable {
+    case settings
+    case presets
+}
+
+/// UI-only panel state shared between `PanelController` and the SwiftUI views.
+/// Transient navigation lives here; audio mix state lives in `SoundZeroStore` / `sz-model`.
 @MainActor
 @Observable
 final class PanelState {
     var pinned = false
-    var settingsOpen = false
-    var expanded: Set<String> = []
-    /// Input or output whose chain shows the plug-in search (⌘K), if any.
-    var searchNodeId: String?
+    var view: MixView = .rack
+    var page: PanelSubPage? = nil
+    /// Single open Rack signal drawer (Outputs or hardware Inputs), independent of `appsExpanded`.
+    var openNodeId: String? = nil
+    /// Independent System app-list disclosure in Rack.
+    var appsExpanded = true
+    /// Selected output column and source row in Matrix (also targeted by Rack's `Gain…` and `⌘K`).
+    var selectedOutputId: String = "primary"
+    var selectedSourceId: String = "system"
+    /// Node whose inline plug-in search (`⌘K`) is open, if any.
+    var searchNodeId: String? = nil
+    /// Whether the footer's compact preset picker menu is open.
+    var presetPickerOpen = false
+    /// Preserved across repeated in-place preset recalls inside Manage presets.
+    var presetDraftName = ""
+    /// Optional inline validation message in Manage presets.
+    var presetValidationMessage: String? = nil
+
     @ObservationIgnored var onTogglePin: () -> Void = {}
     @ObservationIgnored var onContentHeight: (CGFloat) -> Void = { _ in }
     @ObservationIgnored var onDismiss: () -> Void = {}
 
-    func toggle(_ rowId: String) {
-        if expanded.contains(rowId) {
-            expanded.remove(rowId)
-            if searchNodeId == rowId { searchNodeId = nil }
+    func toggleDrawer(_ nodeId: String, selectOutput: Bool = false) {
+        searchNodeId = nil
+        if openNodeId == nodeId {
+            openNodeId = nil
         } else {
-            expanded.insert(rowId)
+            openNodeId = nodeId
+            if selectOutput { selectedOutputId = nodeId }
+        }
+    }
+
+    func switchView(_ next: MixView) {
+        view = next
+        page = nil
+        searchNodeId = nil
+        presetPickerOpen = false
+    }
+
+    func openPage(_ next: PanelSubPage) {
+        page = (page == next) ? nil : next
+        searchNodeId = nil
+        presetPickerOpen = false
+    }
+
+    func openMatrixForOutput(_ outputId: String, preferredSourceId: String?) {
+        selectedOutputId = outputId
+        if let src = preferredSourceId {
+            selectedSourceId = src
+        }
+        view = .matrix
+        page = nil
+        searchNodeId = nil
+        presetPickerOpen = false
+    }
+
+    /// Executes layered Escape dismissal (`EscapePolicy`). Returns `true` if handled locally.
+    @discardableResult
+    func handleEscape() -> Bool {
+        switch EscapePolicy.resolve(
+            presetMenuOpen: presetPickerOpen,
+            searchOpen: searchNodeId != nil,
+            subPageOpen: page != nil,
+            pinned: pinned,
+            drawerOpen: openNodeId != nil
+        ) {
+        case .closePresetMenu:
+            presetPickerOpen = false
+            return true
+        case .closePluginSearch:
+            searchNodeId = nil
+            return true
+        case .closeSubPage:
+            page = nil
+            return true
+        case .hideTransientPanel:
+            onDismiss()
+            return true
+        case .collapseRackDrawer:
+            openNodeId = nil
+            return true
+        case .none:
+            return false
         }
     }
 }
 
-/// Borderless panel that can take keyboard focus (search field, preset name) without
-/// activating the app, like a menu-bar popover.
+/// Borderless panel that can take keyboard focus without activating the app, like a menu-bar popover.
 final class SZPanel: NSPanel {
     var onCancel: () -> Void = {}
     override var canBecomeKey: Bool { true }
@@ -34,9 +113,7 @@ final class SZPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { onCancel() }
 }
 
-/// Owns the status item and the 620 pt panel. Unpinned it behaves like a popover (anchored under
-/// the status item, closes on an outside click or Esc); pinned it is a floating window that stays
-/// put and can be dragged by its header.
+/// Owns the status item and the 620 pt Rack + Matrix panel.
 @MainActor
 final class PanelController: NSObject {
     private let store: SoundZeroStore
@@ -74,7 +151,7 @@ final class PanelController: NSObject {
         panel.animationBehavior = .utilityWindow
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.onCancel = { [weak self] in self?.escape() }
+        panel.onCancel = { [weak self] in self?.ui.handleEscape() }
 
         ui.onTogglePin = { [weak self] in self?.setPinned(!(self?.ui.pinned ?? false)) }
         ui.onContentHeight = { [weak self] h in self?.contentHeightChanged(to: h) }
@@ -110,18 +187,10 @@ final class PanelController: NSObject {
         removeMonitors()
         MeterClock.shared.stop()
         store.setPanelVisible(false)
-        // Capture plug-in editor tweaks to disk, as the old window did on resign-active.
         store.persistLiveState()
         ui.searchNodeId = nil
+        ui.presetPickerOpen = false
         statusItem.button?.highlight(false)
-    }
-
-    private func escape() {
-        if ui.searchNodeId != nil {
-            ui.searchNodeId = nil
-        } else if !ui.pinned {
-            hide()
-        }
     }
 
     private func setPinned(_ pinned: Bool) {
@@ -146,15 +215,11 @@ final class PanelController: NSObject {
         )
     }
 
-    /// The panel grew or shrank (a row opening, settings). The window keeps its size: resizing it
-    /// mid-animation makes NSHostingView re-place the content outside the animation, so the top
-    /// edge jumped down by half the growth and slid back. Only the window-server shadow, which
-    /// follows the drawn shape, needs refreshing while SwiftUI animates.
     private func contentHeightChanged(to height: CGFloat) {
         let h = ceil(height)
         guard abs(h - contentHeight) > 0.5 else { return }
         contentHeight = h
-        shadowTicksLeft = 24  // ~0.4 s at 60 Hz, longer than the 0.18-0.2 s row/settings animations
+        shadowTicksLeft = 24
         guard shadowTimer == nil else { return }
         shadowTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.shadowTick() }
@@ -174,14 +239,14 @@ final class PanelController: NSObject {
         guard !ui.pinned, globalMonitor == nil else { return }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
-        ) { _ in
-            MainActor.assumeIsolated { SoundZeroApp.panel?.hideIfTransient() }
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hideIfTransient() }
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
-        ) { event in
+        ) { [weak self] event in
             MainActor.assumeIsolated {
-                SoundZeroApp.panel?.clickInApp(window: event.window)
+                self?.clickInApp(window: event.window)
             }
             return event
         }
@@ -198,15 +263,12 @@ final class PanelController: NSObject {
         if !ui.pinned && panel.isVisible { hide() }
     }
 
-    /// A click in another of our windows (a plug-in editor) closes the unpinned popover; clicks
-    /// in the panel itself, its menus, or the status item do not.
     fileprivate func clickInApp(window: NSWindow?) {
         guard let window, window !== panel, window !== statusItem.button?.window,
               !(window.className.contains("Menu")) else { return }
         hideIfTransient()
     }
 
-    /// Status item: the active output device's icon, greyed with the meter when bypassed.
     private func observeStatusIcon() {
         withObservationTracking {
             status.update(device: store.activeDevice, bypassed: store.globalBypass)
