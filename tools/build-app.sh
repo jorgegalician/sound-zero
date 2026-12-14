@@ -34,6 +34,8 @@ BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 [[ -n "$VERSION" ]] || { echo "Cannot read [workspace.package] version from Cargo.toml" >&2; exit 1; }
 
 "$ROOT/tools/build-driver.sh"
+REVISION="$(git -C "$ROOT" describe --always --dirty --abbrev=12 --match '' 2>/dev/null || echo unknown)"
+SZ_BUILD_NUMBER="$BUILD_NUMBER" SZ_REVISION="$REVISION" \
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi -p sz-ctl -p sz-host
 rm -f "$ROOT/app/.build/release/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/release/SoundZero"
 (cd "$ROOT/app" && swift build -c release)

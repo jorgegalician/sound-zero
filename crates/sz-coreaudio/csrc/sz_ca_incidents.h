@@ -4,6 +4,9 @@
 
 static void record_incident(sz_ca_session_t *s, sz_ca_incident_t event, uint64_t entry) {
     event.host_ticks = entry;
+    if (s->previous_entry && entry >= s->previous_entry && s->ticks_per_sec > 0)
+        event.entry_interval_us = (uint64_t)((double)(entry - s->previous_entry) * 1e6 / s->ticks_per_sec);
+    s->previous_entry = entry;
     event.hardware_overloads = atomic_load_explicit(&s->overloads, memory_order_relaxed);
     event.virtual_overloads = atomic_load_explicit(&s->virtual_overloads, memory_order_relaxed);
     if (s->block)
@@ -23,6 +26,8 @@ static void record_incident(sz_ca_session_t *s, sz_ca_incident_t event, uint64_t
      * doesn't wipe the whole pre-fault history in a fraction of a second. */
     if (!change && consecutive &&
         !!event.missing_frames == !!prev->missing_frames &&
+        !!event.preroll_frames == !!prev->preroll_frames && event.invalidated == prev->invalidated &&
+        (event.margin_frames < 0) == (prev->margin_frames < 0) &&
         !!event.output_gap_frames == !!prev->output_gap_frames &&
         event.deadline_miss == prev->deadline_miss && event.render_overrun == prev->render_overrun &&
         event.invalid_output == prev->invalid_output && event.settling == prev->settling &&

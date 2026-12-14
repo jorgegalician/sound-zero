@@ -137,3 +137,28 @@ A safety change goes through Core Audio's device configuration handshake, which 
 If valid samples return before the 32-frame fade finishes, the reader crossfades from the last concealed value. Restarting at near zero after a one-frame gap created a step even in a constant signal.
 
 The hardware callback publishes timing and state changes to a bounded single-producer queue. The controller keeps the last 128 records across reopens. A full queue loses diagnostic records and counts them without delaying audio. Export peeks at pending events and omits plug-in blobs and bundle paths. This keeps diagnostics useful during a take without calling into plug-ins or storing audio. See [Checking audio continuity](AUDIO-CONTINUITY.md) for interpretation and limitations.
+
+## D25. Budget for asynchronous producer phase on short USB blocks (amends D20 and D24)
+
+A hardware reader consumes the whole next block at callback entry. The Babyface
+requests a block H about H + 24 frames before its first sample. A busy virtual
+producer can use its entire cycle before committing. At an unfavorable phase
+the last required producer block starts just before the end of the read.
+A conservative reserve is therefore 2H + device safety, plus eight frames
+(167 µs at 48 kHz) for scheduling variation. This is a timing model. It cannot
+guarantee that a late client or an overloaded host will always deliver.
+
+Apply that floor, capped at 96 frames, when the actual USB block is 32 frames
+at 48 kHz and the device reports positive safety. For the measured 24-frame
+safety this changes the old 48-frame minimum to 96. This costs up to 1 ms
+relative to that old minimum. A larger measured deficit can still trigger
+recovery. Recompute at open, respect the selected hardware size and retain
+the existing policies at other sizes, rates and transports. In particular
+64/64 can still exceed the steady target during recovery. See
+[hardware measurements](RME-RESULTS.md). There is no waiting in the callback,
+new thread, resampling, time shift, or change to the driver or shared layout.
+
+The driver ignores a zero safety request in a newly allocated shared block.
+Let the controller publish its final choice once before claiming system
+output. Publishing a provisional default during open exposed a second
+configuration request when learned or measured settings differed.

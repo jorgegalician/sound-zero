@@ -88,6 +88,7 @@ typedef struct sz_ca_telemetry {
     uint64_t min_slack_us;
     uint64_t margin_histogram[16];
     double driver_sample_rate;
+    uint64_t hardware_safety_frames;
     /* Control-thread totals filled by Rust after the native snapshot. */
     uint64_t session_id, recovery_count, total_missing_frames, total_invalid_blocks;
     uint64_t total_deadline_misses, total_output_gaps, main_latency_frames;
@@ -109,8 +110,11 @@ typedef struct sz_ca_incident {
     uint32_t frames, writer_frames, missing_frames, applied_safety, requested_safety;
     uint32_t running, settling, invalidated, invalid_output, render_overrun, deadline_miss;
     uint32_t clock_restarted;
+    int64_t valid_start, write_end, writer_advance_frames;
+    uint64_t entry_interval_us;
+    uint32_t preroll_frames, writer_continuous;
 } sz_ca_incident_t;
-_Static_assert(sizeof(sz_ca_incident_t) == 136, "incident ABI");
+_Static_assert(sizeof(sz_ca_incident_t) == 176, "incident ABI");
 
 typedef struct sz_ca_session {
     /* Shared memory link (`sz_mach_link.c`) */
@@ -136,7 +140,7 @@ typedef struct sz_ca_session {
     bool is_wireless;
     double sample_rate;
     uint32_t buffer_frames;
-    uint32_t hw_latency_frames;
+    uint32_t hw_latency_frames, hw_safety_frames;
     double ticks_per_sec;
     double nominal_tpf;
     uint64_t publish_interval_ticks;
@@ -163,7 +167,9 @@ typedef struct sz_ca_session {
     float resume_l, resume_r;
     unsigned fade_in, fade_out;
     bool was_running;
-    int64_t prev_write_end;
+    int64_t prev_write_end, first_valid_sample;
+    uint64_t prev_ring_epoch, previous_entry;
+    bool awaiting_first_sample;
     int64_t settle_frames;
     float sys_l[SZ_MAX_BLOCK_FRAMES];
     float sys_r[SZ_MAX_BLOCK_FRAMES];

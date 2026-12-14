@@ -288,10 +288,9 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
             return -15;
         }
     }
-    uint32_t init_safety = s->buffer_frames + (keep_own_buf ? (uint32_t)ceil(rate * 1024.0 / 48000.0) : 32u);
-    if (init_safety > SZ_MAX_SAFETY_OFFSET_FRAMES) init_safety = SZ_MAX_SAFETY_OFFSET_FRAMES;
-    atomic_store_explicit((_Atomic uint32_t *)&s->block->app.requested_safety_frames,
-                          init_safety, memory_order_release);
+    /* The fresh mapping's zero request is ignored by HAL. Publish only
+     * the final, device-specific controller selection, never an interim one. */
+    s->hw_safety_frames = hw_safety;
 
     mach_timebase_info_data_t tb = {0};
     mach_timebase_info(&tb);
@@ -377,6 +376,7 @@ void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *s, sz_ca_telemetry_
     out->buffer_frames = s->buffer_frames;
     out->input_channel_count = s->in_map_count;
     out->output_channel_count = s->out_map_count;
+    out->hardware_safety_frames = s->hw_safety_frames;
     out->is_wireless = s->is_wireless ? 1u : 0u;
     if (s->block) {
         uint64_t bits = atomic_load((_Atomic uint64_t *)&s->block->driver.sample_rate_bits);

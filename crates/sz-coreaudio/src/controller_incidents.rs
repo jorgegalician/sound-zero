@@ -33,9 +33,15 @@ pub struct CallbackEvent {
     pub render_overrun: u32,
     pub deadline_miss: u32,
     pub clock_restarted: u32,
+    pub valid_start: i64,
+    pub write_end: i64,
+    pub writer_advance_frames: i64,
+    pub entry_interval_us: u64,
+    pub preroll_frames: u32,
+    pub writer_continuous: u32,
 }
 
-const _: () = assert!(size_of::<CallbackEvent>() == 136);
+const _: () = assert!(size_of::<CallbackEvent>() == 176);
 
 unsafe extern "C" {
     fn sz_ca_session_incidents(

@@ -54,6 +54,7 @@
 ; tightens by 4 down to `floor`, `widen` adds any u32 deficit plus guard up to 8192) for ALL buffers in
 ; [MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES] = [16, 4096]:
 ;   floor = clamp(buf + 16), initial = clamp(buf + 32), clamp(x) = min(x, 8192).
+;   USB 32-frame scheduling reserve can raise both to at most 96 at 48 kHz.
 ; 4a: the safety offset always covers the IO hop (floor > buf) and
 ;     floor <= initial <= 8192.
 ; 4b: the full reachable set [floor, 8192] is inductive under BOTH `tighten` (clean callback)
@@ -66,8 +67,13 @@
 (declare-const s (_ BitVec 64))
 (define-fun clampso ((x (_ BitVec 64))) (_ BitVec 64)
   (ite (bvugt x (_ bv8192 64)) (_ bv8192 64) x))
-(define-fun floor_so () (_ BitVec 64) (clampso (bvadd buf (_ bv16 64))))
-(define-fun init_so () (_ BitVec 64) (clampso (bvadd buf (_ bv32 64))))
+(declare-const reserve (_ BitVec 64))
+(assert (bvule reserve (_ bv96 64)))
+(assert (or (= buf (_ bv32 64)) (= reserve (_ bv0 64))))
+(define-fun reserved ((x (_ BitVec 64))) (_ BitVec 64)
+  (ite (bvult x reserve) reserve (clampso x)))
+(define-fun floor_so () (_ BitVec 64) (reserved (bvadd buf (_ bv16 64))))
+(define-fun init_so () (_ BitVec 64) (reserved (bvadd buf (_ bv32 64))))
 (define-fun tighten ((x (_ BitVec 64))) (_ BitVec 64)
   (ite (bvult (bvsub x (_ bv4 64)) floor_so) floor_so
        (ite (bvult x (_ bv4 64)) floor_so (bvsub x (_ bv4 64)))))
@@ -91,7 +97,7 @@
   (not (reachable (widen s)))
   (and (steady s) (not (steady (tighten s))))
   ; 4c: steady-state latency at buf = 64 / 48 kHz is <= 2.0 ms
-  (and (= buf (_ bv64 64)) (steady s)
+  (and (bvule buf (_ bv64 64)) (steady s)
        (bvugt (bvmul s (_ bv1000 64)) (bvmul (_ bv2 64) (_ bv48000 64))))))
 (check-sat) ; expected: unsat
 (pop)

@@ -172,6 +172,7 @@ uint32_t sz_ca_session_take_world_events(sz_ca_session_t *s) {
             sz_ca_get_prop(s->device_id, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput,
                            &safety, sizeof(safety))) {
             s->hw_latency_frames = latency + safety;
+            s->hw_safety_frames = safety;
             sz_ca_session_set_plugin_latency(s, (uint32_t)atomic_load(&s->plugin_latency_frames));
         }
     }

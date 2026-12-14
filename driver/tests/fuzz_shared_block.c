@@ -36,7 +36,7 @@ _Atomic(uint32_t) g_safety = SZ_DEFAULT_SAFETY_OFFSET_FRAMES;
 _Atomic(uint32_t) g_latency = 0;
 _Atomic(bool) g_hidden = true;
 _Atomic(uint32_t) g_zero_period = 4096;
-uint64_t g_io_count = 0;
+_Atomic(uint64_t) g_io_count = 0;
 dispatch_semaphore_t g_watch_wake = NULL;
 
 #define CHECK(cond)                                                                    \
@@ -226,7 +226,7 @@ static void check_scalars(sz_shared_block_t *b) {
     const float back = sz_volume_db_to_scalar(db);
     CHECK(back >= 0.0f && back <= 1.0f);
     const uint32_t rate_period = sz_zero_period_for_rate(f64(b->app.hardware_sample_rate_bits));
-    CHECK(rate_period == 1024u || rate_period == 4096u);
+    CHECK(rate_period == 1024u || rate_period == 4096u || rate_period == 8192u || rate_period == 16384u);
 
     atomic_store(&g_app_volume_seq, b->app.volume_seq ^ 1u); /* force adoption */
     sz_volume_poll_app(b);

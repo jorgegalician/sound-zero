@@ -105,7 +105,7 @@ extern _Atomic(bool) g_safety_pending;
 extern _Atomic(uint32_t) g_latency;
 extern _Atomic(bool) g_hidden;
 extern _Atomic(uint32_t) g_zero_period;
-extern uint64_t g_io_count;
+extern _Atomic(uint64_t) g_io_count;
 extern dispatch_semaphore_t g_watch_wake;
 
 extern const Float64 kSzRates[];

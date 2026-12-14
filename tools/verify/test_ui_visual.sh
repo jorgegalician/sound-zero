@@ -61,6 +61,11 @@ if [[ "$MODE" == "render-only" ]]; then
     exit 0
 fi
 
+# Choose by environment, independently of the rendered dimensions or diff.
+if [[ "$(cat "$ACTUAL_DIR/environment.txt")" == "macos15-2x" ]]; then
+    BASELINES="$BASELINES-macos15-2x"
+fi
+
 if [[ "$MODE" == "update" ]]; then
     mkdir -p "$BASELINES"
     rm -f "$BASELINES"/*.png

@@ -211,10 +211,55 @@ static void test_volume_math_clamps_garbage(void) {
     }
 }
 
+static void test_zero_ts_high_host_precision_and_rate_periods(void) {
+    assert(sz_zero_period_for_rate(16000.0) == 1024u);
+    assert(sz_zero_period_for_rate(48000.0) == 4096u);
+    assert(sz_zero_period_for_rate(96000.0) == 8192u);
+    assert(sz_zero_period_for_rate(192000.0) == 16384u);
+    assert(sz_zero_period_for_rate(NAN) == 4096u);
+
+    sz_shared_block_t *blk = calloc(1, sizeof(*blk));
+    assert(blk != NULL);
+    const double tps = 1e9;
+    const double rate = 48000.0;
+    const double tpf = tps / rate; /* 20833.3333... ticks/frame */
+    sz_clock_state_t st = {.free_anchor_host = 1000000, .seed = 1};
+
+    /* Host timestamp > 2^54 where `(double)a_host` would lose the low bits. */
+    const uint64_t base = (1ull << 55) + 12345ull;
+    blk->app.anchor_seq = 2;
+    blk->app.epoch = 1;
+    blk->app.anchor_sample_bits = sz_f64_to_u64(8192.0);
+    blk->app.anchor_host_ticks = base;
+    blk->app.ticks_per_frame_bits = sz_f64_to_u64(tpf);
+    blk->app.clock_heartbeat_ticks = base;
+    const sz_zero_timestamp_t ts1 = sz_clock_compute_zero_timestamp(
+        blk, &st, base + 100000ull, rate, 4096u, tps);
+    assert(ts1.slaved == true);
+    assert(ts1.sample_time == 8192.0);
+    assert(ts1.host_time == base); /* exact 64-bit preservation */
+
+    /* Fractional tick delta rounds to nearest tick instead of truncating toward zero:
+     * anchor at sample 8192 - 1 => zero_sample 8192 is +1 frame = +20833.333... -> +20833;
+     * anchor at sample 8192 - 2 => zero_sample 8192 is +2 frames = +41666.666... -> +41667. */
+    sz_clock_state_t st2 = {.free_anchor_host = 1000000, .seed = 1};
+    blk->app.anchor_sample_bits = sz_f64_to_u64(8190.0);
+    blk->app.anchor_host_ticks = base;
+    blk->app.clock_heartbeat_ticks = base + 50000ull;
+    const sz_zero_timestamp_t ts2 = sz_clock_compute_zero_timestamp(
+        blk, &st2, base + 50000ull, rate, 4096u, tps);
+    assert(ts2.slaved == true);
+    assert(ts2.sample_time == 8192.0);
+    assert(ts2.host_time == base + 41667ull);
+
+    free(blk);
+}
+
 int main(void) {
     test_volume_math_clamps_garbage();
     test_slaved_clock_and_garbage_rejection();
     test_host_range_fallback_tracks_emitted_mode();
+    test_zero_ts_high_host_precision_and_rate_periods();
     test_ring_wraparound_write();
     test_hide_on_crash_and_clean_detach();
     test_block_table_reclamation();

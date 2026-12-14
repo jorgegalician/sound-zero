@@ -18,6 +18,13 @@ static sz_ca_incident_t read_system_ring(sz_ca_session_t *s, int64_t start, uint
     int64_t stop = start + frames;
     if (running && (!s->was_running || end < s->prev_write_end || end - s->prev_write_end > 16384))
         s->settle_frames = (int64_t)s->sample_rate;
+    const bool continuous = running && s->was_running && epoch == s->prev_ring_epoch;
+    const int64_t advance = continuous ? end - s->prev_write_end : 0;
+    if (!continuous) {
+        s->awaiting_first_sample = running && !s->was_running && !(epoch & 1) && oldest < end;
+        s->first_valid_sample = oldest;
+    }
+    s->prev_ring_epoch = epoch;
     s->prev_write_end = end;
     s->was_running = running;
     bool settling = s->settle_frames > 0;
@@ -34,7 +41,12 @@ static sz_ca_incident_t read_system_ring(sz_ca_session_t *s, int64_t start, uint
     }
     atomic_thread_fence(memory_order_acquire);
     const bool reset = (epoch & 1) || atomic_load((_Atomic uint64_t *)&d->ring_epoch) != epoch;
-    const bool invalidated = reset || atomic_load((_Atomic int64_t *)&d->valid_start) > lo;
+    /* A future first write is not a copy invalidated by an overwrite. */
+    const bool invalidated = reset || (hi > lo && atomic_load((_Atomic int64_t *)&d->valid_start) > lo);
+    uint32_t preroll = 0;
+    if (s->awaiting_first_sample && !invalidated && settling && start < s->first_valid_sample)
+        preroll = s->first_valid_sample >= stop ? frames : (uint32_t)(s->first_valid_sample - start);
+    if (stop >= s->first_valid_sample || invalidated || !settling) s->awaiting_first_sample = false;
     if (invalidated) lo = hi = stop;
     uint32_t missing = frames - (uint32_t)(hi - lo);
     if (running) {
@@ -95,6 +107,8 @@ static sz_ca_incident_t read_system_ring(sz_ca_session_t *s, int64_t start, uint
         s->fade_out = 0;
     }
     return (sz_ca_incident_t){
+        .valid_start = oldest, .write_end = end, .preroll_frames = preroll,
+        .writer_advance_frames = advance, .writer_continuous = continuous,
         .output_sample = start, .frames = frames, .margin_frames = end - stop,
         .writer_frames = atomic_load((_Atomic uint32_t *)&d->last_cycle_frames),
         .missing_frames = running ? missing : 0, .ring_epoch = epoch,

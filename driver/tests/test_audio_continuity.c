@@ -74,7 +74,38 @@ static void test_short_gap(void) {
     assert(last == 0.5f);
 }
 
+static void test_future_start(void) {
+    static sz_shared_block_t b;
+    static sz_ca_session_t s;
+    s.block = &b;
+    s.sample_rate = 48000;
+    s.ticks_per_sec = 24000000;
+    float samples[1024] = {0};
+    sz_ring_write_mix(&b, 476, samples, 512);
+    uint64_t entry = mach_absolute_time();
+    for (unsigned i = 0; i < 8; ++i) {
+        sz_ca_incident_t e = read_system_ring(&s, i * 64, 64);
+        assert(e.valid_start == 476 && e.write_end == 988 && !e.invalidated);
+        assert(e.preroll_frames == (i == 7 ? 28 : 64) && e.missing_frames == e.preroll_frames);
+        record_incident(&s, e, entry + i * 32000);
+    }
+    assert(s.startup_missing_frames == 476 && s.invalid_blocks == 8);
+    /* A new hole during settling is not pre-roll, even at a positive margin. */
+    sz_ring_write_mix(&b, 1100, samples, 64);
+    sz_ca_incident_t hole = read_system_ring(&s, 1024, 64);
+    assert(!hole.preroll_frames && !hole.invalidated && hole.missing_frames == 64);
+    record_incident(&s, hole, entry + 8 * 32000);
+    assert(s.last_status.entry_interval_us == 1333 && s.last_status.valid_start == 1100);
+    sz_ring_write_mix(&b, 1164, samples, 64);
+    sz_ca_incident_t next = read_system_ring(&s, 1164, 64);
+    assert(next.writer_continuous && next.writer_advance_frames == 64 && !next.missing_frames);
+    sz_ca_incident_t late = read_system_ring(&s, 1228, 64);
+    assert(late.writer_continuous && late.writer_advance_frames == 0 && late.margin_frames == -64);
+    assert(!late.preroll_frames && late.missing_frames == 64);
+}
+
 int main(void) {
+    test_future_start();
     sz_ca_session_t *s = &session;
     s->block = &block;
     s->sample_rate = 48000;

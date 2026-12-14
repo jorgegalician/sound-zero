@@ -79,6 +79,8 @@ pub(crate) fn build_diagnostics_value(a: &SzApp) -> serde_json::Value {
     let snap = a.controller.snapshot_readonly();
     serde_json::json!({
         "product": "Sound Zero",
+        "build_number": option_env!("SZ_BUILD_NUMBER"),
+        "source_revision": option_env!("SZ_REVISION"),
         "version": env!("CARGO_PKG_VERSION"),
         "control_protocol_version": CONTROL_PROTOCOL_VERSION,
         "revision": a.ui_sync.revision,
@@ -97,6 +99,8 @@ pub(crate) fn build_diagnostics_value(a: &SzApp) -> serde_json::Value {
 pub(crate) fn build_capabilities_value(a: &SzApp) -> serde_json::Value {
     serde_json::json!({
         "product": "Sound Zero",
+        "build_number": option_env!("SZ_BUILD_NUMBER"),
+        "source_revision": option_env!("SZ_REVISION"),
         "app_version": env!("CARGO_PKG_VERSION"),
         "control_protocol_version": CONTROL_PROTOCOL_VERSION,
         "schema_version": sz_model::CURRENT_SCHEMA_VERSION,

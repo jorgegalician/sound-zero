@@ -51,7 +51,7 @@ float sz_volume_db_to_scalar(float db) {
 }
 
 uint32_t sz_zero_period_for_rate(double rate) {
-    return rate < 32000.0 ? 1024u : 4096u;
+    return rate < 32000.0 ? 1024u : rate > 114000.0 ? 16384u : rate > 57000.0 ? 8192u : 4096u;
 }
 
 uint32_t sz_clamp_safety_frames(uint32_t requested) {
@@ -172,18 +172,19 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
     }
 
     if (slaved) {
-        const double now_sample = a_sample + ((double)now_ticks - (double)a_host) / tpf;
-        const double k = floor(now_sample / (double)period);
-        const double zero_sample = k * (double)period;
-        const double host_d = (double)a_host + (zero_sample - a_sample) * tpf;
-        if (isfinite(zero_sample) && zero_sample >= -4.5e15 && zero_sample <= 4.5e15 &&
-            isfinite(host_d) && host_d > 0.0 && host_d < 9.0e18) {
+        const double dt = now_ticks >= a_host ? (double)(now_ticks - a_host) : -(double)(a_host - now_ticks);
+        const double zero_sample = floor((a_sample + dt / tpf) / (double)period) * (double)period;
+        const double delta = round((zero_sample - a_sample) * tpf);
+        const bool ok = isfinite(zero_sample) && zero_sample >= -4.5e15 && zero_sample <= 4.5e15 &&
+                        isfinite(delta) && delta > -4.5e18 && delta < 4.5e18;
+        const uint64_t mag = ok ? (uint64_t)fabs(delta) : 0ull;
+        const bool ok_h = ok && (delta >= 0.0 ? mag <= UINT64_MAX - a_host : a_host > mag);
+        const uint64_t host = ok_h ? (delta >= 0.0 ? a_host + mag : a_host - mag) : 0ull;
+        if (ok_h && host > 0 && host < 9000000000000000000ull) {
             out.sample_time = zero_sample;
-            out.host_time = (uint64_t)host_d;
+            out.host_time = host;
             out.slaved = true;
-        } else {
-            slaved = false;
-        }
+        } else slaved = false;
     }
 
     if (!slaved) {
@@ -323,7 +324,7 @@ void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *buf, ui
                                   (const _Atomic uint32_t *)&slot->gain_bits, memory_order_relaxed))
                             : (protect ? 0.0f : 1.0f);
     _Atomic uint32_t *current = (_Atomic uint32_t *)&slot->current_gain_bits;
-    float level = mine ? sz_volume_from_bits(atomic_load(current)) : gain;
+    float level = mine ? sz_volume_from_bits(atomic_load_explicit(current, memory_order_relaxed)) : gain;
     float peak_l = 0.0f;
     float peak_r = 0.0f;
     for (uint32_t f = 0; f < frames; ++f) {
@@ -337,7 +338,7 @@ void sz_client_apply(sz_client_slot_t *slot, uint32_t generation, float *buf, ui
         if (fabsf(l) > peak_l) peak_l = fabsf(l); /* the app's own level; `>` skips every NaN */
         if (fabsf(r) > peak_r) peak_r = fabsf(r); /* (fmaxf returns NaN for signalling NaNs) */
     }
-    atomic_store(current, sz_volume_to_bits(level));
+    atomic_store_explicit(current, sz_volume_to_bits(level), memory_order_relaxed);
     raise_peak_bits(&slot->peak_left_bits, peak_l);
     raise_peak_bits(&slot->peak_right_bits, peak_r);
 }

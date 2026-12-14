@@ -1,0 +1,13 @@
+mode	source	client	output	load	trial	valid	safety	median_frames	added_ms	late_reads	source_gaps	input_gaps	skips	repeats	drift	silence	polarity	interior	level	unmatched	unlocked	recurrence
+A	direct	64	64	idle	0	True	-	189.978	0.0	-	0	0	0	0	0	0	0	0	0	0	0	-
+A	direct	64	64	spikes	0	True	-	190.076	0.0	-	0	0	0	0	0	0	0	0	0	0	0	-
+A	direct	64	64	load80	0	True	-	189.988	0.0	-	0	0	0	0	0	0	0	0	0	0	0	-
+B	virtual	64	32	idle	0	True	96	262.116	1.5029	0	0	0	0	0	0	0	0	0	31	0	0	-
+B	virtual	64	32	spikes	0	True	96	262.134	1.5012	0	0	0	0	0	0	0	0	0	31	0	0	-
+B	virtual	64	32	load80	0	True	96	262.224	1.5049	0	0	0	0	0	0	0	0	0	31	0	0	-
+C	virtual	64	32	idle	0	True	96	262.224	1.5051	0	0	0	0	0	0	0	0	0	31	0	0	-
+C	virtual	64	32	spikes	0	True	96	262.214	1.5029	0	0	0	0	0	0	0	0	0	31	0	0	-
+C	virtual	64	32	load80	0	True	96	262.344	1.5074	0	0	0	0	0	0	0	0	0	31	0	0	-
+D	virtual	64	32	idle	0	True	96	262.192	1.5045	0	0	0	0	0	0	0	0	0	231586	0	0	-
+D	virtual	64	32	spikes	0	True	96	262.174	1.502	0	0	0	0	0	0	0	0	0	231586	0	0	-
+D	virtual	64	32	load80	0	True	96	262.396	1.5085	0	0	0	0	0	0	0	0	0	231586	0	0	-

@@ -53,6 +53,11 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 /tmp/sound_zero_continuity
 rm -f /tmp/sound_zero_continuity
 python3 -B tools/verify/test_soak_counters.py
+python3 -B tools/verify/test_crackle.py
+clang -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    tools/verify/test_rme.c -framework CoreAudio -framework CoreFoundation -o /tmp/sound_zero_rme
+/tmp/sound_zero_rme
+rm -f /tmp/sound_zero_rme
 
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I driver/include -I driver/src \

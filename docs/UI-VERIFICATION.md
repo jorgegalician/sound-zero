@@ -114,3 +114,8 @@ Example `routes --json` entry:
   "gain_db": -6
 }
 ```
+
+On macOS 15 with a 2× main screen the native renderer uses the separate
+`baselines-macos15-2x` set reviewed from clean commit `cdb1026` on 15.7.9.
+The choice uses the OS and screen before rendering. Resizing the images would
+change text rasterization. Both environments use the same strict pixel test.

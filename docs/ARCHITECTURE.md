@@ -30,6 +30,13 @@
 
 The version 3 shared block publishes a contiguous valid interval and a ring epoch. The producer invalidates old slots before reuse. The consumer rechecks the interval and epoch after copying atomically and conceals a failed read without waiting. The clock holds a coherent recent anchor across a busy publication and preserves timestamp order within a seed.
 
+The controller chooses the initial virtual safety request once the actual hardware
+block and native safety are known. At 48 kHz on a 32-frame USB output the
+[phase allowance](DECISIONS.md#d25-budget-for-asynchronous-producer-phase-on-short-usb-blocks-amends-d20-and-d24)
+can raise the learned minimum within 96 frames. The hardware callback never
+waits for the writer. Incident snapshots retain the committed range, write
+advance, initial prefix and callback spacing without recording samples.
+
 The controller owns the only mutable application state. When an app attenuation exists, a session worker receives volume snapshots, resolves new client identities independently of the UI, and writes generation-tagged gains. It never drains peaks. The controller joins it before detaching shared memory. See D20 for operational limits.
 
 ## 2. Crate & module DAG (strict downward-only dependencies)
@@ -98,7 +105,7 @@ Every guideline is implemented as runnable code in this repository from commit 1
 | Stage | Goal | Proof |
 |---|---|---|
 | **0** | 7-layer factory, specs, `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine`, `sz-sim`, `sz-ffi`, TLA+/Z3 proofs, driver/app skeletons | `./tools/gate.sh` green end-to-end |
-| **1** | Minimal `SoundZero.driver` + CLI audio runner: system sound flows end-to-end with clock following & hide-on-crash | Added latency `<= 2.0 ms` @ 64 frames (Z3 Proof 4; loopback probe planned); `kill -9` restores output `<= 2 s`; 30 min 0 dropouts (`tools/verify/test_soak_live.py`: -60 dBFS tone through the driver, fails on any late callback, stalled callbacks, non-ACTIVE state, recovery event or missing tone; `--passive` watches daily listening instead; passed 2026-12-12: 30 min on built-in speakers, 64 frames, 0 dropouts, tone on the meter in 305/305 samples; not yet on an audio interface) |
+| **1** | Minimal `SoundZero.driver` + CLI audio runner: system sound flows end-to-end with clock following & hide-on-crash | Added latency `<= 2.0 ms` @ 64 frames (Z3 Proof 4; [loopback probe](RME-BENCH.md)); `kill -9` restores output `<= 2 s`; 30 min 0 dropouts (`tools/verify/test_soak_live.py`: -60 dBFS tone through the driver, fails on any late callback, stalled callbacks, non-ACTIVE state, recovery event or missing tone; `--passive` watches daily listening instead; passed 2026-12-12: 30 min on built-in speakers, 64 frames, 0 dropouts, tone on the meter in 305/305 samples; [Babyface investigation](RME-RESULTS.md)) |
 | **2** | Resilience & hardware inputs + secondary output pairs on one interface | Scripted unplug, rate-change, sleep/wake, `coreaudiod` restart + tone-routing proofs |
 | **3** | Native AU + MIT VST3 plug-in hosting, out-of-process scan, safe-mode blocklist, preset save/recall | Tone through plug-in verifies gain/state; crash-plugin test passes I7 |
 | **4** | Native macOS SwiftUI overhaul (menu-bar popover + compact horizontal signal-flow workspace, adaptive Light/Dark) + `AppIntents` Shortcuts | Accessibility/VoiceOver audit: `swift tools/verify/ax_audit.swift` opens the real panel, expands every row and Settings, and fails on any control without a spoken name, or any pressable/adjustable element under a role VoiceOver cannot announce (needs an unlocked screen; passed 2026-12-12, 18 controls, after the volume slider moved from AXUnknown to a real AXSlider). UI policy tests (`test_app_policies.sh`) replaced snapshot tests when D12 moved the UI to the menu-bar panel |

@@ -34,9 +34,6 @@ impl LiveController {
             !self.state.app_volumes.is_empty(),
         )?;
         sess.update_gains(&self.state);
-        if self.claim_output {
-            self.health.claim_failed = !sess.claim_system_output(self.restore);
-        }
         let actual_t = sess.telemetry();
         self.health.channels = actual_t.output_channel_count;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -61,6 +58,15 @@ impl LiveController {
         }
         let (default_init, min_safety) =
             safety_for_rate(actual_t.buffer_frames, is_wireless, actual_sr);
+        let usb = devices.iter().any(|d| {
+            d.uid == device_uid.as_str() && d.transport == crate::transport::Transport::Usb
+        });
+        let min_safety = min_safety.max(usb_reserve(
+            usb && !is_wireless,
+            actual_t.buffer_frames,
+            actual_sr.hz(),
+            actual_t.hardware_safety_frames,
+        ));
         let seeded = self
             .state
             .learned_safety_offsets
@@ -80,6 +86,9 @@ impl LiveController {
         let (main, max) = self.plugins.path_latency(&self.state, self.health.channels);
         self.health.main_latency = main;
         sess.set_plugin_latency(max);
+        if self.claim_output {
+            self.health.claim_failed = !sess.claim_system_output(self.restore);
+        }
         self.active_uid = Some(device_uid.clone());
         self.last_callbacks = 0;
 
@@ -87,5 +96,43 @@ impl LiveController {
         self.session = Some(sess);
         self.configure_session_volume(devices, device_uid.as_str());
         Ok(())
+    }
+}
+
+/// At entry the output target is H + device safety frames ahead. Reading
+/// the whole block needs another H frames. A busy producer may use its
+/// entire cycle. Leave eight frames for dispatch jitter within the 2 ms budget.
+fn usb_reserve(usb: bool, frames: u32, hz: u32, hardware_safety: u64) -> u32 {
+    if !usb || frames != 32 || hz != 48_000 || hardware_safety == 0 {
+        return 0;
+    }
+    let safety = u32::try_from(hardware_safety).unwrap_or(u32::MAX);
+    (2 * frames + 8).saturating_add(safety).min(96)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_usb_quantum_covers_busy_writer_at_every_block_phase() {
+        let floor = usb_reserve(true, 32, 48_000, 24);
+        assert_eq!(floor, 96);
+        // Output [0,32) is consumed at -56. Last needed producer block
+        // starts anywhere from -32 through +31 for a 64-frame producer.
+        for start in -32_i64..=31 {
+            let committed = start - i64::from(floor) + 8;
+            assert!(committed <= -56);
+        }
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(48), floor);
+        for _ in 0..SafetyOffsetTuner::STABLE_CALLBACKS_BEFORE_TIGHTEN {
+            tuner.on_clean_callback();
+        }
+        assert_eq!(tuner.current().frames(), floor);
+        assert_eq!(usb_reserve(true, 32, 48_000, u64::MAX), 96);
+        assert_eq!(usb_reserve(true, 32, 48_000, 0), 0);
+        assert_eq!(usb_reserve(false, 32, 48_000, 24), 0);
+        assert_eq!(usb_reserve(true, 64, 48_000, 24), 0);
+        assert_eq!(usb_reserve(true, 32, 96_000, 24), 0);
     }
 }

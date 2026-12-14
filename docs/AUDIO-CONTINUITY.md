@@ -2,6 +2,26 @@
 
 Install the app and driver together from the same package. Save playback work before installing because Core Audio restarts. The standard gate builds and checks the package without installing it or changing the default output.
 
+## Mark a crackle without recording audio
+
+Run `python3 tools/verify/mark_crackle.py --out ~/Desktop/SZ-incidents` before
+a session. Press Return each time you hear something. Alternatively send
+`kill -USR1 PID` using the printed PID from another terminal or a shortcut.
+Wait for the save message before stopping with Ctrl-C. The default window
+is 20 seconds before the mark and five seconds after it. Set `--before` and
+`--after` to adjust. A mark records when the input arrived, including human
+reaction time. Reports are local, created with mode 0600 and contain no audio,
+project data, plugin names, paths, device IDs or process list.
+
+The recorder queries status roughly once per second, refreshes the 128-event
+history every five seconds and reads it again around each mark. It keeps recent
+samples in memory. An unavailable service, evictions, long queries and gaps
+between snapshots limit coverage. `load_1m` gives coarse machine load, not a
+per-callback CPU measurement. The incident timeline requires build 35 or newer.
+Packaged builds made with the updated build script report their build number
+and source revision in diagnostics and capabilities. A dirty suffix means
+local edits were present. Preserve the signed executable when exact identity matters.
+
 ## If you hear a crackle in Live
 
 1. Note the local time to the nearest second. Finish the take, then open Sound Zero → Settings → **Export JSON…** as soon as possible, before quitting Sound Zero. The equivalent terminal command is `szctl diagnostics > ~/Desktop/sound-zero-diagnostics.json`.
@@ -14,6 +34,8 @@ Monitoring starts automatically. The timeline contains timing and counters only.
 
 The last 128 records survive hardware reopens in the same process. `unix_us` estimates callback entry time in microseconds since the Unix epoch. Use `session_id` and `callback` for ordering. Continuous similar faults are sampled at most once per 250 ms, with changes in stream, safety, ring epoch, clock or overload counts also recorded. `dropped` counts records lost to a full producer queue and `evicted` counts older records displaced from history.
 
+- `valid_start` and `write_end` delimit the observed ring interval. `writer_advance_frames` is the change in write end since the previous hardware read in a continuous epoch. Zero means no newly committed frames. Null means no comparable previous read. `entry_interval_us` is the elapsed time between hardware callback entries.
+- `preroll_frames` identifies the prefix before the first observed valid write after a stopped stream. It remains in the raw missing counters. A new gap in the first second is still a fault even when tuning is suspended.
 - A negative `margin_frames` with missing frames indicates a short write at read time. A nonnegative margin with missing frames suggests a hole, overwrite or reset. Check `read_invalidated`, `ring_epoch`, `settling` and the virtual writer's `writer_frames` against the hardware callback's `frames`.
 - `output_gap_frames` is the signed jump from the expected hardware sample. `slack_us` is the time left at the end of rendering. A negative value means the callback finished after its target. Add `render_us` to estimate the time available on entry. `render_overrun` means rendering took longer than a block.
 - Compare changes in `virtual_overloads` and `hardware_overloads`. Core Audio reports these asynchronously. A null virtual count means the listener was unavailable. Clean counters cannot rule out a glitch already present in the samples received from Live.
@@ -32,7 +54,7 @@ Use `szctl status --json` for read-only telemetry. The human-readable status giv
 
 ## RME Babyface benchmark
 
-Use the direct RME driver as the reference for Sound Zero's resilience. [RME's engineering notes](https://forum.rme-audio.de/viewtopic.php?id=43698) describe delays during CPU spikes at playback start and changes to safety offsets. Use those scenarios to design independent tests of Sound Zero's extra handoff between the virtual device and the hardware callback.
+See the [automated loopback procedure](RME-BENCH.md) and [hardware investigation](RME-RESULTS.md). Use the direct RME driver as the reference for Sound Zero's resilience. [RME's engineering notes](https://forum.rme-audio.de/viewtopic.php?id=43698) describe delays during CPU spikes at playback start and changes to safety offsets. Use those scenarios to design independent tests of Sound Zero's extra handoff between the virtual device and the hardware callback.
 
 1. On the same Mac and Babyface, replay a fixed Live project with an armed, monitored input. Start at 48 kHz and 64 frames. Record the macOS, Live, RME driver and Sound Zero versions, the actual buffer sizes, RME safety setting, routing and plug-ins.
 2. Compare equal-duration runs of direct RME output and Sound Zero in global bypass feeding the same RME outputs. Keep the input, project and hardware settings fixed. Repeat with the usual Sound Zero chain and report its processing cost separately.

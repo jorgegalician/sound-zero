@@ -78,7 +78,8 @@ OSStatus sz_clients_remove(AudioObjectID dev, const AudioServerPlugInClientInfo 
 
 void sz_clients_process_output(UInt32 client_id, float *interleaved_stereo, UInt32 frames) {
     for (uint32_t i = 0; i < SZ_MAX_CLIENTS; ++i) {
-        if (atomic_load_explicit(&g_clients[i].client_id, memory_order_acquire) != client_id) continue;
+        if (atomic_load_explicit(&g_clients[i].client_id, memory_order_relaxed) != client_id) continue;
+        atomic_thread_fence(memory_order_acquire);
         uint32_t slot = 0;
         sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
         if (blk) {

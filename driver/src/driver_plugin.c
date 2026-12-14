@@ -20,7 +20,7 @@ _Atomic(uint32_t) g_safety = SZ_DEFAULT_SAFETY_OFFSET_FRAMES;
 _Atomic(uint32_t) g_latency = 0;
 _Atomic(bool) g_hidden = true;
 _Atomic(uint32_t) g_zero_period = 4096;
-uint64_t g_io_count = 0;
+_Atomic(uint64_t) g_io_count = 0;
 dispatch_semaphore_t g_watch_wake = NULL;
 
 static _Atomic(uint32_t) g_ref_count = 1;
@@ -214,9 +214,8 @@ static OSStatus sz_start_io(AudioServerPlugInDriverRef d, AudioObjectID dev, UIn
     (void)d; (void)cid;
     if (dev != SZ_OBJ_DEVICE) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&g_mutex);
-    const bool first = (g_io_count == 0);
+    const bool first = (atomic_fetch_add_explicit(&g_io_count, 1, memory_order_release) == 0);
     if (first) atomic_store(&g_clock_reanchor, mach_absolute_time());
-    g_io_count += 1;
     pthread_mutex_unlock(&g_mutex);
     if (first) {
         uint32_t slot = 0;
@@ -232,7 +231,9 @@ static OSStatus sz_stop_io(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt
     (void)d; (void)cid;
     if (dev != SZ_OBJ_DEVICE) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&g_mutex);
-    const bool stopped = (g_io_count > 0 && --g_io_count == 0);
+    const uint64_t cur = atomic_load_explicit(&g_io_count, memory_order_relaxed);
+    const bool stopped = (cur == 1);
+    if (cur > 0) atomic_store_explicit(&g_io_count, cur - 1, memory_order_release);
     pthread_mutex_unlock(&g_mutex);
     if (stopped) {
         uint32_t slot = 0;

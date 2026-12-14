@@ -372,6 +372,11 @@ struct VisualSnapshotsMain {
 
         do {
             try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+            let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+            let scale = Int(NSScreen.main?.backingScaleFactor ?? 1)
+            try "macos\(major)-\(scale)x".write(
+                to: outDir.appendingPathComponent("environment.txt"), atomically: true, encoding: .utf8
+            )
             VisualHarness.registerBundledFonts(root: root)
             for spec in VisualHarness.specs() {
                 let dst = outDir.appendingPathComponent("\(spec.name).png")

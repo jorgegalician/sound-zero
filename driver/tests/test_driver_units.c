@@ -25,7 +25,7 @@ _Atomic(uint32_t) g_safety = SZ_DEFAULT_SAFETY_OFFSET_FRAMES;
 _Atomic(uint32_t) g_latency = 0;
 _Atomic(bool) g_hidden = true;
 _Atomic(uint32_t) g_zero_period = 4096;
-uint64_t g_io_count = 0;
+_Atomic(uint64_t) g_io_count = 0;
 dispatch_semaphore_t g_watch_wake = NULL;
 
 /* Mock HAL host that records `PropertiesChanged` notifications. */

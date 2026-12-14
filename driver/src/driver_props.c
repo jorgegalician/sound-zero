@@ -1,7 +1,7 @@
 /*
  * Sound Zero — CoreAudio AudioServerPlugIn property handlers (`kObjPlugIn`, `kObjDevice`,
  * `kObjStream`).
- * Thread: HAL property threads (reads atomics or `g_mutex`-guarded `g_io_count`).
+ * Thread: HAL property threads (lock-free atomics).
  */
 
 #include "driver_internal.h"
@@ -113,12 +113,8 @@ static OSStatus get_device_prop(const AudioObjectPropertyAddress *a, sz_prop_out
     case kAudioDevicePropertyDeviceIsAlive:
     case kAudioDevicePropertyDeviceCanBeDefaultDevice:
     case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: return out_u32(out, 1u);
-    case kAudioDevicePropertyDeviceIsRunning: {
-        pthread_mutex_lock(&g_mutex);
-        UInt32 v = g_io_count > 0 ? 1u : 0u;
-        pthread_mutex_unlock(&g_mutex);
-        return out_u32(out, v);
-    }
+    case kAudioDevicePropertyDeviceIsRunning:
+        return out_u32(out, atomic_load_explicit(&g_io_count, memory_order_acquire) > 0 ? 1u : 0u);
     case kAudioDevicePropertySafetyOffset:
         return out_u32(out, (a->mScope == kAudioObjectPropertyScopeInput) ? 0u : atomic_load(&g_safety));
     case kAudioDevicePropertyNominalSampleRate: {

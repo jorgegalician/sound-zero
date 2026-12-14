@@ -73,6 +73,7 @@ pub struct SessionTelemetry {
     pub min_slack_us: u64,
     pub margin_histogram: [u64; 16],
     pub driver_sample_rate: f64,
+    pub hardware_safety_frames: u64,
     pub session_id: u64,
     pub recovery_count: u64,
     pub total_missing_frames: u64,
