@@ -48,6 +48,9 @@ static const AudioObjectPropertyAddress dev_addrs[8] = {
          kAudioObjectPropertyElementMain},
     };
 
+static const AudioObjectPropertyAddress overload_addr = {
+    kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+
 void sz_ca_install_listeners(sz_ca_session_t *s) {
     if (!s || s->listeners_installed) return;
     dispatch_queue_attr_t qattr = dispatch_queue_attr_make_with_qos_class(
@@ -81,6 +84,16 @@ void sz_ca_install_listeners(sz_ca_session_t *s) {
     }
     s->virtual_device_id = sz_ca_find_device_by_uid(SZ_DEVICE_UID);
     if (s->virtual_device_id != kAudioObjectUnknown) {
+        s->virtual_overload_block = Block_copy(^(UInt32 count, const AudioObjectPropertyAddress *addrs) {
+            (void)addrs;
+            atomic_fetch_add_explicit(&s->virtual_overloads, count, memory_order_relaxed);
+        });
+        if (s->virtual_overload_block &&
+            AudioObjectAddPropertyListenerBlock(s->virtual_device_id, &overload_addr,
+                                                 s->listener_queue, s->virtual_overload_block) != noErr) {
+            Block_release(s->virtual_overload_block);
+            s->virtual_overload_block = NULL;
+        }
         s->volume_listener_block =
             Block_copy(^(UInt32 n_addrs, const AudioObjectPropertyAddress *addrs) {
                 (void)n_addrs;
@@ -119,11 +132,18 @@ void sz_ca_remove_listeners(sz_ca_session_t *s) {
         (void)AudioObjectRemovePropertyListenerBlock(
             s->virtual_device_id, &va, s->listener_queue, s->volume_listener_block);
     }
+    if (s->virtual_overload_block)
+        (void)AudioObjectRemovePropertyListenerBlock(s->virtual_device_id, &overload_addr,
+                                                      s->listener_queue, s->virtual_overload_block);
     /* Drain any in-flight/queued listener invocations on the serial queue before `free(s)`. */
     if (s->listener_queue) {
         dispatch_sync(s->listener_queue, ^{});
         dispatch_release(s->listener_queue);
         s->listener_queue = NULL;
+    }
+    if (s->virtual_overload_block) {
+        Block_release(s->virtual_overload_block);
+        s->virtual_overload_block = NULL;
     }
     if (s->volume_listener_block) {
         Block_release(s->volume_listener_block);

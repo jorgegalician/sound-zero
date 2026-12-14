@@ -248,7 +248,14 @@ fn szctl_exercises_capabilities_routing_gains_mirror_monitor_presets_wait_and_er
     );
 
     stop.store(true, Ordering::Relaxed);
-    let _ = host.join();
+    host.join()
+        .map_err(|_| "isolated control host panicked")??;
+    let saved = std::fs::read(data_dir.join("state.json")).map_err(|e| e.to_string())?;
+    let fixture: Value = serde_json::from_slice(&saved).map_err(|e| e.to_string())?;
+    assert_eq!(
+        fixture.pointer("/outputs/0/monitor_mode"),
+        Some(&json!("side"))
+    );
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

@@ -142,7 +142,7 @@ pub(crate) enum UiCommand {
 
 /// Where `state.json` lives. Unit tests get a per-process temp dir so a test that dispatches a
 /// command can never overwrite the user's real state.
-fn state_dir() -> PathBuf {
+pub(crate) fn state_dir() -> PathBuf {
     #[cfg(test)]
     {
         std::env::temp_dir().join(format!("sound-zero-ffi-test-{}", std::process::id()))
@@ -153,15 +153,7 @@ fn state_dir() -> PathBuf {
     }
 }
 
-pub(crate) fn state_file_path() -> PathBuf {
-    state_dir().join("state.json")
-}
-
-pub(crate) fn load_persisted_state() -> Result<AppState, String> {
-    load(&state_file_path())
-}
-
-fn load(path: &std::path::Path) -> Result<AppState, String> {
+pub(crate) fn load(path: &std::path::Path) -> Result<AppState, String> {
     match fs::read_to_string(path) {
         Ok(raw) => deserialize_and_migrate(&raw)
             .map_err(|e| format!("Settings could not be loaded ({e:?}). Original left untouched.")),
@@ -170,10 +162,9 @@ fn load(path: &std::path::Path) -> Result<AppState, String> {
     }
 }
 
-pub(crate) fn persist_state(state: &AppState) -> Result<(), String> {
-    let dst = state_file_path();
-    let dir = state_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Cannot create settings directory: {e}"))?;
+pub(crate) fn persist_state(dir: &std::path::Path, state: &AppState) -> Result<(), String> {
+    let dst = dir.join("state.json");
+    fs::create_dir_all(dir).map_err(|e| format!("Cannot create settings directory: {e}"))?;
     // Refuse to replace an unreadable or newer schema, including on clean quit.
     load(&dst)?;
     let json = serialize_state(state).map_err(|e| format!("Invalid settings: {e:?}"))?;

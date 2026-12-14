@@ -100,6 +100,18 @@ typedef struct sz_chan_map {
     uint32_t stride;
 } sz_chan_map_t;
 
+/* Internal app ABI only. The IOProc publishes completed records to one control reader. */
+enum { SZ_INCIDENT_CAPACITY = 128 };
+typedef struct sz_ca_incident {
+    uint64_t host_ticks, callback, render_us, ring_epoch, clock_resets;
+    uint64_t hardware_overloads, virtual_overloads;
+    int64_t output_sample, output_gap_frames, margin_frames, slack_us;
+    uint32_t frames, writer_frames, missing_frames, applied_safety, requested_safety;
+    uint32_t running, settling, invalidated, invalid_output, render_overrun, deadline_miss;
+    uint32_t clock_restarted;
+} sz_ca_incident_t;
+_Static_assert(sizeof(sz_ca_incident_t) == 136, "incident ABI");
+
 typedef struct sz_ca_session {
     /* Shared memory link (`sz_mach_link.c`) */
     sz_shared_block_t *block;
@@ -120,6 +132,7 @@ typedef struct sz_ca_session {
     dispatch_queue_t listener_queue;
     AudioObjectPropertyListenerBlock listener_block;
     AudioObjectPropertyListenerBlock volume_listener_block;
+    AudioObjectPropertyListenerBlock virtual_overload_block;
     bool is_wireless;
     double sample_rate;
     uint32_t buffer_frames;
@@ -147,6 +160,7 @@ typedef struct sz_ca_session {
     int64_t next_sample;
     bool had_sample;
     float last_l, last_r;
+    float resume_l, resume_r;
     unsigned fade_in, fade_out;
     bool was_running;
     int64_t prev_write_end;
@@ -171,7 +185,12 @@ typedef struct sz_ca_session {
     _Atomic(uint64_t) deadline_misses;
     _Atomic(uint64_t) min_slack_us;
     _Atomic(uint64_t) margin_histogram[16];
-    _Atomic(uint32_t) shortfall;
+    _Atomic(uint64_t) shortfall; /* applied safety in high half, max deficit in low half */
+    _Atomic(uint64_t) virtual_overloads;
+    _Atomic(uint64_t) incident_write, incident_read, incident_drops;
+    sz_ca_incident_t incidents[SZ_INCIDENT_CAPACITY];
+    bool previous_fault;
+    sz_ca_incident_t last_status; /* IOProc only */
     _Atomic(uint64_t) callbacks;
     _Atomic(uint64_t) late_callbacks;
     _Atomic(uint64_t) silent_frames;
@@ -250,6 +269,8 @@ void sz_ca_session_set_plugin_latency(sz_ca_session_t *session, uint32_t plugin_
 uint32_t sz_ca_session_take_shortfall(sz_ca_session_t *s);
 uint32_t sz_ca_session_take_world_events(sz_ca_session_t *session);
 void sz_ca_session_snapshot_telemetry(const sz_ca_session_t *session, sz_ca_telemetry_t *out);
+uint32_t sz_ca_session_incidents(sz_ca_session_t *s, sz_ca_incident_t *out, uint32_t capacity,
+                                 bool consume, uint64_t *drops);
 void sz_ca_install_stop_signals(void);
 bool sz_ca_stop_requested(void);
 

@@ -86,6 +86,15 @@ enum BidirectionalSuite {
         if let caps = runJson(bin: szctlBin, sock: sock, ["capabilities"]) {
             check((caps["control_protocol_version"] as? Int) == 2, "capabilities reports control protocol v2")
         }
+        if let cli = runJson(bin: szctlBin, sock: sock, ["diagnostics"]),
+           let data = store.exportDiagnosticsJson()?.data(using: .utf8),
+           let ui = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let timeline = ui["audio_timeline"] as? NSDictionary {
+            check((timeline["events"] as? [Any])?.isEmpty == true, "unclaimed app has no audio events")
+            check(timeline == cli["audio_timeline"] as? NSDictionary, "Settings and szctl export the same timeline")
+        } else {
+            check(false, "diagnostic exports include the audio timeline")
+        }
         if let stateResp = runJson(bin: szctlBin, sock: sock, ["state"]),
            let st = stateResp["state"] as? [String: Any] {
             check((st["global_bypass"] as? Bool) == true, "CLI observes UI global bypass")

@@ -43,6 +43,7 @@ pub struct LiveController {
     tuner: SafetyOffsetTuner,
     last_callbacks: u64,
     health: health::Health,
+    incidents: incidents::IncidentHistory,
     last_error: Option<String>,
     last_reconcile_attempt: Option<Instant>,
     sleeping: bool,
@@ -73,6 +74,7 @@ impl LiveController {
             tuner: SafetyOffsetTuner::new(initial, min_safety),
             last_callbacks: 0,
             health: health::Health::default(),
+            incidents: incidents::IncidentHistory::default(),
             last_error: None,
             last_reconcile_attempt: None,
             sleeping: false,
@@ -230,7 +232,9 @@ impl LiveController {
         self.refresh_latency();
         if let Some(ref mut sess) = self.session {
             let flags = sess.take_world_events();
-            let t = sess.telemetry();
+            let t = self.health.totals(sess.telemetry());
+            self.incidents
+                .collect(sess, self.active_uid.as_ref(), &t, true);
             let reopen_reason = if self.health.wrong_rate(&t) {
                 Some("virtual and hardware rates disagree -> reopening")
             } else if self.health.stalled(&t) {
@@ -320,6 +324,8 @@ impl LiveController {
 pub mod apps;
 #[path = "controller_health.rs"]
 mod health;
+#[path = "controller_incidents.rs"]
+pub mod incidents;
 #[path = "controller_open.rs"]
 mod open;
 #[path = "controller_volume.rs"]

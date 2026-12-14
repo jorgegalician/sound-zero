@@ -8,6 +8,8 @@ Status: **v1 baseline locked (2026-12-08)**
 
 It is built from commit 1 around a 7-layer deterministic verification architecture and a native macOS SwiftUI overhaul.
 
+**Driver performance north star.** Match the resilience of direct RME Babyface playback and recording in Ableton Live. Aim for zero additional dropouts under the same workload while keeping the I4 latency and clock guarantees. Study RME's published engineering notes and measure both paths on the same hardware. The [RME Babyface benchmark](AUDIO-CONTINUITY.md#rme-babyface-benchmark) defines how to evaluate progress. Hardware parity remains unverified.
+
 ## 2. Non-negotiable invariants
 
 Every invariant is enforced by at least one automated check (type system, static check, test, formal model, or deterministic simulation). A change that weakens an invariant is rejected.

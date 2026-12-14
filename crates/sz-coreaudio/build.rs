@@ -5,6 +5,7 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc/sz_ca_listeners.c");
     println!("cargo:rerun-if-changed=csrc/sz_ca_engine.c");
     println!("cargo:rerun-if-changed=csrc/sz_ca_ring.h");
+    println!("cargo:rerun-if-changed=csrc/sz_ca_incidents.h");
     println!("cargo:rerun-if-changed=csrc/sz_ca_volume.c");
     println!("cargo:rerun-if-changed=csrc/sz_ca_clients.c");
     println!("cargo:rerun-if-changed=../../driver/include/sz_shared_layout.h");

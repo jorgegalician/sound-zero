@@ -3,12 +3,76 @@
 #include "sz_ca_bridge.h"
 #include <string.h>
 #include "sz_ca_ring.h"
+#include "sz_ca_incidents.h"
 #include "sz_plugin_abi.h"
 #include <assert.h>
 #include <math.h>
 
 static sz_shared_block_t block;
 static sz_ca_session_t session;
+
+static void test_incidents(void) {
+    sz_ca_session_t *s = &session;
+    s->ticks_per_sec = 24000000;
+    sz_ca_incident_t event = read_system_ring(s, 1024, 64);
+    assert(event.missing_frames == 64 && event.margin_frames == -64 && event.writer_frames == 512);
+    assert(event.running && !event.settling && !event.invalidated);
+    uint64_t entry = mach_absolute_time();
+    record_incident(s, event, entry);
+    record_incident(s, event, entry + 100);
+    uint64_t drops = 0;
+    sz_ca_incident_t out[2];
+    assert(sz_ca_session_incidents(s, out, 2, false, &drops) == 1 && drops == 0);
+    assert(out[0].margin_frames == -64 && out[0].missing_frames == 64);
+    assert(sz_ca_session_incidents(s, out, 2, true, &drops) == 1);
+    assert(sz_ca_session_incidents(s, out, 2, true, &drops) == 0);
+    event = read_system_ring(s, 960, 64);
+    record_incident(s, event, entry + 200);
+    assert(sz_ca_session_incidents(s, out, 2, true, &drops) == 0);
+    ++s->virtual_overloads;
+    record_incident(s, event, entry + 300);
+    invalid_output(s, entry + 400);
+    assert(sz_ca_session_incidents(s, out, 2, true, &drops) == 2);
+    assert(out[0].virtual_overloads == 1 && !out[0].hardware_overloads && out[1].invalid_output);
+    for (unsigned i = 0; i <= SZ_INCIDENT_CAPACITY; ++i) {
+        ++s->overloads;
+        record_incident(s, event, entry + 500 + i);
+    }
+    assert(sz_ca_session_incidents(s, out, 2, true, &drops) == 2 && drops == 1);
+    assert(out[0].hardware_overloads == 1 && out[1].hardware_overloads == 2);
+    assert(sz_ca_session_incidents(s, out, 2, false, &drops) == 2 && out[0].hardware_overloads == 3);
+}
+
+static void test_short_gap(void) {
+    sz_ca_session_t *s = &session;
+    float stereo[128];
+    for (unsigned i = 0; i < 128; ++i) stereo[i] = (i & 1) ? -0.5f : 0.5f;
+    for (unsigned gap = 1; gap <= 32; ++gap) {
+        sz_ring_write_mix(&block, 1024, stereo, 64);
+        read_system_ring(s, 1024, 64);
+        sz_ring_write_mix(&block, 1088 + gap, stereo, 64);
+        read_system_ring(s, 1088, 64);
+        for (unsigned i = 1; i < 64; ++i) {
+            assert(fabsf(s->sys_l[i] - s->sys_l[i-1]) <= 0.5f / 32);
+            assert(s->sys_r[i] == -s->sys_l[i]);
+        }
+        assert(s->sys_l[63] == 0.5f);
+    }
+    /* A short tail miss, then a 32-frame recovery spanning two 16-frame callbacks. */
+    sz_ring_write_mix(&block, 2048, stereo, 63);
+    read_system_ring(s, 2048, 64);
+    float last = s->sys_l[63];
+    assert(last == 0.5f * 31 / 32);
+    sz_ring_write_mix(&block, 2111, stereo, 64);
+    for (unsigned part = 0; part < 2; ++part) {
+        read_system_ring(s, 2112 + part * 16, 16);
+        for (unsigned i = 0; i < 16; ++i) {
+            assert(s->sys_l[i] >= last && s->sys_l[i] - last <= 0.5f / 32);
+            last = s->sys_l[i];
+        }
+    }
+    assert(last == 0.5f);
+}
 
 int main(void) {
     sz_ca_session_t *s = &session;
@@ -56,6 +120,20 @@ int main(void) {
     sz_ring_write_mix(&block, 512, samples, 512);
     read_system_ring(s, 512, 512);
     assert(s->active_callbacks == clean + 1);
+
+    test_incidents();
+    /* A delayed acknowledgement must not charge the same late block twice. */
+    block.app.requested_safety_frames = block.driver.applied_safety_frames = 96;
+    read_system_ring(s, 1024, 64);
+    block.app.requested_safety_frames = 176;
+    read_system_ring(s, 1088, 64);
+    block.driver.applied_safety_frames = 176;
+    assert(take_current_shortfall(s) == 0);
+    read_system_ring(s, 1024, 64);
+    read_system_ring(s, 1088, 64);
+    read_system_ring(s, 1024, 64);
+    assert(take_current_shortfall(s) == 128 && !take_current_shortfall(s));
+    test_short_gap();
 
     sz_clock_state_t clock = {0};
     block.app.clock_heartbeat_ticks = 10000000;

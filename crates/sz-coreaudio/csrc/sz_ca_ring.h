@@ -1,8 +1,16 @@
 /* Included by the IOProc and its deterministic harness. Single reader and writer.
  * The writer advances valid_start before overwriting, write_end after copying,
  * and brackets timeline changes with an odd epoch. Never spin on a late writer. */
-static void read_system_ring(sz_ca_session_t *s, int64_t start, uint32_t frames) {
+static uint32_t take_current_shortfall(sz_ca_session_t *s) {
+    uint64_t peak = atomic_exchange(&s->shortfall, 0);
+    uint32_t applied = atomic_load((_Atomic uint32_t *)&s->block->driver.applied_safety_frames);
+    return (peak >> 32) == applied ? (uint32_t)peak : 0;
+}
+
+static sz_ca_incident_t read_system_ring(sz_ca_session_t *s, int64_t start, uint32_t frames) {
     sz_driver_state_t *d = &s->block->driver;
+    uint32_t applied = atomic_load((_Atomic uint32_t *)&d->applied_safety_frames);
+    uint32_t requested = atomic_load((_Atomic uint32_t *)&s->block->app.requested_safety_frames);
     uint64_t epoch = atomic_load((_Atomic uint64_t *)&d->ring_epoch);
     bool running = atomic_load((_Atomic uint32_t *)&d->io_running) != 0;
     int64_t end = atomic_load((_Atomic int64_t *)&d->write_end);
@@ -26,7 +34,8 @@ static void read_system_ring(sz_ca_session_t *s, int64_t start, uint32_t frames)
     }
     atomic_thread_fence(memory_order_acquire);
     const bool reset = (epoch & 1) || atomic_load((_Atomic uint64_t *)&d->ring_epoch) != epoch;
-    if (reset || atomic_load((_Atomic int64_t *)&d->valid_start) > lo) lo = hi = stop;
+    const bool invalidated = reset || atomic_load((_Atomic int64_t *)&d->valid_start) > lo;
+    if (invalidated) lo = hi = stop;
     uint32_t missing = frames - (uint32_t)(hi - lo);
     if (running) {
         int64_t margin = end - stop;
@@ -46,12 +55,16 @@ static void read_system_ring(sz_ca_session_t *s, int64_t start, uint32_t frames)
             if (!settling && !reset) {
                 uint32_t deficit = -margin > SZ_MAX_SAFETY_OFFSET_FRAMES ?
                     SZ_MAX_SAFETY_OFFSET_FRAMES : (uint32_t)-margin;
-                uint32_t prev = atomic_load(&s->shortfall);
-                while (prev < deficit && !atomic_compare_exchange_weak(&s->shortfall, &prev, deficit)) {}
+                /* One producer, one exchange-to-zero consumer. A pending HAL change
+                 * must not charge the same deficit again at the new safety offset. */
+                uint64_t prev = atomic_load(&s->shortfall);
+                if (requested == applied && ((prev >> 32) != applied || (uint32_t)prev < deficit))
+                    atomic_store(&s->shortfall, ((uint64_t)applied << 32) | deficit);
             }
         } else if (!settling && !missing && audible) atomic_fetch_add(&s->active_callbacks, 1);
     }
-    /* Fade the last real sample to zero and fade in the next valid run. */
+    /* A short gap may end before the fade reaches zero. Crossfade from the
+     * actual last concealed sample, including across callback boundaries. */
     if (!running && s->fade_out == 32) {
         memset(s->sys_l, 0, frames * sizeof(float));
         memset(s->sys_r, 0, frames * sizeof(float));
@@ -63,12 +76,14 @@ static void read_system_ring(sz_ca_session_t *s, int64_t start, uint32_t frames)
                 float gain = (32 - s->fade_out) / 32.0f;
                 s->sys_l[i] = s->last_l * gain;
                 s->sys_r[i] = s->last_r * gain;
+                s->resume_l = s->sys_l[i];
+                s->resume_r = s->sys_r[i];
             } else {
                 s->fade_out = 0;
                 if (s->fade_in) {
                     float gain = (33 - s->fade_in--) / 32.0f;
-                    s->sys_l[i] *= gain;
-                    s->sys_r[i] *= gain;
+                    s->sys_l[i] = s->resume_l * (1.0f - gain) + s->sys_l[i] * gain;
+                    s->sys_r[i] = s->resume_r * (1.0f - gain) + s->sys_r[i] * gain;
                 }
                 s->last_l = s->sys_l[i];
                 s->last_r = s->sys_r[i];
@@ -79,4 +94,11 @@ static void read_system_ring(sz_ca_session_t *s, int64_t start, uint32_t frames)
         s->last_r = s->sys_r[frames-1];
         s->fade_out = 0;
     }
+    return (sz_ca_incident_t){
+        .output_sample = start, .frames = frames, .margin_frames = end - stop,
+        .writer_frames = atomic_load((_Atomic uint32_t *)&d->last_cycle_frames),
+        .missing_frames = running ? missing : 0, .ring_epoch = epoch,
+        .running = running, .settling = settling, .invalidated = invalidated,
+        .applied_safety = applied, .requested_safety = requested,
+    };
 }

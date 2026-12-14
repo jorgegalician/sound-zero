@@ -11,7 +11,7 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
     match cmd {
         UiCommand::HandleSleep => {
             ctrl.handle_sleep();
-            return persist_state(ctrl.state());
+            return persist_state(ctrl.data_dir(), ctrl.state());
         }
         UiCommand::HandleWake => {
             ctrl.handle_wake();
@@ -19,7 +19,7 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         }
         UiCommand::PersistLiveState => {
             ctrl.sync_live_plugin_states();
-            return persist_state(ctrl.state());
+            return persist_state(ctrl.data_dir(), ctrl.state());
         }
         UiCommand::SetDeviceVolume { scalar } => {
             let v = VolumeScalar::new(scalar).ok_or("volume must be within 0..=1")?;
@@ -71,7 +71,7 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
     if volume_drag {
         Ok(())
     } else {
-        persist_state(ctrl.state())
+        persist_state(ctrl.data_dir(), ctrl.state())
     }
 }
 
@@ -145,13 +145,16 @@ mod tests {
         };
         assert!(apply_ui_command(&mut ctrl, bypass).is_ok());
         assert_eq!(ctrl.state().inputs.first().map(|i| i.bypassed), Some(true));
-        let written = std::fs::read_to_string(crate::schema::state_file_path()).unwrap_or_default();
+        let written =
+            std::fs::read_to_string(ctrl.data_dir().join("state.json")).unwrap_or_default();
         assert!(
             written.contains("\"bypassed\": true"),
             "persisted to the test dir"
         );
         assert!(
-            !crate::schema::state_file_path()
+            !ctrl
+                .data_dir()
+                .join("state.json")
                 .starts_with(sz_coreaudio::plugin_pool::app_support_dir()),
             "tests must never write the user's state.json"
         );

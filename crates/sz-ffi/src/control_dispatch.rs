@@ -77,7 +77,6 @@ pub(crate) fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
 
 pub(crate) fn build_diagnostics_value(a: &SzApp) -> serde_json::Value {
     let snap = a.controller.snapshot_readonly();
-    let live_state = a.controller.snapshot_state_with_live_plugins();
     serde_json::json!({
         "product": "Sound Zero",
         "version": env!("CARGO_PKG_VERSION"),
@@ -90,7 +89,8 @@ pub(crate) fn build_diagnostics_value(a: &SzApp) -> serde_json::Value {
         "recovery_events": snap.recovery_events,
         "telemetry": TelemetryDto::from_session(&snap.telemetry),
         "devices": collect_device_dtos(),
-        "state": live_state,
+        "audio_timeline": crate::diagnostics::timeline(&a.controller.audio_incidents()),
+        "state": crate::diagnostics::report_state(a.controller.state()),
     })
 }
 
@@ -151,7 +151,7 @@ pub(crate) fn handle_control_json(a: &mut SzApp, raw: &str) -> String {
         }
         "quit" => {
             let live = a.controller.snapshot_state_with_live_plugins();
-            if let Err(e) = persist_state(&live) {
+            if let Err(e) = persist_state(a.controller.data_dir(), &live) {
                 return serde_json::json!({"ok":false,"error":e}).to_string();
             }
             a.quit_requested = true;

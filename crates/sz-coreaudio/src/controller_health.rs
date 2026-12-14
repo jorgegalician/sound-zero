@@ -15,6 +15,8 @@ pub(super) struct Health {
     pub(super) claim_failed: bool,
     pub(super) channels: u32,
     cooldown: u64,
+    pending_tightening: Option<SafetyOffsetTuner>,
+    stopped_since: Option<Instant>,
     pub(super) main_latency: u32,
     pub(super) latency_check: Option<Instant>,
 }
@@ -50,6 +52,8 @@ impl Health {
         self.rate_mismatch = None;
         self.callbacks = 0;
         self.cooldown = 0;
+        self.pending_tightening = None;
+        self.stopped_since = None;
     }
     pub(super) fn wrong_rate(&mut self, t: &SessionTelemetry) -> bool {
         if (t.driver_sample_rate - t.sample_rate).abs() < 1.0 {
@@ -82,11 +86,15 @@ impl Health {
         shortfall: u32,
         clean: u64,
     ) -> Option<u32> {
+        if t.driver_io_running != 0 || clean != 0 || shortfall != 0 {
+            self.stopped_since = None;
+        }
         if t.applied_safety_frames != t.requested_safety_frames {
             return None;
         }
         let before = tuner.current();
         if shortfall > 0 {
+            self.pending_tightening = None;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let rate = t.sample_rate as u64;
             self.cooldown = 30 * rate / u64::from(t.buffer_frames.max(1));
@@ -99,13 +107,27 @@ impl Health {
         } else if self.cooldown > 0 {
             self.cooldown = self.cooldown.saturating_sub(clean);
         } else if t.is_wireless == 0 {
+            // A HAL safety change can stop and restart I/O. Earn reductions during
+            // playback, then apply them together only after the client has stopped.
+            let candidate = self.pending_tightening.get_or_insert(*tuner);
             for _ in 0..clean.min(256) {
-                tuner.on_clean_callback();
+                candidate.on_clean_callback();
+            }
+            if t.driver_io_running == 0
+                && clean == 0
+                && self
+                    .stopped_since
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    >= Duration::from_secs(1)
+            {
+                *tuner = *candidate;
+                self.pending_tightening = None;
             }
         }
         (tuner.current() != before).then(|| tuner.current().frames())
     }
-    fn totals(&self, mut t: SessionTelemetry) -> SessionTelemetry {
+    pub(super) fn totals(&self, mut t: SessionTelemetry) -> SessionTelemetry {
         t.session_id = self.session_id;
         t.recovery_count = self.count;
         t.total_missing_frames = self.previous.total_missing_frames + t.silent_frames;
@@ -147,6 +169,9 @@ impl LiveController {
     pub(super) fn close_session(&mut self) {
         if let Some(s) = self.session.take() {
             self.health.previous = self.health.totals(s.telemetry());
+            self.incidents
+                .collect(&s, self.active_uid.as_ref(), &self.health.previous, true);
+            self.incidents.end_session();
         }
         self.health.claim_failed = false;
     }
@@ -172,6 +197,56 @@ impl LiveController {
 mod tests {
     use super::*;
     use sz_protocol::SafetyOffsetFrames;
+    fn wired_stream() -> SessionTelemetry {
+        SessionTelemetry {
+            buffer_frames: 64,
+            sample_rate: 48000.0,
+            applied_safety_frames: 96,
+            requested_safety_frames: 96,
+            driver_io_running: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn healthy_take_never_reconfigures_the_running_device() {
+        let mut h = Health::default();
+        let mut t = wired_stream();
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(96), 80);
+        let mut requests = Vec::new();
+        for _ in 0..100 {
+            if let Some(frames) = h.tune(&mut tuner, &t, 0, 100) {
+                requests.push(frames);
+                t.applied_safety_frames = frames;
+                t.requested_safety_frames = frames;
+            }
+        }
+        assert_eq!(requests, Vec::<u32>::new());
+        assert_eq!(h.tune(&mut tuner, &t, 0, 0), None);
+        // A real shortfall must widen from the live reserve with the full guard.
+        assert_eq!(h.tune(&mut tuner, &t, 12, 0), Some(124));
+    }
+
+    #[test]
+    fn coalesce_earned_reductions_only_after_sustained_stop() {
+        let mut h = Health::default();
+        let mut t = wired_stream();
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(96), 80);
+        for _ in 0..40 {
+            assert_eq!(h.tune(&mut tuner, &t, 0, 200), None);
+        }
+        t.driver_io_running = 0;
+        assert_eq!(h.tune(&mut tuner, &t, 0, 0), None);
+        h.stopped_since = Instant::now().checked_sub(Duration::from_secs(2));
+        t.driver_io_running = 1;
+        assert_eq!(h.tune(&mut tuner, &t, 0, 0), None);
+        t.driver_io_running = 0;
+        assert_eq!(h.tune(&mut tuner, &t, 0, 0), None);
+        h.stopped_since = Instant::now().checked_sub(Duration::from_secs(2));
+        assert_eq!(h.tune(&mut tuner, &t, 0, 0), Some(80));
+        assert_eq!(h.tune(&mut tuner, &t, 0, 0), None);
+    }
+
     #[test]
     fn stalls_and_history_survive_reopen() {
         for n in [0, 1, 10, 11] {

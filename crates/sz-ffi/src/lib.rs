@@ -6,19 +6,19 @@ mod command_events;
 mod commands;
 pub mod control_dispatch;
 pub mod control_server;
+mod diagnostics;
 mod schema;
 mod tick;
 
 use crate::commands::apply_ui_command;
 use crate::control_dispatch::{build_diagnostics_value, handle_control_json};
 use crate::control_server::ControlServer;
-use crate::schema::{UiCommand, load_persisted_state, persist_state};
+use crate::schema::{UiCommand, persist_state};
 use crate::tick::{UiSync, build_tick_json};
 use core::ffi::{CStr, c_char};
 use std::ffi::CString;
 use std::path::PathBuf;
 use sz_coreaudio::controller::LiveController;
-use sz_coreaudio::plugin_pool::app_support_dir;
 use sz_host::safe_mode::{
     clear_active_plugins_sentinel, install_rt_crash_guard, take_crashed_plugin_id,
 };
@@ -63,26 +63,26 @@ impl SzApp {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sz_app_new() -> *mut SzApp {
-    let loaded = load_persisted_state();
+    let support_dir = schema::state_dir();
+    let loaded = schema::load(&support_dir.join("state.json"));
     let mut ui_sync = UiSync::default();
     ui_sync.storage_error = loaded.as_ref().err().cloned();
     let mut state = loaded.unwrap_or_else(|_| sz_model::AppState::initial());
     // Invariant I7: if a plug-in crashed the previous launch mid-load, UI/state call, or RT
     // render, `loading_plugin.txt` identifies that exact plug-in so we blocklist only it.
     // Discard any legacy `active_plugins.txt` without over-blocklisting healthy plug-ins.
-    let support_dir = app_support_dir();
     clear_active_plugins_sentinel(&support_dir);
     if let Some(plugin_id) = take_crashed_plugin_id(&support_dir)
         && let Ok((next, _)) = reduce(&state, Event::RecordPluginCrash { plugin_id })
     {
         state = next;
-        if let Err(e) = persist_state(&state) {
+        if let Err(e) = persist_state(&support_dir, &state) {
             ui_sync.storage_error = Some(e);
         }
     }
     install_rt_crash_guard(&support_dir);
     let claim = state.consent == sz_model::ConsentState::Granted;
-    let mut controller = LiveController::new(state, claim);
+    let mut controller = LiveController::new_with_data_dir(state, claim, support_dir);
     if claim {
         let _ = controller.tick();
     }
@@ -90,7 +90,7 @@ pub extern "C" fn sz_app_new() -> *mut SzApp {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map_or_else(
-            || app_support_dir().join("control.sock"),
+            || controller.data_dir().join("control.sock"),
             std::path::PathBuf::from,
         );
     let control_server = ControlServer::start_at(sock_path.clone()).ok();
@@ -111,10 +111,10 @@ pub unsafe extern "C" fn sz_app_free(app: *mut SzApp) {
     if !app.is_null() {
         let boxed = unsafe { Box::from_raw(app) };
         let live_snapshot = boxed.controller.snapshot_state_with_live_plugins();
-        if let Err(e) = persist_state(&live_snapshot) {
+        if let Err(e) = persist_state(boxed.controller.data_dir(), &live_snapshot) {
             eprintln!("{e}");
         }
-        clear_active_plugins_sentinel(&app_support_dir());
+        clear_active_plugins_sentinel(boxed.controller.data_dir());
         drop(boxed);
     }
 }
