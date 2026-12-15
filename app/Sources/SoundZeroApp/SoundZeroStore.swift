@@ -47,6 +47,7 @@ final class SoundZeroStore {
     private(set) var devices: [DeviceModel] = []
     private(set) var deviceVolume: Float?
     private(set) var health = HealthModel()
+    private(set) var dropCountBaseline: UInt64 = 0
     private(set) var lastError: String?
     private(set) var driverInstalled = true
     private(set) var pluginCatalog: [PluginCatalogItem] = []
@@ -164,6 +165,10 @@ final class SoundZeroStore {
         if lastError != payload.last_error { lastError = payload.last_error }
         if driverInstalled != payload.driver_installed { driverInstalled = payload.driver_installed }
         let newHealth = HealthModel(payload.telemetry)
+        let nextBaseline = DropCounterPolicy.nextBaseline(
+            total: newHealth.lateCallbacks, baseline: dropCountBaseline
+        )
+        if nextBaseline != dropCountBaseline { dropCountBaseline = nextBaseline }
         boostUntil = TickPolicy.boostUntil(
             previous: boostUntil, now: Date(),
             lateBefore: health.lateCallbacks, lateNow: newHealth.lateCallbacks
@@ -240,6 +245,14 @@ final class SoundZeroStore {
         defer { sz_string_free(ptr) }
         let data = Data(bytes: ptr, count: strlen(ptr))
         return (try? JSONDecoder().decode([PluginCatalogItem].self, from: data)) ?? []
+    }
+
+    var displayedDropCount: UInt64 {
+        DropCounterPolicy.displayed(total: health.lateCallbacks, baseline: dropCountBaseline)
+    }
+
+    func resetDropCount() {
+        dropCountBaseline = health.lateCallbacks
     }
 
     func exportDiagnosticsJson() -> String? {

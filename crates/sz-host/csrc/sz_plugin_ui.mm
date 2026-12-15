@@ -71,13 +71,175 @@ private:
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, assign) IPlugView *vst3View;
 @property(nonatomic, assign) SzPlugFrame *vst3Frame;
+@property(nonatomic, assign) BOOL pinned;
+@property(nonatomic, strong) NSButton *pinButton;
+@property(nonatomic, strong) id globalMonitor;
+@property(nonatomic, strong) id localMonitor;
+- (void)installTitlebarPinButton;
+- (void)scheduleMonitors;
 - (void)closeAndCleanup;
 @end
 
+static NSImage *createPinGlyphImage(void) {
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(14, 14)
+                                  flipped:YES
+                           drawingHandler:^BOOL(NSRect dstRect) {
+                               const CGFloat s = dstRect.size.width / 24.0;
+                               NSBezierPath *path = [NSBezierPath bezierPath];
+                               [path moveToPoint:NSMakePoint(15 * s, 3 * s)];
+                               [path lineToPoint:NSMakePoint(21 * s, 9 * s)];
+                               [path lineToPoint:NSMakePoint(18 * s, 10 * s)];
+                               [path lineToPoint:NSMakePoint(14 * s, 15 * s)];
+                               [path lineToPoint:NSMakePoint(13 * s, 20 * s)];
+                               [path lineToPoint:NSMakePoint(4 * s, 11 * s)];
+                               [path lineToPoint:NSMakePoint(9 * s, 10 * s)];
+                               [path lineToPoint:NSMakePoint(14 * s, 6 * s)];
+                               [path closePath];
+                               [path moveToPoint:NSMakePoint(9 * s, 15 * s)];
+                               [path lineToPoint:NSMakePoint(3 * s, 21 * s)];
+                               path.lineWidth = 1.4;
+                               path.lineCapStyle = NSLineCapStyleRound;
+                               path.lineJoinStyle = NSLineJoinStyleRound;
+                               [[NSColor whiteColor] setStroke];
+                               [path stroke];
+                               return YES;
+                           }];
+    [img setTemplate:YES];
+    return img;
+}
+
 @implementation SzPluginWindowController
+
+- (void)dealloc {
+    [self removeMonitors];
+}
+
+- (void)installTitlebarPinButton {
+    if (!self.window) return;
+    NSView *container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 30, 24)];
+    NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(2, 1, 22, 22)];
+    btn.bordered = NO;
+    btn.bezelStyle = NSBezelStyleShadowlessSquare;
+    btn.image = createPinGlyphImage();
+    btn.imagePosition = NSImageOnly;
+    btn.imageScaling = NSImageScaleNone;
+    btn.target = self;
+    btn.action = @selector(togglePin:);
+    btn.wantsLayer = YES;
+    btn.layer.cornerRadius = 5.0;
+    btn.accessibilityIdentifier = @"sz.plugin.pin";
+    [container addSubview:btn];
+    self.pinButton = btn;
+
+    NSTitlebarAccessoryViewController *acc = [[NSTitlebarAccessoryViewController alloc] init];
+    acc.view = container;
+    acc.layoutAttribute = NSLayoutAttributeTrailing;
+    [self.window addTitlebarAccessoryViewController:acc];
+    [self updatePinButtonAppearance];
+}
+
+- (void)updatePinButtonAppearance {
+    NSButton *btn = self.pinButton;
+    if (!btn) return;
+    if (self.pinned) {
+        btn.contentTintColor = [NSColor whiteColor];
+        btn.layer.backgroundColor = [NSColor colorWithSRGBRed:(0x38 / 255.0)
+                                                        green:(0x38 / 255.0)
+                                                         blue:(0x38 / 255.0)
+                                                        alpha:1.0]
+                                        .CGColor;
+        btn.toolTip = @"Unpin";
+        btn.accessibilityLabel = @"Unpin";
+    } else {
+        btn.contentTintColor = [NSColor colorWithSRGBRed:(0xAA / 255.0)
+                                                   green:(0xAA / 255.0)
+                                                    blue:(0xAA / 255.0)
+                                                   alpha:1.0];
+        btn.layer.backgroundColor = [NSColor clearColor].CGColor;
+        btn.toolTip = @"Pin as floating window";
+        btn.accessibilityLabel = @"Pin as floating window";
+    }
+}
+
+- (void)togglePin:(id)sender {
+    (void)sender;
+    [self applyPinned:!self.pinned];
+}
+
+- (void)applyPinned:(BOOL)pinned {
+    self.pinned = pinned;
+    [self updatePinButtonAppearance];
+    if (pinned) {
+        [self removeMonitors];
+    } else {
+        [self installMonitors];
+    }
+}
+
+- (void)scheduleMonitors {
+    __weak SzPluginWindowController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SzPluginWindowController *strongSelf = weakSelf;
+        if (strongSelf && !strongSelf.pinned) {
+            [strongSelf installMonitors];
+        }
+    });
+}
+
+- (void)installMonitors {
+    if (self.pinned || !self.window || !self.window.isVisible || self.globalMonitor) return;
+    __weak SzPluginWindowController *weakSelf = self;
+    self.globalMonitor = [NSEvent
+        addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
+                                      handler:^(NSEvent *event) {
+                                          (void)event;
+                                          [weakSelf dismissIfTransient];
+                                      }];
+    self.localMonitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
+                                     handler:^NSEvent *(NSEvent *event) {
+                                         [weakSelf handleLocalClickInWindow:event.window];
+                                         return event;
+                                     }];
+}
+
+- (void)removeMonitors {
+    if (self.globalMonitor) {
+        [NSEvent removeMonitor:self.globalMonitor];
+        self.globalMonitor = nil;
+    }
+    if (self.localMonitor) {
+        [NSEvent removeMonitor:self.localMonitor];
+        self.localMonitor = nil;
+    }
+}
+
+- (void)handleLocalClickInWindow:(NSWindow *)clickedWindow {
+    if (self.pinned || !self.window || !self.window.isVisible) return;
+    if (!clickedWindow || clickedWindow == self.window) return;
+    if (clickedWindow.parentWindow == self.window || clickedWindow.sheetParent == self.window ||
+        self.window.attachedSheet == clickedWindow) {
+        return;
+    }
+    if ([clickedWindow isKindOfClass:[NSSavePanel class]] ||
+        [clickedWindow isKindOfClass:[NSColorPanel class]] ||
+        [clickedWindow isKindOfClass:[NSFontPanel class]]) {
+        return;
+    }
+    NSString *cls = NSStringFromClass([clickedWindow class]);
+    if ([cls containsString:@"Menu"] || [cls containsString:@"Popover"]) return;
+    [self dismissIfTransient];
+}
+
+- (void)dismissIfTransient {
+    if (!self.pinned && self.window && self.window.isVisible) {
+        [self.window close];
+    }
+}
 
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
+    [self removeMonitors];
     if (self.vst3View) {
         (void)self.vst3View->setFrame(nullptr);
         (void)self.vst3View->removed();
@@ -94,12 +256,28 @@ private:
 }
 
 - (void)closeAndCleanup {
+    [self removeMonitors];
     if (self.window) {
         [self.window close];
     }
 }
 
 @end
+
+static void configureAndShowPluginWindow(NSWindow *win, SzPluginWindowController *ctrl) {
+    win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    win.level = NSFloatingWindowLevel;
+    win.hidesOnDeactivate = NO;
+    win.collectionBehavior =
+        (NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorFullScreenAuxiliary);
+    ctrl.window = win;
+    win.delegate = ctrl;
+    [ctrl installTitlebarPinButton];
+    [win center];
+    [win orderFrontRegardless];
+    [win makeKeyAndOrderFront:nil];
+    [ctrl scheduleMonitors];
+}
 
 static NSView *createAuView(AudioUnit unit) {
     UInt32 dataSize = 0;
@@ -150,12 +328,9 @@ extern "C" void *sz_ui_open_au_window(void *audio_unit, const char *title) {
     [win setTitle:[NSString stringWithUTF8String:title ? title : "Audio Unit"]];
     [win setReleasedWhenClosed:NO];
     [win setContentView:view];
-    [win center];
-    [win makeKeyAndOrderFront:nil];
 
     SzPluginWindowController *ctrl = [[SzPluginWindowController alloc] init];
-    ctrl.window = win;
-    win.delegate = ctrl;
+    configureAndShowPluginWindow(win, ctrl);
     return (__bridge_retained void *)ctrl;
 }
 
@@ -189,14 +364,10 @@ extern "C" void *sz_ui_open_vst3_window(void *plug_view_ptr, const char *title) 
         return nullptr;
     }
 
-    [win center];
-    [win makeKeyAndOrderFront:nil];
-
     SzPluginWindowController *ctrl = [[SzPluginWindowController alloc] init];
-    ctrl.window = win;
     ctrl.vst3View = view;
     ctrl.vst3Frame = frame;
-    win.delegate = ctrl;
+    configureAndShowPluginWindow(win, ctrl);
     return (__bridge_retained void *)ctrl;
 }
 

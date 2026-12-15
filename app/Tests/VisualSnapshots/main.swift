@@ -337,6 +337,7 @@ enum VisualHarness {
             defer: false
         )
         win.appearance = NSAppearance(named: .darkAqua)
+        win.colorSpace = .sRGB
         win.backgroundColor = NSColor(hex: 0x0B0B0B)
         win.contentView = hosting
         hosting.layoutSubtreeIfNeeded()

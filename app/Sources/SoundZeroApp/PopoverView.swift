@@ -206,31 +206,54 @@ private struct StatusLine: View {
     let store: SoundZeroStore
 
     var body: some View {
-        let (text, alert) = status
-        Text(text)
-            .font(SZFont.ui(11, .regular))
-            .monospacedDigit()
-            .foregroundStyle(alert ? Palette.red : Palette.mut)
-            .lineLimit(1)
-            .accessibilityLabel("Status: \(text)")
+        switch status {
+        case .telemetry(let lead, let drops):
+            let full = "\(lead)\(drops)"
+            Button {
+                store.resetDropCount()
+            } label: {
+                Text(full)
+                    .font(SZFont.ui(11, .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.mut)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .help("Click to reset audio drop count")
+            .accessibilityLabel("Status: \(full). Reset audio drop count")
             .accessibilityIdentifier(AccessibilityID.headerStatus)
+        case .message(let text, let alert):
+            Text(text)
+                .font(SZFont.ui(11, .regular))
+                .monospacedDigit()
+                .foregroundStyle(alert ? Palette.red : Palette.mut)
+                .lineLimit(1)
+                .accessibilityLabel("Status: \(text)")
+                .accessibilityIdentifier(AccessibilityID.headerStatus)
+        }
     }
 
-    private var status: (String, Bool) {
+    private enum StatusContent {
+        case telemetry(lead: String, drops: String)
+        case message(String, alert: Bool)
+    }
+
+    private var status: StatusContent {
         let h = store.health
-        if !store.driverInstalled { return ("Missing driver", true) }
+        if !store.driverInstalled { return .message("Missing driver", alert: true) }
         if let err = store.lastError {
-            return (err.lowercased().contains("busy") ? "Driver busy" : "Audio error", true)
+            return .message(err.lowercased().contains("busy") ? "Driver busy" : "Audio error", alert: true)
         }
-        if !store.isConsentGranted { return ("Standby", false) }
-        if store.globalBypass { return ("Bypassed", true) }
-        if store.activeDevice == nil { return ("No output device", true) }
-        if !h.driverHolding { return ("Connecting…", false) }
+        if !store.isConsentGranted { return .message("Standby", alert: false) }
+        if store.globalBypass { return .message("Bypassed", alert: true) }
+        if store.activeDevice == nil { return .message("No output device", alert: true) }
+        if !h.driverHolding { return .message("Connecting…", alert: false) }
         let khz = h.sampleRate / 1000
         let rate = khz.rounded() == khz ? String(format: "%.0f", khz) : String(format: "%.1f", khz)
-        let drops = h.lateCallbacks == 1 ? "1 drop" : "\(h.lateCallbacks) drops"
+        let count = store.displayedDropCount
+        let drops = count == 1 ? "1 drop" : "\(count) drops"
         let prefix = h.isWireless ? "Wireless" : String(format: "%.1f ms", h.addedLatencyMs)
-        return ("\(prefix) · \(rate) kHz · \(drops)", false)
+        return .telemetry(lead: "\(prefix) · \(rate) kHz · ", drops: drops)
     }
 }
 

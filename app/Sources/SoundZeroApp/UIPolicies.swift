@@ -159,6 +159,18 @@ enum MenuBarMeterPolicy {
     }
 }
 
+/// UI-side drop counter baseline so clicking the header drop count resets the displayed
+/// count to 0 without altering engine diagnostic totals.
+enum DropCounterPolicy {
+    static func displayed(total: UInt64, baseline: UInt64) -> UInt64 {
+        total >= baseline ? total - baseline : total
+    }
+
+    static func nextBaseline(total: UInt64, baseline: UInt64) -> UInt64 {
+        total < baseline ? 0 : baseline
+    }
+}
+
 /// How often the store polls the engine.
 enum TickPolicy {
     static let visibleInterval: TimeInterval = 0.05

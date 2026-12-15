@@ -153,6 +153,15 @@ check(AccessibilityID.matrixCell("primary", "in-synth") == "sz.matrix.cell.prima
 check(AccessibilityID.monitorMode("primary", .side) == "sz.monitor.primary.side",
       "monitor mode ID encodes output and mode")
 
+// MARK: - Header drop counter reset policy.
+
+check(DropCounterPolicy.displayed(total: 5, baseline: 0) == 5, "unreset shows full drop count")
+check(DropCounterPolicy.displayed(total: 5, baseline: 5) == 0, "clicking reset zeroes displayed count")
+check(DropCounterPolicy.displayed(total: 8, baseline: 5) == 3, "new drops after reset count from 0")
+check(DropCounterPolicy.displayed(total: 2, baseline: 5) == 2, "lower total after session restart never underflows")
+check(DropCounterPolicy.nextBaseline(total: 2, baseline: 5) == 0, "lower total resets stale baseline")
+check(DropCounterPolicy.nextBaseline(total: 8, baseline: 5) == 5, "monotonic total preserves baseline")
+
 if failures > 0 {
     print("\(failures) app policy check(s) failed")
     exit(1)

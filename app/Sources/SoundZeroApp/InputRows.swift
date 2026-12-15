@@ -33,8 +33,8 @@ struct InputRows: View {
 
     private func row(_ input: InputNodeModel, device: DeviceModel, first: Bool) -> some View {
         let left = input.hardwareChannels ?? 0
-        let chainSummary = input.chain.isEmpty
-            ? "Add plug-in"
+        let chainSummary: String? = input.chain.isEmpty
+            ? nil
             : input.chain.map(\.display_name).joined(separator: " → ")
         return RackRowShell(
             id: input.id,
