@@ -45,6 +45,10 @@ final class SoundZeroStore {
     private(set) var state: AppStateModel?
     private(set) var activeDeviceUid: String?
     private(set) var devices: [DeviceModel] = []
+    var pairedBluetoothDevices: [PairedBluetoothDevice] = []
+    var connectingBluetooth: PendingBluetoothConnect?
+    var lastConnectedBluetoothUid: String?
+    var bluetoothError: String?
     private(set) var deviceVolume: Float?
     private(set) var health = HealthModel()
     private(set) var dropCountBaseline: UInt64 = 0
@@ -75,6 +79,8 @@ final class SoundZeroStore {
     @ObservationIgnored private var fullPluginCatalog: [PluginCatalogItem] = []
     @ObservationIgnored private var pluginQuery = ""
     @ObservationIgnored private var catalogLoad: Task<Void, Never>?
+    @ObservationIgnored var bluetoothRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var bluetoothConnectTask: Task<Void, Never>?
 
     private init() {
         handle = sz_app_new()
@@ -112,6 +118,10 @@ final class SoundZeroStore {
     }
 
     func shutdown() {
+        bluetoothRefreshTask?.cancel()
+        bluetoothRefreshTask = nil
+        bluetoothConnectTask?.cancel()
+        bluetoothConnectTask = nil
         timer?.invalidate()
         timer = nil
         if let h = handle {
@@ -124,16 +134,22 @@ final class SoundZeroStore {
     func setPanelVisible(_ visible: Bool) {
         guard visible != panelVisible else { return }
         panelVisible = visible
-        if visible { tick() }
+        if visible {
+            tick()
+            refreshBluetoothDevices()
+        }
         reschedule()
     }
 
-    private func reschedule() {
+    var hasLiveHandle: Bool { handle != nil }
+
+    func reschedule() {
         guard handle != nil else { return }
         let wanted = TickPolicy.interval(
             panelVisible: panelVisible, now: Date(), boostUntil: boostUntil,
             appVolumesSet: !(state?.app_volumes ?? [:]).isEmpty,
-            meterActive: onMainPeaks != nil && (driverIoRunning || Date() < meterActiveUntil)
+            meterActive: onMainPeaks != nil && (driverIoRunning || Date() < meterActiveUntil),
+            connectingBluetooth: connectingBluetooth != nil
         )
         guard wanted != timerInterval || timer == nil else { return }
         timer?.invalidate()
@@ -159,11 +175,15 @@ final class SoundZeroStore {
         }
         // Only assign what changed: every @Observable write invalidates dependent views.
         if let newState = payload.state { state = newState }
-        if let newDevices = payload.devices { devices = newDevices }
+        if let newDevices = payload.devices {
+            devices = newDevices
+            if panelVisible { refreshBluetoothDevices() }
+        }
         if deviceVolume != payload.device_volume { deviceVolume = payload.device_volume }
         if activeDeviceUid != payload.active_device_uid { activeDeviceUid = payload.active_device_uid }
         if lastError != payload.last_error { lastError = payload.last_error }
         if driverInstalled != payload.driver_installed { driverInstalled = payload.driver_installed }
+        checkPendingBluetoothConnect(now: Date())
         let newHealth = HealthModel(payload.telemetry)
         let nextBaseline = DropCounterPolicy.nextBaseline(
             total: newHealth.lateCallbacks, baseline: dropCountBaseline
@@ -265,6 +285,18 @@ final class SoundZeroStore {
 
     var outputDevices: [DeviceModel] {
         devices.filter { $0.output_channels >= 2 }
+    }
+
+    /// Paired Bluetooth audio outputs not already mounted in CoreAudio.
+    var connectableBluetoothDevices: [PairedBluetoothDevice] {
+        BluetoothAudioPolicy.connectableDevices(
+            paired: pairedBluetoothDevices,
+            connected: outputDevices
+        )
+    }
+
+    var effectiveError: String? {
+        lastError ?? bluetoothError
     }
 
     var activeDevice: DeviceModel? {

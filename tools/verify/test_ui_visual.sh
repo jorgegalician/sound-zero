@@ -47,7 +47,7 @@ swiftc -O \
     -L "$ROOT/target/release" \
     -lsz_ffi -lc++ \
     -framework AppKit -framework AudioToolbox -framework CoreAudio \
-    -framework CoreAudioKit -framework CoreFoundation -framework Security -framework CoreText \
+    -framework CoreAudioKit -framework CoreFoundation -framework IOBluetooth -framework Security -framework CoreText \
     "${SWIFT_FILES[@]}" \
     "$ROOT/app/Tests/VisualSnapshots/main.swift" \
     -o "$BIN"

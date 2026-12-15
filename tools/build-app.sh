@@ -79,6 +79,7 @@ cat > "$APP/Contents/Info.plist" << EOF
     <key>LSUIElement</key><true/>
     <key>ATSApplicationFontsPath</key><string>Fonts</string>
     <key>NSMicrophoneUsageDescription</key><string>Sound Zero captures audio from your hardware audio interface inputs so you can route and process them.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>Sound Zero lists paired Bluetooth audio devices such as AirPods so you can connect and select them as your output.</string>
 </dict>
 </plist>
 EOF

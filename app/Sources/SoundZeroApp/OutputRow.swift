@@ -181,27 +181,24 @@ struct OutputRow: View {
     }
 
     private func deviceMenu(_ device: DeviceModel?) -> some View {
-        let label = device.map { shortDeviceName($0.name) } ?? "No device"
-        let activeUid = device?.uid
-        return Menu {
-            ForEach(store.outputDevices) { d in
-                Toggle(d.name, isOn: Binding(
-                    get: { d.uid == activeUid },
-                    set: { _ in
-                        ui.openNodeId = nil
-                        ui.selectedOutputId = "primary"
-                        ui.selectedSourceId = "system"
-                        store.selectDevice(d.uid)
-                    }
-                ))
+        OutputDeviceMenu(
+            store: store,
+            device: device,
+            width: RowMetrics.deviceWidth,
+            accessibilityId: AccessibilityID.rackDevice(output.id),
+            onSelectConnected: { uid in
+                ui.openNodeId = nil
+                ui.selectedOutputId = "primary"
+                ui.selectedSourceId = "system"
+                store.selectDevice(uid)
+            },
+            onConnectBluetooth: { bt in
+                ui.openNodeId = nil
+                ui.selectedOutputId = "primary"
+                ui.selectedSourceId = "system"
+                store.connectBluetoothDevice(bt)
             }
-        } label: {
-            DropdownLabel(text: label)
-        }
-        .plainMenu()
-        .help(device?.name ?? "Output device")
-        .accessibilityLabel("Output device: \(label)")
-        .accessibilityIdentifier(AccessibilityID.rackDevice(output.id))
+        )
     }
 
     private func pairMenu(_ device: DeviceModel?, width: CGFloat = RowMetrics.deviceWidth) -> some View {
@@ -258,6 +255,52 @@ struct OutputRow: View {
             if !names.contains(candidate) { return candidate }
         }
         return "Output \(count + 1)"
+    }
+}
+
+/// Shared output-device picker menu used by Rack (`OutputRow`) and Matrix (`MatrixView`).
+/// Lists active CoreAudio outputs plus paired Bluetooth audio outputs that connect on selection.
+struct OutputDeviceMenu: View {
+    let store: SoundZeroStore
+    let device: DeviceModel?
+    let width: CGFloat
+    let accessibilityId: String
+    let onSelectConnected: (String) -> Void
+    let onConnectBluetooth: (PairedBluetoothDevice) -> Void
+
+    var body: some View {
+        let connecting = store.connectingBluetooth
+        let label = connecting != nil ? "Connecting…" : (device?.name ?? "No device")
+        let activeUid = device?.uid
+        let helpText = connecting.map { "Connecting to \($0.name)…" } ?? (device?.name ?? "Output device")
+        let spoken = connecting.map { "Connecting to \($0.name)" } ?? "Output device: \(label)"
+
+        Menu {
+            ForEach(store.outputDevices) { d in
+                Toggle(d.name, isOn: Binding(
+                    get: { d.uid == activeUid && connecting == nil },
+                    set: { _ in onSelectConnected(d.uid) }
+                ))
+            }
+            if !store.connectableBluetoothDevices.isEmpty {
+                Divider()
+                Section("Bluetooth") {
+                    ForEach(store.connectableBluetoothDevices) { bt in
+                        let isThisConnecting = connecting?.address == bt.address
+                        Button(isThisConnecting ? "Connecting \(bt.name)…" : bt.name) {
+                            onConnectBluetooth(bt)
+                        }
+                        .disabled(isThisConnecting)
+                    }
+                }
+            }
+        } label: {
+            DropdownLabel(text: label, width: width)
+        }
+        .plainMenu()
+        .help(helpText)
+        .accessibilityLabel(spoken)
+        .accessibilityIdentifier(accessibilityId)
     }
 }
 

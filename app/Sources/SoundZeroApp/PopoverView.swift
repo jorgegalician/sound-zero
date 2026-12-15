@@ -273,7 +273,7 @@ private struct NoticeBand: View {
             }
         } else if store.state != nil && !store.isConsentGranted {
             consent
-        } else if let err = store.lastError {
+        } else if let err = store.effectiveError {
             band {
                 Text(err).foregroundStyle(Palette.red).fixedSize(horizontal: false, vertical: true)
             }
@@ -282,8 +282,11 @@ private struct NoticeBand: View {
 
     private var consent: some View {
         let devices = store.outputDevices
-        let uid = chosenUid ?? (devices.first(where: { !$0.is_built_in }) ?? devices.first)?.uid
-        let name = devices.first(where: { $0.uid == uid })?.name ?? "Choose an output"
+        let uid = chosenUid ?? store.lastConnectedBluetoothUid ?? (devices.first(where: { !$0.is_built_in }) ?? devices.first)?.uid
+        let connecting = store.connectingBluetooth
+        let name = connecting != nil
+            ? "Connecting…"
+            : (devices.first(where: { $0.uid == uid })?.name ?? "Choose an output")
         return band {
             Text("Starting makes Sound Zero the Mac’s sound output.")
                 .foregroundStyle(Palette.mut)
@@ -291,7 +294,23 @@ private struct NoticeBand: View {
             Spacer(minLength: 8)
             Menu {
                 ForEach(devices) { d in
-                    Button(d.name) { chosenUid = d.uid }
+                    Button(d.name) {
+                        store.cancelBluetoothConnect()
+                        chosenUid = d.uid
+                    }
+                }
+                if !store.connectableBluetoothDevices.isEmpty {
+                    Divider()
+                    Section("Bluetooth") {
+                        ForEach(store.connectableBluetoothDevices) { bt in
+                            let isThisConnecting = connecting?.address == bt.address
+                            Button(isThisConnecting ? "Connecting \(bt.name)…" : bt.name) {
+                                chosenUid = nil
+                                store.connectBluetoothDevice(bt)
+                            }
+                            .disabled(isThisConnecting)
+                        }
+                    }
                 }
             } label: {
                 DropdownLabel(text: name, width: 170)
@@ -302,7 +321,7 @@ private struct NoticeBand: View {
                 if let uid { store.grantConsentAndStart(deviceUid: uid) }
             }
             .buttonStyle(GhostButtonStyle(height: 30))
-            .disabled(uid == nil)
+            .disabled(uid == nil || connecting != nil)
         }
     }
 

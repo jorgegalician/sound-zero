@@ -162,6 +162,78 @@ check(DropCounterPolicy.displayed(total: 2, baseline: 5) == 2, "lower total afte
 check(DropCounterPolicy.nextBaseline(total: 2, baseline: 5) == 0, "lower total resets stale baseline")
 check(DropCounterPolicy.nextBaseline(total: 8, baseline: 5) == 5, "monotonic total preserves baseline")
 
+// MARK: - Paired Bluetooth audio discovery & on-demand connect policy (D26).
+
+check(TickPolicy.interval(panelVisible: false, now: t0, boostUntil: .distantPast, connectingBluetooth: true) == 0.05,
+      "connecting a Bluetooth output holds 20 Hz polling even when the panel closes")
+
+check(BluetoothAudioPolicy.normalizeAddress("20:52:1d:09:6a:73") == "20-52-1D-09-6A-73",
+      "colons and lowercase normalize to uppercase hyphenated MAC")
+check(BluetoothAudioPolicy.normalizeAddress("not-a-mac") == nil, "invalid MAC rejected")
+check(BluetoothAudioPolicy.coreAudioBluetoothAddress(uid: "20-52-1D-09-6A-73:output") == "20-52-1D-09-6A-73",
+      "extracts MAC prefix from CoreAudio Bluetooth UID")
+check(BluetoothAudioPolicy.coreAudioBluetoothAddress(uid: "BuiltInSpeakerDevice") == nil,
+      "non-Bluetooth CoreAudio UID returns nil")
+
+check(BluetoothAudioPolicy.isAudioOutput(majorClass: 0x04, minorClass: 0x06, hasA2DPSink: false),
+      "AirPods/Headphones CoD recognized as audio output")
+check(BluetoothAudioPolicy.isAudioOutput(majorClass: 0x04, minorClass: 0x01, hasA2DPSink: false),
+      "Bluetooth headset CoD recognized as audio output")
+check(!BluetoothAudioPolicy.isAudioOutput(majorClass: 0x04, minorClass: 0x04, hasA2DPSink: false),
+      "pure Bluetooth microphone excluded from output list")
+check(!BluetoothAudioPolicy.isAudioOutput(majorClass: 0x05, minorClass: 0x10, hasA2DPSink: false),
+      "Bluetooth keyboard excluded from output list")
+check(BluetoothAudioPolicy.isAudioOutput(majorClass: 0x00, minorClass: 0x00, hasA2DPSink: true),
+      "explicit A2DP Audio Sink SDP record qualifies even with unclassified CoD")
+
+let rawBt = [
+    BluetoothDeviceCandidate(address: "20-52-1d-09-6a-73", name: "Jorge's AirPods Pro", majorClass: 4, minorClass: 6, hasA2DPSink: true),
+    BluetoothDeviceCandidate(address: "68-f2-1f-62-92-8e", name: "Bose QC Ultra 2 HP", majorClass: 4, minorClass: 1, hasA2DPSink: false),
+    BluetoothDeviceCandidate(address: "68:F2:1F:62:92:8E", name: "Bose QC Ultra 2 HP", majorClass: 4, minorClass: 1, hasA2DPSink: false),
+    BluetoothDeviceCandidate(address: "1c-57-dc-90-9c-d7", name: "Magic Keyboard", majorClass: 5, minorClass: 16, hasA2DPSink: false),
+    BluetoothDeviceCandidate(address: "48-18-8d-9d-88-9d", name: "DualSense Controller", majorClass: 5, minorClass: 2, hasA2DPSink: false),
+    BluetoothDeviceCandidate(address: "50-f3-51-cb-53-a1", name: "", majorClass: 4, minorClass: 6, hasA2DPSink: true),
+]
+let pairedBt = BluetoothAudioPolicy.pairedAudioOutputs(from: rawBt)
+check(pairedBt.map(\.name) == ["Bose QC Ultra 2 HP", "Jorge's AirPods Pro"],
+      "filters to audio outputs, collapses Classic+LE duplicates, drops unnamed, sorts by name")
+
+func btCoreAudioDevice(_ uid: String, _ name: String, outCh: UInt32 = 2) -> DeviceModel {
+    DeviceModel(
+        uid: uid, name: name, output_channels: outCh, input_channels: 0,
+        output_pair_names: ["Out 1/2"], input_pair_names: [], nominal_sample_rate: 48_000,
+        is_default_output: false, is_built_in: false, transport: "bluetooth",
+        headphones: false, has_volume: true
+    )
+}
+let connectedSpeakers = [btCoreAudioDevice("BuiltInSpeakerDevice", "MacBook Pro Speakers")]
+let connectedAirPods = [
+    btCoreAudioDevice("BuiltInSpeakerDevice", "MacBook Pro Speakers"),
+    btCoreAudioDevice("20-52-1D-09-6A-73:output", "Jorge's AirPods Pro"),
+]
+check(BluetoothAudioPolicy.connectableDevices(paired: pairedBt, connected: connectedSpeakers).map(\.name)
+      == ["Bose QC Ultra 2 HP", "Jorge's AirPods Pro"],
+      "unconnected AirPods appear as connectable before CoreAudio mounts them")
+check(BluetoothAudioPolicy.connectableDevices(paired: pairedBt, connected: connectedAirPods).map(\.name)
+      == ["Bose QC Ultra 2 HP"],
+      "once CoreAudio mounts AirPods they disappear from the connectable Bluetooth section (no duplicates)")
+
+let pendingAirPods = PendingBluetoothConnect(address: "20-52-1D-09-6A-73", name: "Jorge's AirPods Pro", startedAt: t0)
+check(BluetoothConnectPolicy.resolve(pending: pendingAirPods, outputDevices: connectedSpeakers, now: t0.addingTimeInterval(3)) == .waiting,
+      "keeps waiting while AirPods have not yet appeared in CoreAudio")
+check(BluetoothConnectPolicy.resolve(pending: pendingAirPods, outputDevices: connectedAirPods, now: t0.addingTimeInterval(2))
+      == .connected(uid: "20-52-1D-09-6A-73:output"),
+      "resolves with the CoreAudio UID as soon as AirPods mount")
+check(BluetoothConnectPolicy.resolve(pending: pendingAirPods, outputDevices: [btCoreAudioDevice("20-52-1D-09-6A-73:input", "Jorge's AirPods Pro", outCh: 0)], now: t0.addingTimeInterval(2)) == .waiting,
+      "ignores input-only Bluetooth HFP endpoint until the stereo output endpoint mounts")
+if case .timedOut(let msg) = BluetoothConnectPolicy.resolve(
+    pending: pendingAirPods, outputDevices: connectedSpeakers, now: t0.addingTimeInterval(12)
+) {
+    check(msg.contains("Jorge's AirPods Pro"), "timeout error names the device")
+} else {
+    check(false, "pending Bluetooth connect must time out after 12 s")
+}
+
 if failures > 0 {
     print("\(failures) app policy check(s) failed")
     exit(1)

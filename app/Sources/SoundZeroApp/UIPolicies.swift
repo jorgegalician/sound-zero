@@ -182,9 +182,9 @@ enum TickPolicy {
 
     static func interval(
         panelVisible: Bool, now: Date, boostUntil: Date, appVolumesSet: Bool = false,
-        meterActive: Bool = false
+        meterActive: Bool = false, connectingBluetooth: Bool = false
     ) -> TimeInterval {
-        if panelVisible || meterActive || now < boostUntil { return visibleInterval }
+        if panelVisible || meterActive || connectingBluetooth || now < boostUntil { return visibleInterval }
         return appVolumesSet ? appVolumeInterval : closedInterval
     }
 

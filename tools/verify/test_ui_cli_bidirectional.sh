@@ -23,9 +23,11 @@ swiftc -O \
     -L "$ROOT/target/release" \
     -lsz_ffi -lc++ \
     -framework AppKit -framework AudioToolbox -framework CoreAudio \
-    -framework CoreAudioKit -framework CoreFoundation -framework Security \
+    -framework CoreAudioKit -framework CoreFoundation -framework IOBluetooth -framework Security \
     "$SRC/SoundZeroModels.swift" \
     "$SRC/UIPolicies.swift" \
+    "$SRC/BluetoothPolicies.swift" \
+    "$SRC/BluetoothAudio.swift" \
     "$SRC/Theme.swift" \
     "$SRC/StereoMeter.swift" \
     "$SRC/SoundZeroStore.swift" \

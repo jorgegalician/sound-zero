@@ -366,13 +366,3 @@ struct CheckmarkGlyph: Shape {
         return p
     }
 }
-
-func shortDeviceName(_ name: String) -> String {
-    for sep in ["’s ", "'s "] {
-        if let r = name.range(of: sep), r.lowerBound > name.startIndex,
-           !name[name.startIndex..<r.lowerBound].contains(" ") {
-            return String(name[r.upperBound...])
-        }
-    }
-    return name
-}

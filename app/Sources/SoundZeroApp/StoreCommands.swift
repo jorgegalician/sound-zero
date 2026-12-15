@@ -22,12 +22,14 @@ enum ChainRef: Equatable {
 /// Typed wrappers over `sz_app_dispatch_json` (`crates/sz-ffi/src/schema.rs` `UiCommand`).
 extension SoundZeroStore {
     func grantConsentAndStart(deviceUid: String) {
+        cancelBluetoothConnect()
         dispatch([
             "cmd": "GrantConsentAndStart", "device_uid": deviceUid, "claim_system_output": true,
         ])
     }
 
     func selectDevice(_ uid: String) {
+        cancelBluetoothConnect()
         dispatch(["cmd": "SelectDevice", "device_uid": uid])
     }
 

@@ -47,33 +47,31 @@ struct MatrixView: View {
     // MARK: - Device & Main volume bar
 
     private var deviceBar: some View {
-        let devName = device.map { shortDeviceName($0.name) } ?? "No device"
-        let activeUid = device?.uid
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             InterfaceGlyph()
                 .stroke(style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
                 .frame(width: 18, height: 18)
                 .foregroundStyle(Palette.tx2)
                 .accessibilityHidden(true)
 
-            Menu {
-                ForEach(store.outputDevices) { d in
-                    Toggle(d.name, isOn: Binding(
-                        get: { d.uid == activeUid },
-                        set: { _ in
-                            ui.openNodeId = nil
-                            ui.selectedOutputId = "primary"
-                            ui.selectedSourceId = "system"
-                            store.selectDevice(d.uid)
-                        }
-                    ))
+            OutputDeviceMenu(
+                store: store,
+                device: device,
+                width: 150,
+                accessibilityId: AccessibilityID.matrixDevice,
+                onSelectConnected: { uid in
+                    ui.openNodeId = nil
+                    ui.selectedOutputId = "primary"
+                    ui.selectedSourceId = "system"
+                    store.selectDevice(uid)
+                },
+                onConnectBluetooth: { bt in
+                    ui.openNodeId = nil
+                    ui.selectedOutputId = "primary"
+                    ui.selectedSourceId = "system"
+                    store.connectBluetoothDevice(bt)
                 }
-            } label: {
-                DropdownLabel(text: devName, width: 150)
-            }
-            .plainMenu()
-            .accessibilityLabel("Output device: \(devName)")
-            .accessibilityIdentifier(AccessibilityID.matrixDevice)
+            )
 
             Spacer(minLength: 8)
 

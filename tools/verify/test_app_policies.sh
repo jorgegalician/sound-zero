@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/app/Sources/SoundZeroApp"
 BIN="$(mktemp -d)/sz_app_policy_tests"
-swiftc -O "$SRC/UIPolicies.swift" "$SRC/SoundZeroModels.swift" \
+swiftc -O "$SRC/UIPolicies.swift" "$SRC/BluetoothPolicies.swift" "$SRC/SoundZeroModels.swift" \
     "$ROOT/app/Tests/AppPolicyTests/main.swift" -o "$BIN"
 "$BIN"
 rm -rf "$(dirname "$BIN")"
