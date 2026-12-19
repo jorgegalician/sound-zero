@@ -10,6 +10,7 @@ extern "C" {
 
 typedef struct SzApp SzApp;
 
+/* Returns NULL when another Sound Zero instance already holds the control socket lock. */
 SzApp *sz_app_new(void);
 void sz_app_free(SzApp *app);
 char *sz_app_tick_json(SzApp *app);

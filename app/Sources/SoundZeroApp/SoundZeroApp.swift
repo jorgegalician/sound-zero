@@ -8,6 +8,16 @@ final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = notification
+        // Enforce single-instance execution across bundle paths (D27): if another instance
+        // already holds `control.sock.lock`, `sz_app_new()` returns NULL without touching state,
+        // crash sentinels, or CoreAudio, and this duplicate exits immediately without creating a
+        // second menu-bar item.
+        let isPrimary = MainActor.assumeIsolated { SoundZeroStore.shared.hasLiveHandle }
+        guard isPrimary else {
+            fputs("Sound Zero is already running; exiting duplicate instance.\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
         // Prevent macOS App Nap from throttling background timers and dispatch queues while the
         // popover is closed, so volume keys and audio control stay immediate while still allowing
         // idle system sleep.
@@ -41,6 +51,7 @@ final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
             activityToken = nil
         }
         MainActor.assumeIsolated {
+            guard SoundZeroStore.shared.hasLiveHandle else { return }
             SoundZeroStore.shared.persistLiveState()
             SoundZeroStore.shared.shutdown()
         }

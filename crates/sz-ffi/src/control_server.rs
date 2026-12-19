@@ -36,7 +36,7 @@ pub(crate) struct ControlRequest {
 /// Owner-only (`0600`) Unix domain socket control server drained on the Main thread.
 pub struct ControlServer {
     path: PathBuf,
-    _lock_file: File,
+    _lock_file: Option<File>,
     shutdown: Arc<AtomicBool>,
     rx: Receiver<ControlRequest>,
     thread: Option<JoinHandle<()>>,
@@ -77,7 +77,7 @@ fn peer_is_same_user(stream: &UnixStream) -> bool {
     rc == 0 && peer_user == unsafe { geteuid() }
 }
 
-fn acquire_startup_lock(sock_path: &Path) -> std::io::Result<File> {
+pub(crate) fn acquire_startup_lock(sock_path: &Path) -> std::io::Result<File> {
     let parent = sock_path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let mut lock_os = sock_path.as_os_str().to_os_string();
@@ -151,6 +151,11 @@ impl ControlServer {
     /// when another live instance already owns `path`; a stale socket from a crash is replaced.
     pub fn start_at(path: PathBuf) -> std::io::Result<Self> {
         let lock_file = acquire_startup_lock(&path)?;
+        Self::start_locked(path, Some(lock_file))
+    }
+
+    /// Starts the server when the caller already holds `acquire_startup_lock(&path)`.
+    pub(crate) fn start_locked(path: PathBuf, lock_file: Option<File>) -> std::io::Result<Self> {
         if UnixStream::connect(&path).is_ok() {
             return Err(std::io::Error::new(
                 ErrorKind::AddrInUse,

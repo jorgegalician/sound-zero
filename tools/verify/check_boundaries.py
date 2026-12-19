@@ -143,6 +143,10 @@ def check_app_ui_invariants(errors: list[str]) -> None:
             errors.append(
                 "app/Sources/SoundZeroApp/SoundZeroApp.swift: use single-instance Window(...), not WindowGroup(...)"
             )
+        if "hasLiveHandle" not in text:
+            errors.append(
+                "app/Sources/SoundZeroApp/SoundZeroApp.swift: must exit duplicate launches when sz_app_new() returns null (D27)"
+            )
     store_file = ROOT / "app" / "Sources" / "SoundZeroApp" / "SoundZeroStore.swift"
     if store_file.exists():
         text = store_file.read_text(encoding="utf-8")
@@ -157,6 +161,19 @@ def check_app_ui_invariants(errors: list[str]) -> None:
             errors.append(
                 "crates/sz-ffi/src/lib.rs: never scan all VST3 bundles in-process; use list_vst3_plugins_safe() (I7)"
             )
+        code_only = text.split("#[cfg(test)]", 1)[0]
+        if (
+            "ErrorKind::AddrInUse" not in code_only
+            or "acquire_startup_lock(" not in code_only
+        ):
+            errors.append(
+                "crates/sz-ffi/src/lib.rs: sz_app_new() must acquire control.sock.lock and return null on AddrInUse (D27)"
+            )
+        for line in code_only.splitlines():
+            if ("ControlServer::start_" in line or "acquire_startup_lock(" in line) and ".ok()" in line:
+                errors.append(
+                    "crates/sz-ffi/src/lib.rs: never swallow startup lock / ControlServer AddrInUse with .ok() (D27)"
+                )
 
 
 def main() -> int:

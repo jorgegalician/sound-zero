@@ -26,10 +26,13 @@ use sz_host::scanner::{list_au_plugins, list_vst3_plugins_safe};
 use sz_model::reducer::{Event, reduce};
 
 /// Opaque live application handle owned by the `SwiftUI` host on the Main thread.
+/// Drop order matters: `controller` detaches from the driver before `control_server` removes
+/// `control.sock` and `_instance_lock` releases `control.sock.lock`.
 #[derive(Debug)]
 pub struct SzApp {
     pub(crate) controller: LiveController,
     control_server: Option<ControlServer>,
+    _instance_lock: Option<std::fs::File>,
     pub(crate) socket_path: PathBuf,
     pub(crate) ui_sync: UiSync,
     pub(crate) quit_requested: bool,
@@ -49,6 +52,7 @@ impl SzApp {
         Ok(Self {
             controller: LiveController::new_with_data_dir(state, false, data_dir),
             control_server: Some(control_server),
+            _instance_lock: None,
             socket_path,
             ui_sync,
             quit_requested: false,
@@ -61,9 +65,27 @@ impl SzApp {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn sz_app_new() -> *mut SzApp {
-    let support_dir = schema::state_dir();
+fn default_control_sock(support_dir: &std::path::Path) -> PathBuf {
+    std::env::var("SZ_CONTROL_SOCK")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(|| support_dir.join("control.sock"), PathBuf::from)
+}
+
+/// Acquires the exclusive `control.sock.lock` before touching `state.json`, crash sentinels, or
+/// `CoreAudio` so a second app launch (even from a different bundle path) cannot coexist with a
+/// live instance or hijack the driver on a transient heartbeat stall (D27).
+fn start_live_app(support_dir: PathBuf, sock_path: PathBuf) -> Option<SzApp> {
+    let instance_lock = match control_server::acquire_startup_lock(&sock_path) {
+        Ok(file) => Some(file),
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => return None,
+        Err(_) => None,
+    };
+    let control_server = match ControlServer::start_locked(sock_path.clone(), None) {
+        Ok(server) => Some(server),
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => return None,
+        Err(_) => None,
+    };
     let loaded = schema::load(&support_dir.join("state.json"));
     let mut ui_sync = UiSync::default();
     ui_sync.storage_error = loaded.as_ref().err().cloned();
@@ -86,22 +108,23 @@ pub extern "C" fn sz_app_new() -> *mut SzApp {
     if claim {
         let _ = controller.tick();
     }
-    let sock_path = std::env::var("SZ_CONTROL_SOCK")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(
-            || controller.data_dir().join("control.sock"),
-            std::path::PathBuf::from,
-        );
-    let control_server = ControlServer::start_at(sock_path.clone()).ok();
     ui_sync.revision = 1;
-    Box::into_raw(Box::new(SzApp {
+    Some(SzApp {
         controller,
         control_server,
+        _instance_lock: instance_lock,
         socket_path: sock_path,
         ui_sync,
         quit_requested: false,
-    }))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sz_app_new() -> *mut SzApp {
+    let support_dir = schema::state_dir();
+    let sock_path = default_control_sock(&support_dir);
+    start_live_app(support_dir, sock_path)
+        .map_or(core::ptr::null_mut(), |app| Box::into_raw(Box::new(app)))
 }
 
 /// # Safety
@@ -284,5 +307,45 @@ mod control_sock_tests {
                 "{denied}"
             );
         }
+    }
+
+    #[test]
+    fn duplicate_launch_is_rejected_before_touching_state_or_sentinels() -> Result<(), String> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros())
+            % 1_000_000;
+        let dir = PathBuf::from(format!("/tmp/sz-si-{}-{nonce}", std::process::id()));
+        let sock = dir.join("control.sock");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+        let first = start_live_app(dir.clone(), sock.clone())
+            .ok_or_else(|| "first instance must acquire control.sock.lock".to_owned())?;
+        assert!(
+            first.control_server.is_some(),
+            "first instance must bind control.sock"
+        );
+        let sentinel = dir.join("loading_plugin.txt");
+        std::fs::write(&sentinel, "au:test:1:2").map_err(|e| e.to_string())?;
+
+        assert!(
+            start_live_app(dir.clone(), sock.clone()).is_none(),
+            "second instance must fail before mutating sentinels or attaching to CoreAudio"
+        );
+        assert!(
+            sentinel.exists(),
+            "rejected duplicate launch must not consume or clear crash sentinels"
+        );
+        assert!(
+            std::os::unix::net::UnixStream::connect(&sock).is_ok(),
+            "first instance control socket must remain reachable"
+        );
+
+        drop(first);
+        let relaunched = start_live_app(dir.clone(), sock.clone())
+            .ok_or_else(|| "relaunch after clean drop must acquire lock".to_owned())?;
+        drop(relaunched);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

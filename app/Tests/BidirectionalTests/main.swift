@@ -68,6 +68,7 @@ enum BidirectionalSuite {
         store.tick()
         check(store.state != nil, "isolated store loaded initial state")
         check(!store.isConsentGranted, "isolated fixture stays Unclaimed (I5)")
+        check(sz_app_new() == nil, "duplicate sz_app_new() returns nil while control.sock.lock is held (D27)")
 
         // --- Direction 1: Native Swift UI Store -> szctl CLI readback ---
         let synthId = store.addHardwareInput(id: "in-synth", leftChannel: 2, name: "Synth")
@@ -153,6 +154,11 @@ enum BidirectionalSuite {
         // Clean up and verify persistence file was written in isolated data dir.
         store.persistLiveState()
         store.shutdown()
+        if let relaunched = sz_app_new() {
+            sz_app_free(relaunched)
+        } else {
+            check(false, "sz_app_new() succeeds after previous instance cleanly shuts down (D27)")
+        }
     }
 }
 

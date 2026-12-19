@@ -153,7 +153,17 @@ if [[ "$RESTART_APP" == "1" ]]; then
     "$STAGED_CTL" quit >/dev/null 2>&1 || true
     if pgrep -x SoundZero >/dev/null 2>&1; then
         osascript -e 'tell application "Sound Zero" to quit' >/dev/null 2>&1 || true
-        sleep 0.5
+        for _ in 1 2 3 4; do
+            pgrep -x SoundZero >/dev/null 2>&1 || break
+            sleep 0.25
+        done
+    fi
+    if pgrep -x SoundZero >/dev/null 2>&1; then
+        pkill -x SoundZero >/dev/null 2>&1 || true
+        for _ in 1 2 3 4 5 6; do
+            pgrep -x SoundZero >/dev/null 2>&1 || break
+            sleep 0.25
+        done
     fi
 fi
 
