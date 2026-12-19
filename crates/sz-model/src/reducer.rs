@@ -129,6 +129,10 @@ pub enum Event {
         app_id: String,
         favorite: bool,
     },
+    SetAppMuted {
+        app_id: String,
+        muted: bool,
+    },
     WorldCoreAudioRestarted,
 }
 
@@ -227,17 +231,7 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             effects.push(Effect::PersistState);
         }
         Event::RemoveSecondaryOutput { id } => {
-            let idx = next
-                .outputs
-                .iter()
-                .position(|o| o.id == id)
-                .ok_or_else(|| DomainError::UnknownOutput(id.as_str().to_owned()))?;
-            if next.outputs.get(idx).is_some_and(|o| o.is_primary) {
-                return Err(DomainError::CannotRemovePrimaryOutput);
-            }
-            next.outputs.remove(idx);
-            effects.push(Effect::RebuildAudioGraph);
-            effects.push(Effect::PersistState);
+            nodes::remove_secondary_output(&mut next, &mut effects, &id)?;
         }
         Event::SetOutputChannels {
             output_id,
@@ -377,7 +371,10 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             nodes::set_app_volume(&mut next, &mut effects, app_id, volume)?;
         }
         Event::SetAppFavorite { app_id, favorite } => {
-            nodes::set_app_favorite(&mut next, &mut effects, app_id, favorite)?;
+            nodes::set_app_favorite(&mut next, &mut effects, &app_id, favorite)?;
+        }
+        Event::SetAppMuted { app_id, muted } => {
+            nodes::set_app_muted(&mut next, &mut effects, &app_id, muted)?;
         }
     }
 

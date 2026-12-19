@@ -146,6 +146,7 @@ struct AppLevelModel: Codable, Identifiable, Equatable {
     let peak_left_dbfs: Float
     let peak_right_dbfs: Float
     let volume: Float
+    let muted: Bool
     let playing: Bool
     let favorite: Bool
 }
@@ -156,6 +157,7 @@ struct AppRowModel: Identifiable, Equatable {
     let name: String
     let bundlePath: String?
     let volume: Float
+    let muted: Bool
     let playing: Bool
     let favorite: Bool
 
@@ -164,15 +166,20 @@ struct AppRowModel: Identifiable, Equatable {
         name = m.name
         bundlePath = m.bundle_path
         volume = m.volume
+        muted = m.muted
         playing = m.playing
         favorite = m.favorite
     }
 
-    init(id: String, name: String, bundlePath: String?, volume: Float, playing: Bool, favorite: Bool) {
+    init(
+        id: String, name: String, bundlePath: String?, volume: Float, muted: Bool = false,
+        playing: Bool, favorite: Bool
+    ) {
         self.id = id
         self.name = name
         self.bundlePath = bundlePath
         self.volume = volume
+        self.muted = muted
         self.playing = playing
         self.favorite = favorite
     }

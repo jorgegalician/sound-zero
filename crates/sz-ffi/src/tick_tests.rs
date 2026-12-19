@@ -106,6 +106,7 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
             peak_left_dbfs: -6.0,
             peak_right_dbfs: -7.0,
             volume: 0.5,
+            muted: false,
             playing: true,
             favorite: false,
         }],

@@ -184,10 +184,20 @@ mod tests {
             ctrl.state().app_volumes.get(&id()).map(|v| v.scalar()),
             Some(0.25)
         );
+        let mute = UiCommand::SetAppMuted {
+            app_id: id(),
+            muted: true,
+        };
+        assert!(apply_ui_command(&mut ctrl, mute).is_ok());
+        assert_eq!(ctrl.state().muted_apps, [id()]);
         assert!(apply_ui_command(&mut ctrl, set(1.0)).is_ok());
         assert!(
             ctrl.state().app_volumes.is_empty(),
             "full scale is stored as no entry"
+        );
+        assert!(
+            ctrl.state().muted_apps.is_empty(),
+            "moving the slider unmutes"
         );
     }
 

@@ -82,6 +82,7 @@ enum BidirectionalSuite {
         check(store.savePreset(name: "Nearfield"), "UI saved Nearfield preset")
         store.setAppVolume(appId: "com.apple.Music", volume: 0.5)
         store.setAppFavorite(appId: "com.apple.Music", favorite: true)
+        store.setAppMuted(appId: "com.apple.Music", muted: true)
         store.setBufferFrames(128)
 
         if let caps = runJson(bin: szctlBin, sock: sock, ["capabilities"]) {
@@ -102,6 +103,9 @@ enum BidirectionalSuite {
             check((st["buffer_frames"] as? Int) == 128, "CLI observes UI buffer frames 128")
             let favs = st["favorite_apps"] as? [String] ?? []
             check(favs.contains("com.apple.Music"), "CLI observes UI favorite app")
+            check((st["muted_apps"] as? [String]) == ["com.apple.Music"], "CLI observes UI muted app")
+            let vols = st["app_volumes"] as? [String: Int] ?? [:]
+            check(vols["com.apple.Music"] == 500, "muting keeps the app's volume for unmute")
             let outs = st["outputs"] as? [[String: Any]] ?? []
             check(outs.count == 2, "CLI observes Main + Phones")
             check((outs.first?["monitor_mode"] as? String) == "side", "CLI observes UI Main Side monitor")

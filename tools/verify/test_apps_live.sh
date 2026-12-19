@@ -77,6 +77,7 @@ cleanup() {
     stop_tone
     if [[ -n "$APP_ID" ]]; then
         "$SZCTL" app-volume "$APP_ID" "${ORIG_VOLUME:-100}" >/dev/null 2>&1 || true
+        [[ "$ORIG_MUTED" == "true" ]] && "$SZCTL" app-mute "$APP_ID" on >/dev/null 2>&1 || true
         "$SZCTL" app-fav "$APP_ID" "$([[ "$ORIG_FAV" == "true" ]] && echo on || echo off)" >/dev/null 2>&1 || true
     fi
     rm -rf "$TMP"
@@ -122,6 +123,7 @@ done
 [[ -n "$APP_ID" ]] || fail "no app listed playing at -60 dBFS: $("$SZCTL" apps)"
 ORIG_VOLUME="$(app_field "$APP_ID" volume | python3 -c 'import sys; print(round(float(sys.stdin.read())*100))')"
 ORIG_FAV="$(app_field "$APP_ID" favorite)"
+ORIG_MUTED="$(app_field "$APP_ID" muted)"
 "$SZCTL" app-volume "$APP_ID" 100 >/dev/null
 "$SZCTL" app-fav "$APP_ID" off >/dev/null
 ok "$APP_ID listed (owner settings: volume ${ORIG_VOLUME}%, favourite $ORIG_FAV; restored on exit)"
@@ -139,6 +141,20 @@ in_range "$P" -73.5 -70.5 || fail "app meter $P dBFS at 50%, expected about -72"
 S="$(max_peak system_peak)"
 in_range "$S" -73.5 -70.5 || fail "system input $S dBFS at 50%, expected about -72"
 ok "app meter $P dBFS, system input $S dBFS"
+
+step "2b. The mute button silences the app, keeps its 50% volume, and unmute restores it"
+"$SZCTL" app-mute "$APP_ID" on >/dev/null
+sleep 1.2
+S="$(max_peak system_peak)"
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < -100 else 1)' "$S" \
+    || fail "system input $S dBFS with the app muted, expected silence"
+[[ "$(app_field "$APP_ID" muted)" == "true" ]] || fail "app not reported as muted"
+[[ "$(app_field "$APP_ID" volume)" == "0.5" ]] || fail "mute changed the app's volume"
+"$SZCTL" app-mute "$APP_ID" off >/dev/null
+sleep 1.2
+S="$(max_peak system_peak)"
+in_range "$S" -73.5 -70.5 || fail "system input $S dBFS after unmute, expected about -72"
+ok "silent while muted, back to $S dBFS at 50% after unmute"
 
 step "3. Volume 0 mutes the app but it stays listed and playing"
 "$SZCTL" app-volume "$APP_ID" 0 >/dev/null

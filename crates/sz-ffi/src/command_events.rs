@@ -289,6 +289,7 @@ pub(crate) fn events_for(
         UiCommand::SetAppFavorite { app_id, favorite } => {
             one(Event::SetAppFavorite { app_id, favorite })
         }
+        UiCommand::SetAppMuted { app_id, muted } => one(Event::SetAppMuted { app_id, muted }),
         UiCommand::OpenPluginEditor { .. }
         | UiCommand::SetDeviceVolume { .. }
         | UiCommand::HandleSleep

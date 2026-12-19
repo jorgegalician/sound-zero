@@ -22,6 +22,8 @@ struct VolumeSlider: View {
     var readoutWidth: CGFloat = RowMetrics.readoutWidth
     var disabledText = "On device"
     var accessibilityId: String? = nil
+    /// Greys the fill and knob but keeps the level, which unmuting restores.
+    var muted = false
     let onChange: (Float) -> Void
 
     @State private var dragValue: Float?
@@ -34,7 +36,7 @@ struct VolumeSlider: View {
             track(v: v, knob: knob, x: x)
             Text(v.map { "\(Int(($0 * 100).rounded()))%" } ?? disabledText)
                 .font(SZFont.ui(11.5).monospacedDigit())
-                .foregroundStyle(v == nil ? Palette.mut : Color(hex: 0xC5C5C5))
+                .foregroundStyle(v == nil ? Palette.mut : muted ? Palette.faint : Color(hex: 0xC5C5C5))
                 .frame(width: readoutWidth, alignment: .trailing)
                 .lineLimit(1)
                 .accessibilityHidden(true)
@@ -48,10 +50,10 @@ struct VolumeSlider: View {
                 .frame(width: sliderWidth, height: 3)
             if let v {
                 Capsule()
-                    .fill(Palette.acc)
+                    .fill(muted ? Palette.faint : Palette.acc)
                     .frame(width: max(3, CGFloat(v) * sliderWidth), height: 3)
                 Circle()
-                    .fill(Color(hex: 0xFAFAFA))
+                    .fill(muted ? Palette.dim : Color(hex: 0xFAFAFA))
                     .frame(width: knob, height: knob)
                     .offset(x: x)
             } else {
@@ -74,14 +76,16 @@ struct VolumeSlider: View {
                 }
                 .onEnded { _ in dragValue = nil }
         )
-        .help(v.map { "\(label) · \(Int(($0 * 100).rounded()))%" } ?? disabledHelp)
+        .help(v.map { "\(label) · \(Int(($0 * 100).rounded()))%\(muted ? " (muted)" : "")" } ?? disabledHelp)
         .accessibilityRepresentation {
             Slider(
                 value: Binding(get: { Double(value ?? 0) }, set: { onChange(Float($0)) }),
                 in: 0...1, step: 0.05
             ) { Text(label) }
                 .disabled(value == nil)
-                .accessibilityValue(v.map { "\(Int(($0 * 100).rounded())) percent" } ?? disabledText)
+                .accessibilityValue(
+                    v.map { "\(Int(($0 * 100).rounded())) percent\(muted ? ", muted" : "")" } ?? disabledText
+                )
                 .accessibilityHint(value == nil ? disabledHelp : "")
                 .modifier(OptionalAccessibilityID(id: accessibilityId))
         }

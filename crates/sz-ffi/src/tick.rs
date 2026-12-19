@@ -67,8 +67,9 @@ struct AppDto {
     bundle_path: Option<String>,
     peak_left_dbfs: f32,
     peak_right_dbfs: f32,
-    /// Slider position 0..1.
+    /// Slider position 0..1 (kept while muted).
     volume: f32,
+    muted: bool,
     playing: bool,
     favorite: bool,
 }
@@ -337,6 +338,7 @@ pub(crate) fn build_tick_json(
                 peak_left_dbfs: linear_to_dbfs(a.peak_left),
                 peak_right_dbfs: linear_to_dbfs(a.peak_right),
                 volume: a.volume,
+                muted: a.muted,
                 playing: a.playing,
                 favorite: a.favorite,
             })

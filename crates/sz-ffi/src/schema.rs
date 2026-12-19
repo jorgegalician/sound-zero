@@ -131,6 +131,11 @@ pub(crate) enum UiCommand {
         app_id: String,
         favorite: bool,
     },
+    /// Silences an app while keeping its volume for unmute.
+    SetAppMuted {
+        app_id: String,
+        muted: bool,
+    },
     /// Moves the output device's own hardware volume (never a digital gain).
     SetDeviceVolume {
         scalar: f32,

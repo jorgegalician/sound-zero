@@ -103,13 +103,14 @@ JOURNEYS: tuple[JourneySpec, ...] = (
     ),
     JourneySpec(
         id="apps",
-        title="System disclosure, per-app volume, zero mute, favorites, 2s/10s holds",
+        title="System disclosure, per-app volume, mute button, favorites, 2s/10s holds",
         fixture="system-apps-music-safari",
-        ax_ids=("rackSystemToggle", "appSlider", "appStar"),
-        expected="Per-app attenuate-only gain, 2 s playing indicator, 10 s listing hold, persistent favorites, one System source in Matrix.",
-        cli_commands=("apps", "app-volume", "app-fav"),
+        ax_ids=("rackSystemToggle", "appSlider", "appMute", "appStar"),
+        expected="Per-app attenuate-only gain, mute that keeps the volume, 2 s playing indicator, 10 s listing hold, persistent favorites, one System source in Matrix.",
+        cli_commands=("apps", "app-volume", "app-mute", "app-fav"),
         checks=(
             ("model-app-list", ("cargo", "test", "-p", "sz-model", "app_list::tests")),
+            ("model-app-mute", ("cargo", "test", "-p", "sz-model", "muting_an_app")),
             ("sz-ctl-app-resolve", ("cargo", "test", "-p", "sz-ctl")),
             ("ui-cli-bidirectional", ("./tools/verify/test_ui_cli_bidirectional.sh",)),
         ),

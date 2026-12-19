@@ -186,3 +186,62 @@ fn app_volumes_attenuate_only_and_favourites_toggle() -> Result<(), DomainError>
     );
     Ok(())
 }
+
+#[test]
+fn muting_an_app_silences_it_in_the_driver_and_unmuting_restores_its_slider()
+-> Result<(), DomainError> {
+    let music = || "com.apple.Music".to_owned();
+    let mute = |muted| Event::SetAppMuted {
+        app_id: music(),
+        muted,
+    };
+    let half = AppVolume::from_scalar(0.5).ok_or(DomainError::EmptyIdentifier("vol"))?;
+    let (state, _) = reduce(
+        &AppState::initial(),
+        Event::SetAppVolume {
+            app_id: music(),
+            volume: half,
+        },
+    )?;
+    let (muted, effects) = reduce(&state, mute(true))?;
+    assert_eq!(effects, vec![Effect::PersistState], "no graph rebuild");
+    assert!(muted.is_app_muted("com.apple.Music"));
+    assert_eq!(muted.app_volume("com.apple.Music"), half, "slider kept");
+    assert_eq!(
+        muted.driver_app_volumes().get("com.apple.Music"),
+        Some(&AppVolume::SILENT)
+    );
+    assert_eq!(reduce(&muted, mute(true))?.1, vec![], "idempotent");
+
+    let (unmuted, _) = reduce(&muted, mute(false))?;
+    assert_eq!(unmuted, state, "unmute restores the exact prior state");
+
+    // A muted app at full scale is still silenced, and moving its slider unmutes it.
+    let (full_muted, _) = reduce(&AppState::initial(), mute(true))?;
+    assert_eq!(
+        full_muted.driver_app_volumes().get("com.apple.Music"),
+        Some(&AppVolume::SILENT)
+    );
+    let (dragged, effects) = reduce(
+        &full_muted,
+        Event::SetAppVolume {
+            app_id: music(),
+            volume: AppVolume::FULL,
+        },
+    )?;
+    assert!(!dragged.is_app_muted("com.apple.Music"));
+    assert_eq!(effects, vec![Effect::PersistState]);
+    assert!(dragged.driver_app_volumes().is_empty());
+
+    assert_eq!(
+        reduce(
+            &AppState::initial(),
+            Event::SetAppMuted {
+                app_id: " ".to_owned(),
+                muted: true,
+            }
+        ),
+        Err(DomainError::EmptyIdentifier("app_id"))
+    );
+    Ok(())
+}

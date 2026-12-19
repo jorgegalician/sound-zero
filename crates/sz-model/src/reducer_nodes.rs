@@ -218,7 +218,27 @@ pub(crate) fn clear_output_chain(
     Ok(())
 }
 
+pub(crate) fn remove_secondary_output(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    id: &OutputId,
+) -> Result<(), DomainError> {
+    let idx = next
+        .outputs
+        .iter()
+        .position(|o| &o.id == id)
+        .ok_or_else(|| DomainError::UnknownOutput(id.as_str().to_owned()))?;
+    if next.outputs.get(idx).is_some_and(|o| o.is_primary) {
+        return Err(DomainError::CannotRemovePrimaryOutput);
+    }
+    next.outputs.remove(idx);
+    effects.push(Effect::RebuildAudioGraph);
+    effects.push(Effect::PersistState);
+    Ok(())
+}
+
 /// Full scale is stored as "no entry", so the map only holds apps the user turned down.
+/// Moving a muted app's slider unmutes it, like a mixer fader.
 /// Per-app levels never rebuild the audio graph: the app pushes them into the driver each tick.
 pub(crate) fn set_app_volume(
     next: &mut AppState,
@@ -229,34 +249,58 @@ pub(crate) fn set_app_volume(
     if app_id.trim().is_empty() {
         return Err(DomainError::EmptyIdentifier("app_id"));
     }
+    let unmuted = toggle_listed(&mut next.muted_apps, &app_id, false);
     let changed = if volume == AppVolume::FULL {
         next.app_volumes.remove(&app_id).is_some()
     } else {
         next.app_volumes.insert(app_id, volume) != Some(volume)
     };
-    if changed {
+    if changed || unmuted {
         effects.push(Effect::PersistState);
     }
     Ok(())
 }
 
+/// Silences an app without touching its slider, so unmuting restores the same level.
+pub(crate) fn set_app_muted(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    app_id: &str,
+    muted: bool,
+) -> Result<(), DomainError> {
+    if app_id.trim().is_empty() {
+        return Err(DomainError::EmptyIdentifier("app_id"));
+    }
+    if toggle_listed(&mut next.muted_apps, app_id, muted) {
+        effects.push(Effect::PersistState);
+    }
+    Ok(())
+}
+
+/// Adds or removes `app_id` in `list`; `true` when the list changed.
+fn toggle_listed(list: &mut Vec<String>, app_id: &str, present: bool) -> bool {
+    let has = list.iter().any(|a| a == app_id);
+    if present && !has {
+        list.push(app_id.to_owned());
+    } else if !present && has {
+        list.retain(|a| a != app_id);
+    } else {
+        return false;
+    }
+    true
+}
+
 pub(crate) fn set_app_favorite(
     next: &mut AppState,
     effects: &mut Vec<Effect>,
-    app_id: String,
+    app_id: &str,
     favorite: bool,
 ) -> Result<(), DomainError> {
     if app_id.trim().is_empty() {
         return Err(DomainError::EmptyIdentifier("app_id"));
     }
-    let present = next.favorite_apps.contains(&app_id);
-    if favorite && !present {
-        next.favorite_apps.push(app_id);
-    } else if !favorite && present {
-        next.favorite_apps.retain(|a| a != &app_id);
-    } else {
-        return Ok(());
+    if toggle_listed(&mut next.favorite_apps, app_id, favorite) {
+        effects.push(Effect::PersistState);
     }
-    effects.push(Effect::PersistState);
     Ok(())
 }

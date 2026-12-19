@@ -19,8 +19,9 @@ pub struct AppLevel {
     /// What the app plays at after its volume (source peak x gain), for the meter.
     pub peak_left: f32,
     pub peak_right: f32,
-    /// Slider position, 0..1.
+    /// Slider position, 0..1 (kept while muted).
     pub volume: f32,
+    pub muted: bool,
     /// Emitted audio in the last 2 s (measured before its volume, so a muted app still plays).
     pub playing: bool,
     pub favorite: bool,
@@ -108,7 +109,8 @@ impl AppTracker {
                     bundle_path: ident.and_then(|i| i.bundle_path),
                     peak_left,
                     peak_right,
-                    volume: volume_of(state, &id).scalar(),
+                    volume: state.app_volume(&id).scalar(),
+                    muted: state.is_app_muted(&id),
                     playing: self.activity.is_playing(&id, now_ms),
                     favorite: state.favorite_apps.contains(&id),
                     app_id: id,
@@ -120,14 +122,6 @@ impl AppTracker {
         });
         levels
     }
-}
-
-fn volume_of(state: &AppState, app_id: &str) -> AppVolume {
-    state
-        .app_volumes
-        .get(app_id)
-        .copied()
-        .unwrap_or(AppVolume::FULL)
 }
 
 impl LiveController {
@@ -313,6 +307,24 @@ mod tests {
                 "listed and playing at {ms} ms, with a silent meter: {l:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_muted_app_keeps_its_slider_and_reads_as_muted() {
+        let mut state = AppState::initial();
+        state.app_volumes.insert(
+            "com.spotify.client".to_owned(),
+            AppVolume::from_scalar(0.6).unwrap_or(AppVolume::FULL),
+        );
+        state.muted_apps.push("com.spotify.client".to_owned());
+        let mut t = AppTracker::default();
+        let spotify = (client(20, 0.4, 0.0), ident("com.spotify.client", "Spotify"));
+        let l = t.levels(&state, &[spotify], 0, no_lookup);
+        assert!(
+            l.first()
+                .is_some_and(|s| s.muted && s.playing && (s.volume - 0.6).abs() < 1e-6),
+            "{l:?}"
+        );
     }
 
     #[test]

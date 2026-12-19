@@ -1,5 +1,5 @@
-//! `szctl apps | app-volume | app-fav`: the APPS list (favourites plus apps heard in the last
-//! 10 s, D18) and per-app volume and favourites over `control.sock`.
+//! `szctl apps | app-volume | app-mute | app-fav`: the APPS list (favourites plus apps heard in
+//! the last 10 s, D18) and per-app volume, mute and favourites over `control.sock`.
 
 use crate::rpc::{CliError, send_request};
 use serde_json::{Value, json};
@@ -8,7 +8,8 @@ use std::path::Path;
 pub(crate) fn print_usage() {
     for line in [
         "apps [--json]                     List favourite apps and apps heard in the last 10 s",
-        "app-volume <app> <0-100>          Set an app's volume (name or bundle id)",
+        "app-volume <app> <0-100>          Set an app's volume (name or bundle id); unmutes it",
+        "app-mute <app> <on|off>           Mute or unmute an app (keeps its volume)",
         "app-fav <app> <on|off>            Star or unstar an app (always listed while starred)",
     ] {
         println!("  {line}");
@@ -63,10 +64,11 @@ fn print_apps(apps: &[Value]) {
         let flag = |k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
         let num = |k: &str| a.get(k).and_then(Value::as_f64).unwrap_or(0.0);
         println!(
-            "{} {:<24} {:>4.0}%  {:<8} {:>6.1} dBFS  {}",
+            "{} {:<24} {:>4.0}% {} {:<8} {:>6.1} dBFS  {}",
             if flag("favorite") { "*" } else { " " },
             a.get("name").and_then(Value::as_str).unwrap_or("?"),
             num("volume") * 100.0,
+            if flag("muted") { "muted" } else { "     " },
             if flag("playing") { "playing" } else { "silent" },
             num("peak_left_dbfs").max(num("peak_right_dbfs")),
             a.get("id").and_then(Value::as_str).unwrap_or("?"),
@@ -116,18 +118,35 @@ pub(crate) fn cmd_app_volume(
 }
 
 pub(crate) fn cmd_app_fav(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
-    let usage = || CliError::usage("Usage: szctl app-fav <app> <on|off>");
+    send_app_switch(sock, args, json_mode, "SetAppFavorite", "favorite")
+}
+
+pub(crate) fn cmd_app_mute(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
+    send_app_switch(sock, args, json_mode, "SetAppMuted", "muted")
+}
+
+/// `<verb> <app> <on|off>` -> `{"cmd": cmd, "app_id": .., field: bool}`.
+fn send_app_switch(
+    sock: &Path,
+    args: &[String],
+    json_mode: bool,
+    cmd: &str,
+    field: &str,
+) -> Result<(), CliError> {
+    let verb = args.first().map_or("", String::as_str);
+    let usage = || CliError::usage(format!("Usage: szctl {verb} <app> <on|off>"));
     let query = args.get(1).ok_or_else(usage)?;
-    let favorite = match args.get(2).map(String::as_str) {
+    let on = match args.get(2).map(String::as_str) {
         Some("on") => true,
         Some("off") => false,
         _ => return Err(usage()),
     };
     let id = resolve_app_id(&listed_apps(sock)?, query)?;
-    let req = json!({"op": "command", "payload": {
-        "cmd": "SetAppFavorite", "app_id": id, "favorite": favorite
-    }});
-    let data = send_request(sock, &req)?;
+    let mut payload = serde_json::Map::new();
+    payload.insert("cmd".to_owned(), json!(cmd));
+    payload.insert("app_id".to_owned(), json!(id));
+    payload.insert(field.to_owned(), json!(on));
+    let data = send_request(sock, &json!({"op": "command", "payload": payload}))?;
     if json_mode {
         crate::rpc::print_json(&data)?;
     } else {

@@ -27,6 +27,7 @@ enum AccessibilityID {
     static func rackRemove(_ id: String) -> String { "sz.rack.remove.\(id)" }
 
     static func appSlider(_ bundleId: String) -> String { "sz.app.\(bundleId).slider" }
+    static func appMute(_ bundleId: String) -> String { "sz.app.\(bundleId).mute" }
     static func appStar(_ bundleId: String) -> String { "sz.app.\(bundleId).star" }
     static func meter(_ nodeId: String) -> String { "sz.meter.\(nodeId)" }
 

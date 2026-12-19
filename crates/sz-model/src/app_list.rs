@@ -17,6 +17,7 @@ pub struct AppVolume(u16);
 
 impl AppVolume {
     pub const FULL: Self = Self(1000);
+    pub const SILENT: Self = Self(0);
 
     /// `None` unless `scalar` is a finite value in 0..=1.
     pub fn from_scalar(scalar: f32) -> Option<Self> {
@@ -47,6 +48,30 @@ impl TryFrom<u16> for AppVolume {
 impl From<AppVolume> for u16 {
     fn from(v: AppVolume) -> Self {
         v.0
+    }
+}
+
+impl crate::AppState {
+    /// The volume of `app_id`'s slider (full scale unless turned down), whether or not muted.
+    pub fn app_volume(&self, app_id: &str) -> AppVolume {
+        self.app_volumes
+            .get(app_id)
+            .copied()
+            .unwrap_or(AppVolume::FULL)
+    }
+
+    pub fn is_app_muted(&self, app_id: &str) -> bool {
+        self.muted_apps.iter().any(|a| a == app_id)
+    }
+
+    /// What the driver applies per app: each slider's volume, with muted apps at silence.
+    /// Apps not listed play at full scale.
+    pub fn driver_app_volumes(&self) -> BTreeMap<String, AppVolume> {
+        let mut volumes = self.app_volumes.clone();
+        for app_id in &self.muted_apps {
+            volumes.insert(app_id.clone(), AppVolume::SILENT);
+        }
+        volumes
     }
 }
 

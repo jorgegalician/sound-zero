@@ -143,6 +143,10 @@ extension SoundZeroStore {
         dispatch(["cmd": "SetAppVolume", "app_id": appId, "volume": min(max(volume, 0), 1)])
     }
 
+    func setAppMuted(appId: String, muted: Bool) {
+        dispatch(["cmd": "SetAppMuted", "app_id": appId, "muted": muted])
+    }
+
     func setAppFavorite(appId: String, favorite: Bool) {
         dispatch(["cmd": "SetAppFavorite", "app_id": appId, "favorite": favorite])
     }

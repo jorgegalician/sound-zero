@@ -6,6 +6,8 @@
 
 pub mod app_list;
 pub use app_list::AppVolume;
+mod error;
+pub use error::DomainError;
 pub mod reconciler;
 pub mod reducer;
 pub mod storage;
@@ -214,6 +216,9 @@ pub struct AppState {
     /// Bundle ids starred to stay in the APPS list while silent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorite_apps: Vec<String>,
+    /// Bundle ids silenced by their mute button; their `app_volumes` entry is kept for unmute.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted_apps: Vec<String>,
 }
 
 impl AppState {
@@ -251,11 +256,10 @@ impl AppState {
             learned_safety_offsets: BTreeMap::new(),
             app_volumes: BTreeMap::new(),
             favorite_apps: Vec::new(),
+            muted_apps: Vec::new(),
         }
     }
 
-    /// Checks all structural invariants on `AppState`.
-    /// Every transition from `reducer::reduce` must preserve `validate().is_ok()`.
     /// The plug-in chain owned by `owner`, if that node exists.
     pub fn chain(&self, owner: &ChainOwner) -> Option<&[PluginSlot]> {
         match owner {
@@ -284,6 +288,8 @@ impl AppState {
             )
     }
 
+    /// Checks all structural invariants on `AppState`.
+    /// Every transition from `reducer::reduce` must preserve `validate().is_ok()`.
     pub fn validate(&self) -> Result<(), DomainError> {
         if self.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(DomainError::UnsupportedSchema(self.schema_version));
@@ -364,35 +370,4 @@ impl AppState {
 
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DomainError {
-    EmptyIdentifier(&'static str),
-    UnsupportedSchema(u32),
-    InvalidPrimaryCount(usize),
-    DuplicateInputId(String),
-    DuplicateOutputId(String),
-    UnknownInput(String),
-    UnknownOutput(String),
-    UnknownPreset(String),
-    CannotRemovePrimaryOutput,
-    CannotRemoveSystemInput,
-    PrimaryCannotMirror,
-    OutputMirrorsPrimary(String),
-    RouteNotConnected {
-        output_id: String,
-        input_id: String,
-    },
-    TooManyHardwareInputs(usize),
-    OverlappingOutputChannels {
-        first: ChannelPair,
-        second: ChannelPair,
-    },
-    OverlappingInputChannels {
-        first: ChannelPair,
-        second: ChannelPair,
-    },
-    ConsentRequired,
-    PluginBlockedBySafeMode(String),
 }

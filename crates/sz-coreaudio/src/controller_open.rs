@@ -31,7 +31,7 @@ impl LiveController {
             buffer_frames,
             &hw_pairs,
             graph,
-            !self.state.app_volumes.is_empty(),
+            !self.state.driver_app_volumes().is_empty(),
         )?;
         sess.update_gains(&self.state);
         let actual_t = sess.telemetry();

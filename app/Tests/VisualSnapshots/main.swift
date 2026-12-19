@@ -66,6 +66,7 @@ enum VisualHarness {
                 peak_left_dbfs: -10.5,
                 peak_right_dbfs: -13.5,
                 volume: 0.82,
+                muted: false,
                 playing: true,
                 favorite: true
             ),
@@ -76,6 +77,7 @@ enum VisualHarness {
                 peak_left_dbfs: -28.0,
                 peak_right_dbfs: -31.0,
                 volume: 0.40,
+                muted: true,
                 playing: true,
                 favorite: false
             ),

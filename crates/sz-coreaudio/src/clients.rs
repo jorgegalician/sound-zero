@@ -99,9 +99,9 @@ impl AudioSession {
     }
 
     pub(crate) fn update_gains(&mut self, state: &sz_model::AppState) {
-        let enabled = !state.app_volumes.is_empty();
-        self.protect_clients(enabled);
-        self.gains.update(self.raw, &state.app_volumes);
+        let volumes = state.driver_app_volumes();
+        self.protect_clients(!volumes.is_empty());
+        self.gains.update(self.raw, &volumes);
     }
 }
 

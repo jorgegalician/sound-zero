@@ -310,6 +310,7 @@ fn run(sock: &Path, json_mode: bool, args: &[String]) -> Result<(), CliError> {
         "apps" => apps_cmd::cmd_apps(sock, args, json_mode),
         "app-volume" => apps_cmd::cmd_app_volume(sock, args, json_mode),
         "app-fav" => apps_cmd::cmd_app_fav(sock, args, json_mode),
+        "app-mute" => apps_cmd::cmd_app_mute(sock, args, json_mode),
         "outputs" => routing_cmd::cmd_outputs(sock, json_mode),
         "output" => routing_cmd::cmd_output(sock, args, json_mode),
         "inputs" => routing_cmd::cmd_inputs(sock, json_mode),
