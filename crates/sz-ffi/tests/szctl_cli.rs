@@ -227,6 +227,26 @@ fn szctl_exercises_capabilities_routing_gains_mirror_monitor_presets_wait_and_er
         Some(&json!("side"))
     );
 
+    // 6b. App command replies show the change they made. This host never ticks, so a reply
+    // built from a list cached at the last tick would miss each of these.
+    let app_reply = |args: &[&str]| -> Result<Value, String> {
+        let out = run_szctl(&sock, args)?;
+        assert!(out.status.success(), "{args:?} failed");
+        let data = parse_json(&out)?;
+        Ok(data
+            .pointer("/apps")
+            .and_then(Value::as_array)
+            .and_then(|apps| apps.iter().find(|a| a["id"] == "com.apple.Music").cloned())
+            .unwrap_or(Value::Null))
+    };
+    let music = app_reply(&["--json", "app-fav", "com.apple.Music", "on"])?;
+    assert_eq!(music.pointer("/favorite"), Some(&json!(true)), "{music}");
+    let music = app_reply(&["--json", "app-mute", "com.apple.Music", "on"])?;
+    assert_eq!(music.pointer("/muted"), Some(&json!(true)), "{music}");
+    let music = app_reply(&["--json", "app-volume", "com.apple.Music", "40"])?;
+    assert_eq!(music.pointer("/volume"), Some(&json!(0.4)), "{music}");
+    assert_eq!(music.pointer("/muted"), Some(&json!(false)), "{music}");
+
     // 7. Wait timeout returns exit code 3 with diagnostic payload.
     let timeout = run_szctl(
         &sock,

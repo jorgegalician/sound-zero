@@ -45,13 +45,25 @@ pub(crate) struct AppTracker {
     /// gone by the next tick took its last peaks with its slot, so its app counts as heard until
     /// the client vanished.
     audible_last_tick: Vec<(u32, u32, String)>,
-    /// The list from the last tick, for read-only snapshots.
-    last: Vec<AppLevel>,
+    /// What the last tick measured. Rows are rebuilt from it with the current state, so a
+    /// read between ticks (a `control.sock` reply) shows a volume, mute or star just set.
+    last: Observed,
+}
+
+#[derive(Debug, Default)]
+struct Observed {
+    /// Apps heard within `LIST_HOLD_MS`, sorted.
+    heard: Vec<String>,
+    playing: Vec<String>,
+    /// Per app: what it played at after its gain, for the meter.
+    peaks: HashMap<String, (f32, f32)>,
 }
 
 impl AppTracker {
-    pub(crate) fn last(&self) -> &[AppLevel] {
-        &self.last
+    /// The last tick's list with volume, mute and favourites from `state`, for read-only
+    /// snapshots. Names an app starred since that tick through Launch Services.
+    pub(crate) fn current(&self, state: &AppState) -> Vec<AppLevel> {
+        self.rows(state, app_identity_for_id)
     }
 
     /// Milliseconds on this tracker's monotonic clock.
@@ -69,7 +81,7 @@ impl AppTracker {
         now_ms: u64,
         resolve: impl Fn(&str) -> Option<AppIdentity>,
     ) -> Vec<AppLevel> {
-        let mut peaks: HashMap<&str, (f32, f32)> = HashMap::new();
+        let mut peaks: HashMap<String, (f32, f32)> = HashMap::new();
         for (slot, generation, id) in &self.audible_last_tick {
             let alive = clients
                 .iter()
@@ -88,20 +100,45 @@ impl AppTracker {
             }
             self.known.insert(ident.app_id.clone(), Some(ident.clone()));
             let g = c.applied_gain;
-            let p = peaks.entry(ident.app_id.as_str()).or_insert((0.0, 0.0));
+            let p = peaks.entry(ident.app_id.clone()).or_insert((0.0, 0.0));
             *p = (p.0.max(c.peak_left * g), p.1.max(c.peak_right * g));
         }
+        let heard = self.activity.listed(&[], now_ms);
         let listed = self.activity.listed(&state.favorite_apps, now_ms);
         self.known.retain(|id, _| listed.contains(id));
-        let mut levels: Vec<AppLevel> = listed
+        for id in &listed {
+            if !self.known.contains_key(id) {
+                let ident = resolve(id);
+                self.known.insert(id.clone(), ident);
+            }
+        }
+        self.last = Observed {
+            playing: heard
+                .iter()
+                .filter(|id| self.activity.is_playing(id, now_ms))
+                .cloned()
+                .collect(),
+            heard,
+            peaks,
+        };
+        self.rows(state, resolve)
+    }
+
+    /// Favourites plus apps heard at the last tick, sorted by name. `resolve` names an app
+    /// with no known identity (one starred since the last tick).
+    fn rows(
+        &self,
+        state: &AppState,
+        resolve: impl Fn(&str) -> Option<AppIdentity>,
+    ) -> Vec<AppLevel> {
+        let mut ids: Vec<&String> = self.last.heard.iter().chain(&state.favorite_apps).collect();
+        ids.sort();
+        ids.dedup();
+        let mut levels: Vec<AppLevel> = ids
             .into_iter()
             .map(|id| {
-                let ident = self
-                    .known
-                    .entry(id.clone())
-                    .or_insert_with(|| resolve(&id))
-                    .clone();
-                let (peak_left, peak_right) = peaks.get(id.as_str()).copied().unwrap_or_default();
+                let ident = self.known.get(id).cloned().unwrap_or_else(|| resolve(id));
+                let (peak_left, peak_right) = self.last.peaks.get(id).copied().unwrap_or_default();
                 AppLevel {
                     name: ident
                         .as_ref()
@@ -109,11 +146,11 @@ impl AppTracker {
                     bundle_path: ident.and_then(|i| i.bundle_path),
                     peak_left,
                     peak_right,
-                    volume: state.app_volume(&id).scalar(),
-                    muted: state.is_app_muted(&id),
-                    playing: self.activity.is_playing(&id, now_ms),
-                    favorite: state.favorite_apps.contains(&id),
-                    app_id: id,
+                    volume: state.app_volume(id).scalar(),
+                    muted: state.is_app_muted(id),
+                    playing: self.last.playing.contains(id),
+                    favorite: state.favorite_apps.contains(id),
+                    app_id: id.clone(),
                 }
             })
             .collect();
@@ -151,213 +188,10 @@ impl LiveController {
             known.push((c, ident));
         }
         let now_ms = tracker.now_ms(Instant::now());
-        let levels = tracker.levels(&self.state, &known, now_ms, app_identity_for_id);
-        tracker.last.clone_from(&levels);
-        levels
+        tracker.levels(&self.state, &known, now_ms, app_identity_for_id)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sz_model::app_list::{LIST_HOLD_MS, PLAYING_HOLD_MS};
-
-    fn client(pid: i32, peak: f32, gain: f32) -> ClientLevel {
-        ClientLevel {
-            slot: 0,
-            generation: 1,
-            pid,
-            peak_left: peak,
-            peak_right: peak / 2.0,
-            applied_gain: gain,
-        }
-    }
-
-    fn ident(id: &str, name: &str) -> AppIdentity {
-        AppIdentity {
-            app_id: id.to_owned(),
-            name: name.to_owned(),
-            bundle_path: None,
-        }
-    }
-
-    fn no_lookup(_: &str) -> Option<AppIdentity> {
-        None
-    }
-
-    fn names(levels: &[AppLevel]) -> Vec<&str> {
-        levels.iter().map(|l| l.name.as_str()).collect()
-    }
-
-    #[test]
-    fn apps_merge_clients_and_show_only_playing_or_starred() {
-        let mut state = AppState::initial();
-        state.favorite_apps.push("us.zoom.xos".to_owned());
-        state.app_volumes.insert(
-            "com.apple.Safari".to_owned(),
-            AppVolume::from_scalar(0.5).unwrap_or(AppVolume::FULL),
-        );
-        let mut t = AppTracker::default();
-        let clients = [
-            (client(10, 0.2, 0.25), ident("com.apple.Safari", "Safari")),
-            (client(11, 0.6, 0.25), ident("com.apple.Safari", "Safari")),
-            (client(12, 0.0, 1.0), ident("us.zoom.xos", "zoom.us")),
-            (client(13, 0.0, 1.0), ident("com.apple.Notes", "Notes")),
-        ];
-        let levels = t.levels(&state, &clients, 0, no_lookup);
-        assert_eq!(
-            names(&levels),
-            ["Safari", "zoom.us"],
-            "silent, unstarred Notes is hidden"
-        );
-        let (Some(safari), Some(zoom)) = (levels.first(), levels.get(1)) else {
-            return;
-        };
-        assert!(
-            (safari.peak_left - 0.15).abs() < 1e-6,
-            "merged clients take the max, after the app's gain"
-        );
-        assert!(safari.playing && (safari.volume - 0.5).abs() < 1e-6);
-        assert!(!zoom.playing && zoom.favorite);
-    }
-
-    #[test]
-    fn a_silent_app_stays_listed_for_ten_seconds_even_after_it_disconnects() {
-        let state = AppState::initial();
-        let mut t = AppTracker::default();
-        let safari = || ident("com.apple.Safari", "Safari");
-        assert_eq!(
-            names(&t.levels(&state, &[(client(10, 0.3, 1.0), safari())], 0, no_lookup)),
-            ["Safari"]
-        );
-        let quiet = t.levels(
-            &state,
-            &[(client(10, 0.0, 1.0), safari())],
-            PLAYING_HOLD_MS,
-            no_lookup,
-        );
-        assert!(quiet.first().is_some_and(|s| !s.playing), "dims after 2 s");
-        // The client leaves (the app closed its stream); the row stays, with its name.
-        let gone = t.levels(&state, &[], LIST_HOLD_MS - 1, no_lookup);
-        assert_eq!(names(&gone), ["Safari"]);
-        assert_eq!(
-            names(&t.levels(&state, &[], LIST_HOLD_MS, no_lookup)),
-            Vec::<&str>::new()
-        );
-    }
-
-    #[test]
-    fn an_app_that_vanishes_while_playing_is_held_from_when_it_vanished() {
-        let state = AppState::initial();
-        let mut t = AppTracker::default();
-        let music = || (client(30, 0.3, 1.0), ident("com.apple.Music", "Music"));
-        assert_eq!(
-            names(&t.levels(&state, &[music()], 0, no_lookup)),
-            ["Music"]
-        );
-        // Its process exits between ticks: the slot (and the peaks since tick 0) are gone, but it
-        // played until then, so the 10 s run from this tick.
-        let at = 500;
-        assert!(
-            t.levels(&state, &[], at, no_lookup)
-                .first()
-                .is_some_and(|m| m.playing)
-        );
-        assert_eq!(
-            names(&t.levels(&state, &[], at + LIST_HOLD_MS - 1, no_lookup)),
-            ["Music"]
-        );
-        assert_eq!(
-            names(&t.levels(&state, &[], at + LIST_HOLD_MS, no_lookup)),
-            Vec::<&str>::new()
-        );
-    }
-
-    #[test]
-    fn one_of_several_streams_vanishing_while_playing_also_holds_from_then() {
-        let state = AppState::initial();
-        let mut t = AppTracker::default();
-        let tab = |slot, peak| {
-            let mut c = client(40, peak, 1.0);
-            c.slot = slot;
-            (c, ident("com.apple.Safari", "Safari"))
-        };
-        t.levels(&state, &[tab(0, 0.0), tab(1, 0.3)], 0, no_lookup);
-        // The playing tab's stream closes; the silent one stays connected.
-        t.levels(&state, &[tab(0, 0.0)], 500, no_lookup);
-        let held = t.levels(&state, &[tab(0, 0.0)], 500 + LIST_HOLD_MS - 1, no_lookup);
-        assert_eq!(names(&held), ["Safari"]);
-        let gone = t.levels(&state, &[tab(0, 0.0)], 500 + LIST_HOLD_MS, no_lookup);
-        assert_eq!(names(&gone), Vec::<&str>::new());
-    }
-
-    #[test]
-    fn a_muted_app_that_keeps_playing_stays_listed() {
-        let mut state = AppState::initial();
-        state.app_volumes.insert(
-            "com.spotify.client".to_owned(),
-            AppVolume::from_scalar(0.0).unwrap_or(AppVolume::FULL),
-        );
-        let mut t = AppTracker::default();
-        let spotify = || (client(20, 0.4, 0.0), ident("com.spotify.client", "Spotify"));
-        for ms in [0, 5_000, 30_000] {
-            let l = t.levels(&state, &[spotify()], ms, no_lookup);
-            assert!(
-                l.first().is_some_and(|s| s.playing && s.peak_left == 0.0),
-                "listed and playing at {ms} ms, with a silent meter: {l:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_muted_app_keeps_its_slider_and_reads_as_muted() {
-        let mut state = AppState::initial();
-        state.app_volumes.insert(
-            "com.spotify.client".to_owned(),
-            AppVolume::from_scalar(0.6).unwrap_or(AppVolume::FULL),
-        );
-        state.muted_apps.push("com.spotify.client".to_owned());
-        let mut t = AppTracker::default();
-        let spotify = (client(20, 0.4, 0.0), ident("com.spotify.client", "Spotify"));
-        let l = t.levels(&state, &[spotify], 0, no_lookup);
-        assert!(
-            l.first()
-                .is_some_and(|s| s.muted && s.playing && (s.volume - 0.6).abs() < 1e-6),
-            "{l:?}"
-        );
-    }
-
-    #[test]
-    fn favourites_never_seen_this_session_are_looked_up_by_id() {
-        let mut state = AppState::initial();
-        state.favorite_apps = vec!["com.apple.Music".to_owned(), "gone.app".to_owned()];
-        let mut t = AppTracker::default();
-        let lookup = |id: &str| (id == "com.apple.Music").then(|| ident(id, "Music"));
-        let l = t.levels(&state, &[], 0, lookup);
-        assert_eq!(
-            names(&l),
-            ["gone.app", "Music"],
-            "an uninstalled favourite shows its id"
-        );
-        assert!(
-            l.iter()
-                .all(|a| a.favorite && !a.playing && a.peak_left == 0.0)
-        );
-        state.favorite_apps.clear();
-        assert_eq!(
-            names(&t.levels(&state, &[], 1, lookup)),
-            Vec::<&str>::new(),
-            "unstarring removes it"
-        );
-    }
-
-    #[test]
-    fn app_gain_is_an_attenuating_taper() {
-        assert!((app_gain(AppVolume::FULL) - 1.0).abs() < f32::EPSILON);
-        let half = AppVolume::from_scalar(0.5).unwrap_or(AppVolume::FULL);
-        assert!((app_gain(half) - 0.25).abs() < 1e-6);
-        assert!(
-            app_gain(AppVolume::from_scalar(0.0).unwrap_or(AppVolume::FULL)).abs() < f32::EPSILON
-        );
-    }
-}
+#[path = "controller_apps_tests.rs"]
+mod tests;

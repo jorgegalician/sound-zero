@@ -87,7 +87,7 @@ impl LiveController {
             telemetry,
             meters,
             recovery_events: self.health.events.clone(),
-            apps: self.apps.last().to_vec(),
+            apps: self.apps.current(&self.state),
             last_error: self.error(),
         }
     }
