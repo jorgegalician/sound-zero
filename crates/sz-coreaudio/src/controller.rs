@@ -169,6 +169,7 @@ impl LiveController {
 
     /// Starts or reconciles the live session once against current hardware.
     pub fn reconcile_now(&mut self) -> Result<Vec<String>, CoreAudioError> {
+        self.last_reconcile_attempt = Some(Instant::now());
         let mut log = Vec::new();
         let devices = list_devices();
         let connected: Vec<DeviceUid> = devices
@@ -216,18 +217,38 @@ impl LiveController {
         Ok(log)
     }
 
+    // A headset can regain stereo without a device-list event. Stream listeners
+    // follow the active fallback, so probe only the pending UID at the retry cadence.
+    fn retry_due(&mut self, now: Instant, stereo: impl FnOnce(&str) -> bool) -> bool {
+        if self.sleeping
+            || self.state.consent != sz_model::ConsentState::Granted
+            || self
+                .last_reconcile_attempt
+                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        let Some(active) = &self.active_uid else {
+            return true;
+        };
+        let Some(selected) = &self.state.selected_device_uid else {
+            return false;
+        };
+        if active == selected {
+            return false;
+        }
+        self.last_reconcile_attempt = Some(now);
+        stereo(selected.as_str())
+    }
+
     /// Periodic Main-thread tick: handles hardware unplug, rate changes, `coreaudiod` restarts,
     /// adaptive safety-offset tuning, and returns live telemetry + per-output peak/LUFS meters.
     pub fn tick(&mut self) -> ControllerSnapshot {
         let mut events_log = Vec::new();
         let mut tuning = None;
-        let retry_due = self
-            .last_reconcile_attempt
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
-        let mut needs_reconcile = !self.sleeping
-            && self.session.is_none()
-            && self.state.consent == sz_model::ConsentState::Granted
-            && retry_due;
+        let mut needs_reconcile = self.retry_due(Instant::now(), |uid| {
+            crate::devices::output_for_uid(uid).is_ok_and(|(_, channels)| channels >= 2)
+        });
 
         self.refresh_latency();
         if let Some(ref mut sess) = self.session {
@@ -286,7 +307,6 @@ impl LiveController {
         }
 
         if needs_reconcile {
-            self.last_reconcile_attempt = Some(Instant::now());
             match self.reconcile_now() {
                 Ok(mut l) => {
                     self.last_error = None;

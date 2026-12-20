@@ -138,6 +138,7 @@ pub enum Event {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    RetrySelectedDevice,
     RebuildAudioGraph,
     ClaimSystemOutput,
     PersistState,
@@ -163,7 +164,9 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             if next.consent != ConsentState::Granted {
                 return Err(DomainError::ConsentRequired);
             }
-            if next.selected_device_uid.as_ref() != Some(&device_uid) {
+            if next.selected_device_uid.as_ref() == Some(&device_uid) {
+                effects.push(Effect::RetrySelectedDevice);
+            } else {
                 next.fallback_device_uid = next.selected_device_uid.take();
                 next.selected_device_uid = Some(device_uid);
                 effects.push(Effect::RebuildAudioGraph);

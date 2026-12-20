@@ -192,6 +192,14 @@ fn presets_fallback_bypass_and_removal_contracts() -> Result<(), DomainError> {
     )?;
     assert_eq!(state.selected_device_uid, Some(d2.clone()));
     assert_eq!(state.fallback_device_uid, Some(d1.clone()));
+    let (retry, effects) = reduce(
+        &state,
+        Event::SelectDevice {
+            device_uid: d2.clone(),
+        },
+    )?;
+    assert_eq!(retry, state);
+    assert_eq!(effects, [Effect::RetrySelectedDevice]);
     (state, _) = reduce(&state, Event::WorldDeviceDisconnected { device_uid: d2 })?;
     assert_eq!(state.selected_device_uid, Some(d1));
 

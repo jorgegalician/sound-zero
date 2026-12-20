@@ -21,6 +21,13 @@ struct RawDeviceInfo {
 }
 
 unsafe extern "C" {
+    fn sz_ca_find_device_by_uid(uid: *const core::ffi::c_char) -> u32;
+    fn sz_ca_count_stream_channels(
+        device_id: u32,
+        scope: u32,
+        map_out: *mut core::ffi::c_void,
+        map_cap: u32,
+    ) -> u32;
     fn sz_ca_list_devices(out_list: *mut RawDeviceInfo, max_count: u32) -> u32;
     fn sz_ca_device_list_generation() -> u64;
     fn sz_ca_get_channel_name(
@@ -50,6 +57,19 @@ pub struct AudioDeviceInfo {
     pub headphones: bool,
     /// `Some` when the device has its own volume the UI may drive (see `volume::HardwareVolume`).
     pub hardware_volume: Option<volume::HardwareVolume>,
+}
+
+/// Query one output without enumerating every device and channel label.
+pub(crate) fn output_for_uid(uid: &str) -> Result<(u32, u32), String> {
+    const SCOPE_OUTPUT: u32 = crate::transport::fourcc(*b"outp");
+    let c_uid = std::ffi::CString::new(uid).map_err(|_| "invalid device uid".to_owned())?;
+    let device_id = unsafe { sz_ca_find_device_by_uid(c_uid.as_ptr()) };
+    if device_id == 0 {
+        return Err("output device not found".to_owned());
+    }
+    let channels =
+        unsafe { sz_ca_count_stream_channels(device_id, SCOPE_OUTPUT, core::ptr::null_mut(), 0) };
+    Ok((device_id, channels))
 }
 
 fn c_buf_to_string(buf: &[c_char]) -> String {

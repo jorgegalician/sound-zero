@@ -218,6 +218,13 @@ check(BluetoothAudioPolicy.connectableDevices(paired: pairedBt, connected: conne
       == ["Bose QC Ultra 2 HP"],
       "once CoreAudio mounts AirPods they disappear from the connectable Bluetooth section (no duplicates)")
 
+let monoHeadset = btCoreAudioDevice("20-52-1D-09-6A-73:output", "Headset", outCh: 1)
+check(!BluetoothAudioPolicy.selectableOutput(monoHeadset, consentGranted: false),
+      "setup requires stereo")
+check(BluetoothAudioPolicy.selectableOutput(monoHeadset, consentGranted: true),
+      "a mounted mono headset remains selectable while waiting for stereo")
+check(BluetoothAudioPolicy.matchingConnectedDevice(address: "20-52-1D-09-6A-73", in: [monoHeadset])?.uid == monoHeadset.uid,
+      "a mounted mono headset does not need another Bluetooth connection")
 let pendingAirPods = PendingBluetoothConnect(address: "20-52-1D-09-6A-73", name: "Jorge's AirPods Pro", startedAt: t0)
 check(BluetoothConnectPolicy.resolve(pending: pendingAirPods, outputDevices: connectedSpeakers, now: t0.addingTimeInterval(3)) == .waiting,
       "keeps waiting while AirPods have not yet appeared in CoreAudio")

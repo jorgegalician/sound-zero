@@ -284,7 +284,7 @@ final class SoundZeroStore {
     // MARK: - Derived
 
     var outputDevices: [DeviceModel] {
-        devices.filter { $0.output_channels >= 2 }
+        devices.filter { BluetoothAudioPolicy.selectableOutput($0, consentGranted: isConsentGranted) }
     }
 
     /// Paired Bluetooth audio outputs not already mounted in CoreAudio.
@@ -296,7 +296,11 @@ final class SoundZeroStore {
     }
 
     var effectiveError: String? {
-        lastError ?? bluetoothError
+        if let error = lastError ?? bluetoothError { return error }
+        guard isConsentGranted, let uid = state?.selected_device_uid, uid != activeDeviceUid,
+              let headset = devices.first(where: { $0.uid == uid }),
+              headset.transport == "bluetooth", headset.output_channels == 1 else { return nil }
+        return "\(headset.name) is in mono. Release its microphone or choose another input. Sound Zero will switch when stereo returns."
     }
 
     var activeDevice: DeviceModel? {

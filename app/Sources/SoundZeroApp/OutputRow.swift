@@ -277,7 +277,7 @@ struct OutputDeviceMenu: View {
 
         Menu {
             ForEach(store.outputDevices) { d in
-                Toggle(d.name, isOn: Binding(
+                Toggle(d.output_channels == 1 ? "\(d.name) (waiting for stereo)" : d.name, isOn: Binding(
                     get: { d.uid == activeUid && connecting == nil },
                     set: { _ in onSelectConnected(d.uid) }
                 ))

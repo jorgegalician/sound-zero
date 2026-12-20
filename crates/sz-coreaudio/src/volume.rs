@@ -6,7 +6,7 @@
 
 use crate::transport::{
     TRANSPORT_AIRPLAY, TRANSPORT_BLUETOOTH, TRANSPORT_BLUETOOTH_LE, TRANSPORT_BUILT_IN,
-    TRANSPORT_DISPLAY_PORT, TRANSPORT_HDMI, fourcc,
+    TRANSPORT_DISPLAY_PORT, TRANSPORT_HDMI,
 };
 
 /// A device volume position in `0.0..=1.0` (the device's own taper, as macOS' slider shows it).
@@ -83,7 +83,6 @@ unsafe extern "C" {
     fn sz_ca_volume_probe(device_id: u32, out: *mut RawVolumeProbe);
     fn sz_ca_volume_get(device_id: u32, first: u32, count: u32, out_scalar: *mut f32) -> bool;
     fn sz_ca_volume_set(device_id: u32, first: u32, count: u32, scalar: f32) -> bool;
-    fn sz_ca_find_device_by_uid(uid: *const core::ffi::c_char) -> u32;
     fn sz_ca_session_configure_volume(session: *mut crate::RawSession, first: u32, count: u32);
     fn sz_ca_session_take_key_volume(session: *mut crate::RawSession, out_scalar: *mut f32)
     -> bool;
@@ -92,15 +91,8 @@ unsafe extern "C" {
         out_scalar: *mut f32,
     ) -> bool;
     fn sz_ca_session_publish_volume(session: *mut crate::RawSession, settable: bool, scalar: f32);
-    fn sz_ca_count_stream_channels(
-        device_id: u32,
-        scope: u32,
-        map_out: *mut core::ffi::c_void,
-        map_cap: u32,
-    ) -> u32;
-}
 
-const SCOPE_OUTPUT: u32 = fourcc(*b"outp");
+}
 
 /// Probes a device (from `list_devices`) for a volume the UI may drive.
 pub fn probe(device_id: u32, output_channels: u32) -> Option<HardwareVolume> {
@@ -244,13 +236,7 @@ pub fn sync_keys(
 /// Sets the hardware volume of the device with `uid`. Errors when the device is gone or is an
 /// interface without a trusted volume control.
 pub fn set_for_uid(uid: &str, v: VolumeScalar) -> Result<(), String> {
-    let c_uid = std::ffi::CString::new(uid).map_err(|_| "invalid device uid".to_owned())?;
-    let device_id = unsafe { sz_ca_find_device_by_uid(c_uid.as_ptr()) };
-    if device_id == 0 {
-        return Err("output device not found".to_owned());
-    }
-    let channels =
-        unsafe { sz_ca_count_stream_channels(device_id, SCOPE_OUTPUT, core::ptr::null_mut(), 0) };
+    let (device_id, channels) = crate::devices::output_for_uid(uid)?;
     let hv = probe(device_id, channels)
         .ok_or_else(|| "output device has no hardware volume; use its own control".to_owned())?;
     if write(device_id, hv, v) {
@@ -263,6 +249,7 @@ pub fn set_for_uid(uid: &str, v: VolumeScalar) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::fourcc;
 
     #[test]
     fn airpods_and_built_in_get_volume() {

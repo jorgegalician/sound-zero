@@ -243,3 +243,27 @@ fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency(
     drop(pool);
     let _ = std::fs::remove_dir_all(&data_dir);
 }
+
+#[test]
+fn fallback_waits_for_stereo_without_a_device_list_event() -> Result<(), sz_model::DomainError> {
+    use std::time::{Duration, Instant};
+    let mut state = AppState::initial();
+    state.consent = sz_model::ConsentState::Granted;
+    state.selected_device_uid = Some(sz_model::DeviceUid::new("Ace")?);
+    state.fallback_device_uid = Some(sz_model::DeviceUid::new("Babyface")?);
+    let mut ctrl = LiveController::new_with_data_dir(state, false, temp_data_dir("stereo"));
+    ctrl.active_uid = ctrl.state.fallback_device_uid.clone();
+    let now = Instant::now();
+    assert!(!ctrl.retry_due(now, |uid| {
+        assert_eq!(uid, "Ace");
+        false
+    }));
+    assert!(!ctrl.retry_due(now + Duration::from_millis(999), |_| true));
+    assert!(ctrl.retry_due(now + Duration::from_secs(1), |uid| uid == "Ace"));
+    ctrl.active_uid = ctrl.state.selected_device_uid.clone();
+    assert!(!ctrl.retry_due(now + Duration::from_secs(2), |_| true));
+    ctrl.active_uid = ctrl.state.fallback_device_uid.clone();
+    ctrl.sleeping = true;
+    assert!(!ctrl.retry_due(now + Duration::from_secs(3), |_| true));
+    Ok(())
+}

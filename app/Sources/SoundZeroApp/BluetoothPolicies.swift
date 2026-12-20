@@ -110,11 +110,18 @@ enum BluetoothAudioPolicy {
         }
     }
 
+    // After setup a mounted headset can be selected while the fallback plays.
+    // Initial setup still requires an output that can play stereo immediately.
+    static func selectableOutput(_ device: DeviceModel, consentGranted: Bool) -> Bool {
+        device.output_channels >= 2 ||
+            (consentGranted && device.transport == "bluetooth" && device.output_channels == 1)
+    }
+
     /// Returns the connected CoreAudio output device matching `address`, if mounted.
     static func matchingConnectedDevice(address: String, in outputDevices: [DeviceModel]) -> DeviceModel? {
         guard let target = normalizeAddress(address) else { return nil }
         return outputDevices.first {
-            $0.output_channels >= 2 && coreAudioBluetoothAddress(uid: $0.uid) == target
+            $0.output_channels > 0 && coreAudioBluetoothAddress(uid: $0.uid) == target
         }
     }
 

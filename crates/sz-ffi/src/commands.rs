@@ -61,7 +61,12 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         effects.extend(fx);
     }
     let Some(state) = state else { return Ok(()) };
-    if claim_override.is_some() || effects.iter().any(|e| *e != Effect::PersistState) {
+    if effects == [Effect::RetrySelectedDevice] {
+        // A saved preference can still be playing through its fallback.
+        if ctrl.active_device_uid() != state.selected_device_uid.as_ref() {
+            ctrl.reconcile_now().map_err(|e| format!("{e:?}"))?;
+        }
+    } else if claim_override.is_some() || effects.iter().any(|e| *e != Effect::PersistState) {
         ctrl.set_state(state, claim_override)
             .map_err(|e| format!("{e:?}"))?;
     } else {
