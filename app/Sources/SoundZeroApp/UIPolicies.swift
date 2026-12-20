@@ -15,6 +15,9 @@ enum AccessibilityID {
 
     static let rackAddOutput = "sz.rack.add.output"
     static let rackAddInput = "sz.rack.add.input"
+    static let rackAddApp = "sz.rack.add.app"
+    static let appSearch = "sz.apps.search"
+    static func appCandidate(_ id: String) -> String { "sz.apps.add.\(id)" }
     static let rackSystemToggle = "sz.rack.system.toggle"
 
     static func rackRow(_ id: String) -> String { "sz.rack.row.\(id)" }

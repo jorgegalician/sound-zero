@@ -93,6 +93,7 @@ struct ChainWell: View {
             HStack(spacing: 8) {
                 if ui.searchNodeId != node.ref.id {
                     Button {
+                        ui.appPickerOpen = false
                         ui.searchNodeId = node.ref.id
                         store.refreshPluginCatalog()
                     } label: {

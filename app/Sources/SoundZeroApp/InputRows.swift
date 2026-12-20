@@ -164,6 +164,7 @@ struct AppsRow: View {
                 Button {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                         ui.appsExpanded.toggle()
+                        ui.appPickerOpen = false
                     }
                 } label: {
                     HStack(spacing: 14) {
@@ -176,6 +177,7 @@ struct AppsRow: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.trailing, 100)
                         Group {
                             if ui.appsExpanded {
                                 ChevronDownGlyph()
@@ -196,6 +198,22 @@ struct AppsRow: View {
                 .accessibilityLabel(ui.appsExpanded ? "Collapse System apps" : "Expand System apps")
                 .accessibilityValue(summary)
                 .accessibilityIdentifier(AccessibilityID.rackSystemToggle)
+                .overlay(alignment: .trailing) {
+                    Button {
+                        ui.searchNodeId = nil
+                        ui.appsExpanded = true
+                        ui.appPickerOpen.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                            Text("Add app…")
+                        }
+                    }
+                    .buttonStyle(GhostButtonStyle(height: 28, horizontalPadding: 10))
+                    .accessibilityLabel("Add app to favorites")
+                    .accessibilityIdentifier(AccessibilityID.rackAddApp)
+                    .padding(.trailing, 34)
+                }
             }
             .padding(.leading, 20)
             .padding(.trailing, 15)
@@ -206,7 +224,12 @@ struct AppsRow: View {
 
             if ui.appsExpanded {
                 VStack(spacing: 2) {
-                    if store.apps.isEmpty {
+                    if ui.appPickerOpen {
+                        FavoriteAppPicker(store: store, ui: ui)
+                            .padding(.vertical, 4)
+                            .id(AccessibilityID.appSearch)
+                    }
+                    if store.apps.isEmpty && !ui.appPickerOpen {
                         Text("Apps playing audio or starred appear here.")
                             .font(SZFont.ui(12))
                             .foregroundStyle(Palette.mut)
@@ -307,7 +330,7 @@ private struct AppLine: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(app.favorite ? "Always show \(app.name)" : "Always show \(app.name)")
+            .help(app.favorite ? "Remove \(app.name) from favorites" : "Always show \(app.name)")
             .accessibilityLabel("Always show \(app.name)")
             .accessibilityAddTraits(.isToggle)
             .accessibilityValue(app.favorite ? "On" : "Off")

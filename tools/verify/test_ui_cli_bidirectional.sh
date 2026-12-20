@@ -24,6 +24,7 @@ swiftc -O \
     -lsz_ffi -lc++ \
     -framework AppKit -framework AudioToolbox -framework CoreAudio \
     -framework CoreAudioKit -framework CoreFoundation -framework IOBluetooth -framework Security \
+    "$SRC/InstalledApp.swift" \
     "$SRC/SoundZeroModels.swift" \
     "$SRC/UIPolicies.swift" \
     "$SRC/BluetoothPolicies.swift" \

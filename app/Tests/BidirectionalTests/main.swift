@@ -63,7 +63,7 @@ enum BidirectionalSuite {
         return arr
     }
 
-    static func run(szctlBin: String, sock: String) {
+    static func run(szctlBin: String, sock: String, catalog: [InstalledApp]) {
         let store = SoundZeroStore.shared
         store.tick()
         check(store.state != nil, "isolated store loaded initial state")
@@ -80,8 +80,16 @@ enum BidirectionalSuite {
         store.setOutputMonitorMode(outputId: "primary", mode: .side)
         store.setGlobalBypass(true)
         check(store.savePreset(name: "Nearfield"), "UI saved Nearfield preset")
-        store.setAppVolume(appId: "com.apple.Music", volume: 0.5)
-        store.setAppFavorite(appId: "com.apple.Music", favorite: true)
+        let matches = InstalledApp.matches(catalog, query: "  COM.apple.music ", excluding: store.apps)
+        check(matches.map(\.id) == ["com.apple.Music"], "duplicate roots produce one Music candidate")
+        guard let music = matches.first else { return }
+        store.setAppFavorite(appId: music.id, favorite: true)
+        check(store.apps.contains { $0.id == music.id && $0.favorite && !$0.playing },
+              "a newly starred app appears without an audio session")
+        check(InstalledApp.matches(catalog, query: music.name, excluding: store.apps).isEmpty,
+              "an already visible app is excluded from search")
+        store.setAppVolume(appId: music.id, volume: 0.5)
+        check(store.apps.first { $0.id == music.id }?.volume == 0.5, "silent app volume is editable")
         store.setAppMuted(appId: "com.apple.Music", muted: true)
         store.setBufferFrames(128)
 
@@ -169,13 +177,15 @@ enum BidirectionalSuite {
 @main
 struct BidirectionalMain {
     @MainActor
-    static func main() {
+    static func main() async {
         let args = CommandLine.arguments
         guard args.count >= 3 else {
             fputs("Usage: SoundZeroBidirectionalTest <szctl-bin> <socket-path>\n", stderr)
             exit(2)
         }
-        BidirectionalSuite.run(szctlBin: args[1], sock: args[2])
+        let system = URL(fileURLWithPath: "/System/Applications")
+        let catalog = await InstalledApp.discover(in: [system, system])
+        BidirectionalSuite.run(szctlBin: args[1], sock: args[2], catalog: catalog)
         if BidirectionalSuite.failures > 0 {
             fputs("Bidirectional UI <-> CLI test failed with \(BidirectionalSuite.failures) failure(s).\n", stderr)
             exit(1)

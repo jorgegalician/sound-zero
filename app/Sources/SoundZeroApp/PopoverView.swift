@@ -73,12 +73,17 @@ struct PopoverView: View {
         }
 
         if maxBodyHeight.isFinite {
-            ScrollView {
-                bodyContent
+            ScrollViewReader { reader in
+                ScrollView {
+                    bodyContent
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.never)
+                .frame(maxHeight: maxBodyHeight)
+                .onChange(of: ui.appPickerOpen) { _, open in
+                    if open { reader.scrollTo(AccessibilityID.appSearch, anchor: .center) }
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicators(.never)
-            .frame(maxHeight: maxBodyHeight)
         } else {
             bodyContent
         }
@@ -106,6 +111,7 @@ struct PopoverView: View {
         ui.page = nil
         ui.presetPickerOpen = false
         ui.openNodeId = target
+        ui.appPickerOpen = false
         ui.searchNodeId = target
         store.refreshPluginCatalog()
     }

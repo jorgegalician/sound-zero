@@ -24,6 +24,7 @@ final class PanelState {
     var openNodeId: String? = nil
     /// Independent System app-list disclosure in Rack.
     var appsExpanded = true
+    var appPickerOpen = false
     /// Selected output column and source row in Matrix (also targeted by Rack's `Gain…` and `⌘K`).
     var selectedOutputId: String = "primary"
     var selectedSourceId: String = "system"
@@ -54,12 +55,14 @@ final class PanelState {
         view = next
         page = nil
         searchNodeId = nil
+        appPickerOpen = false
         presetPickerOpen = false
     }
 
     func openPage(_ next: PanelSubPage) {
         page = (page == next) ? nil : next
         searchNodeId = nil
+        appPickerOpen = false
         presetPickerOpen = false
     }
 
@@ -71,12 +74,17 @@ final class PanelState {
         view = .matrix
         page = nil
         searchNodeId = nil
+        appPickerOpen = false
         presetPickerOpen = false
     }
 
     /// Executes layered Escape dismissal (`EscapePolicy`). Returns `true` if handled locally.
     @discardableResult
     func handleEscape() -> Bool {
+        if appPickerOpen && !presetPickerOpen {
+            appPickerOpen = false
+            return true
+        }
         switch EscapePolicy.resolve(
             presetMenuOpen: presetPickerOpen,
             searchOpen: searchNodeId != nil,
@@ -188,6 +196,7 @@ final class PanelController: NSObject {
         MeterClock.shared.stop()
         store.setPanelVisible(false)
         store.persistLiveState()
+        ui.appPickerOpen = false
         ui.searchNodeId = nil
         ui.presetPickerOpen = false
         statusItem.button?.highlight(false)

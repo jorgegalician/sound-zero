@@ -29,6 +29,26 @@ fn names(levels: &[AppLevel]) -> Vec<&str> {
 }
 
 #[test]
+fn a_favourite_keeps_its_preselected_volume_when_playback_starts() {
+    let mut state = AppState::initial();
+    let id = "com.apple.Music";
+    state.favorite_apps.push(id.to_owned());
+    let mut tracker = AppTracker::default();
+    let lookup = |id: &str| Some(ident(id, "Music"));
+    let silent = tracker.levels(&state, &[], 0, lookup);
+    assert!(matches!(silent.as_slice(), [app] if app.favorite && !app.playing));
+
+    let volume = AppVolume::from_scalar(0.5).unwrap_or(AppVolume::FULL);
+    state.app_volumes.insert(id.to_owned(), volume);
+    let clients = [(client(10, 0.8, app_gain(volume)), ident(id, "Music"))];
+    let playing = tracker.levels(&state, &clients, 100, lookup);
+    assert!(
+        matches!(playing.as_slice(), [app] if app.favorite && app.playing
+        && (app.volume - 0.5).abs() < 1e-6)
+    );
+}
+
+#[test]
 fn apps_merge_clients_and_show_only_playing_or_starred() {
     let mut state = AppState::initial();
     state.favorite_apps.push("us.zoom.xos".to_owned());
