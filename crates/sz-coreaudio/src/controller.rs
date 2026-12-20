@@ -133,13 +133,16 @@ impl LiveController {
             self.claim_output = c;
         }
 
+        let mut need_graph_publish = true;
         if hw_inputs_changed || device_or_buf_changed || self.session.is_none() {
             if hw_inputs_changed {
                 self.close_session();
                 self.active_uid = None;
             }
-            let _ = self.reconcile_now()?;
-        } else if let Some(ref mut sess) = self.session {
+            let log = self.reconcile_now()?;
+            need_graph_publish = !log.iter().any(|entry| entry.starts_with("opened "));
+        }
+        if need_graph_publish && let Some(ref mut sess) = self.session {
             let t = sess.telemetry();
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let rate = SampleRate::clamp(t.sample_rate as u32);

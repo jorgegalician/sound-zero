@@ -1,4 +1,5 @@
 use super::*;
+use crate::PluginSlotStatus;
 
 fn pair(left: u16) -> ChannelPair {
     ChannelPair::new(left).unwrap_or(ChannelPair::PAIR_1_2)

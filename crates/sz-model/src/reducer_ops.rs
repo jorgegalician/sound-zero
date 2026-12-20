@@ -1,8 +1,11 @@
 //! Plug-in slot & preset mutation helpers for `reducer::reduce`.
 //! Thread: Main thread (pure functions).
 
-use crate::reducer::Effect;
-use crate::{AppState, ChainOwner, DomainError, PluginSlot, PluginSlotStatus};
+use crate::reducer::{Effect, nodes};
+use crate::{
+    AppState, ChainOwner, ChainPreset, ConsentState, DeviceUid, DomainError, OutputId, PluginSlot,
+    PluginSlotStatus, PresetData,
+};
 
 /// The plug-in chain of an input or output, or an error naming the missing node.
 pub(crate) fn chain_mut<'a>(
@@ -108,6 +111,123 @@ pub(crate) fn move_plugin_slot(
         effects.push(Effect::RebuildAudioGraph);
         effects.push(Effect::PersistState);
     }
+    Ok(())
+}
+
+pub(crate) fn save_preset(next: &mut AppState, effects: &mut Vec<Effect>, preset: ChainPreset) {
+    if let Some(existing) = next.presets.iter_mut().find(|p| p.name == preset.name) {
+        *existing = preset;
+    } else {
+        next.presets.push(preset);
+    }
+    effects.push(Effect::PersistState);
+}
+
+pub(crate) fn duplicate_preset(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    source_name: &str,
+    new_name: String,
+) -> Result<(), DomainError> {
+    let src = next
+        .presets
+        .iter()
+        .find(|p| p.name == source_name)
+        .ok_or_else(|| DomainError::UnknownPreset(source_name.to_owned()))?
+        .clone();
+    let copy = ChainPreset {
+        name: new_name,
+        data: src.data,
+    };
+    save_preset(next, effects, copy);
+    Ok(())
+}
+
+fn sanitize_chain(slots: &mut [PluginSlot], blocked_plugin_ids: &[String]) {
+    for slot in slots {
+        if blocked_plugin_ids.contains(&slot.plugin_id) {
+            slot.status = PluginSlotStatus::BlockedBySafeMode;
+        }
+    }
+}
+
+pub(crate) fn apply_preset(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    preset_name: &str,
+    output_id: &OutputId,
+    connected_devices: Option<&[DeviceUid]>,
+    active_device_uid: Option<&DeviceUid>,
+) -> Result<(), DomainError> {
+    let data = next
+        .presets
+        .iter()
+        .find(|p| p.name == preset_name)
+        .ok_or_else(|| DomainError::UnknownPreset(preset_name.to_owned()))?
+        .data
+        .clone();
+
+    match data {
+        PresetData::LegacyChain(mut slots) => {
+            sanitize_chain(&mut slots, &next.blocked_plugin_ids);
+            let out = nodes::output_mut(next, output_id)?;
+            if slots.is_empty() {
+                out.bypassed = false;
+            }
+            out.chain = slots;
+        }
+        PresetData::Full(mut cfg) => {
+            for inp in &mut cfg.inputs {
+                sanitize_chain(&mut inp.chain, &next.blocked_plugin_ids);
+                if inp.chain.is_empty() {
+                    inp.bypassed = false;
+                }
+            }
+            for out in &mut cfg.outputs {
+                sanitize_chain(&mut out.chain, &next.blocked_plugin_ids);
+                if out.chain.is_empty() {
+                    out.bypassed = false;
+                }
+            }
+
+            next.buffer_frames = cfg.buffer_frames;
+            next.global_bypass = cfg.global_bypass;
+            next.inputs = cfg.inputs;
+            next.outputs = cfg.outputs;
+
+            // Respect Invariant I5: never select a device before consent is granted.
+            // If the saved device is disconnected, keep the current device undisturbed.
+            if next.consent == ConsentState::Granted
+                && let Some(want_uid) = cfg.selected_device_uid
+            {
+                let is_connected = |uid: &DeviceUid| {
+                    connected_devices.is_none_or(|devs| devs.iter().any(|d| d == uid))
+                };
+                if is_connected(&want_uid) && next.selected_device_uid.as_ref() != Some(&want_uid) {
+                    let prev_fallback = active_device_uid
+                        .filter(|uid| *uid != &want_uid && is_connected(uid))
+                        .cloned()
+                        .or_else(|| {
+                            next.selected_device_uid
+                                .as_ref()
+                                .filter(|uid| *uid != &want_uid && is_connected(uid))
+                                .cloned()
+                        })
+                        .or_else(|| {
+                            next.fallback_device_uid
+                                .as_ref()
+                                .filter(|uid| *uid != &want_uid)
+                                .cloned()
+                        });
+                    next.fallback_device_uid = prev_fallback;
+                    next.selected_device_uid = Some(want_uid);
+                }
+            }
+        }
+    }
+
+    effects.push(Effect::RebuildAudioGraph);
+    effects.push(Effect::PersistState);
     Ok(())
 }
 

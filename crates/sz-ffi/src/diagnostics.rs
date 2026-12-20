@@ -11,12 +11,14 @@ pub(crate) fn report_state(state: &AppState) -> AppState {
         .iter_mut()
         .map(|n| &mut n.chain)
         .chain(report.outputs.iter_mut().map(|n| &mut n.chain))
-        .chain(report.presets.iter_mut().map(|p| &mut p.slots))
     {
         for slot in slots {
             slot.bundle_path = None;
             slot.state_b64 = None;
         }
+    }
+    for preset in &mut report.presets {
+        preset.strip_private_plugin_data();
     }
     report
 }
@@ -125,10 +127,12 @@ mod tests {
         for (_, slots) in state.chains_mut() {
             slots.push(slot.clone());
         }
-        state.presets.push(ChainPreset {
-            name: "test".into(),
-            slots: vec![slot],
-        });
+        state
+            .presets
+            .push(ChainPreset::legacy_chain("legacy-test", vec![slot]));
+        state
+            .presets
+            .push(ChainPreset::from_state("full-test", &state));
         let exported = json!(report_state(&state)).to_string();
         assert!(exported.contains("Compressor"));
         assert!(!exported.contains("private-"));

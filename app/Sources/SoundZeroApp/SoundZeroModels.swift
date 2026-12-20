@@ -278,10 +278,42 @@ struct OutputNodeModel: Codable, Identifiable, Equatable {
     }
 }
 
+struct PresetConfigModel: Codable, Equatable {
+    let selected_device_uid: String?
+    let buffer_frames: UInt32
+    let global_bypass: Bool?
+    let inputs: [InputNodeModel]
+    let outputs: [OutputNodeModel]
+
+    var isGlobalBypass: Bool { global_bypass ?? false }
+}
+
 struct ChainPresetModel: Codable, Identifiable, Equatable {
     let name: String
-    let slots: [PluginSlotModel]
+    /// Legacy chain-only preset slots (`nil` on full-config presets).
+    let slots: [PluginSlotModel]?
+    /// Full session routing, device, buffer, and plug-in configuration (`nil` on legacy presets).
+    let config: PresetConfigModel?
     var id: String { name }
+
+    init(name: String, slots: [PluginSlotModel], config: PresetConfigModel? = nil) {
+        self.name = name
+        self.slots = config == nil ? slots : nil
+        self.config = config
+    }
+
+    init(name: String, config: PresetConfigModel) {
+        self.name = name
+        self.slots = nil
+        self.config = config
+    }
+
+    var primarySlots: [PluginSlotModel] {
+        if let config {
+            return config.outputs.first(where: \.is_primary)?.chain ?? []
+        }
+        return slots ?? []
+    }
 }
 
 struct AppStateModel: Codable, Equatable {

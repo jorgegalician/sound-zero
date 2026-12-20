@@ -11,10 +11,10 @@ pub(crate) fn print_usage() {
         "chain move <output|input> <id> <from> <to>  Reorder plug-in slot",
         "chain remove <output|input> <id> <idx>  Remove plug-in slot",
         "chain clear <output_id>           Clear output chain and chain bypass",
-        "preset list [--json]              List saved chain presets",
-        "preset load <name>                Apply preset to primary chain",
+        "preset list [--json]              List saved presets",
+        "preset load <name>                Apply preset (device, routing, buffer, chains)",
         "preset default                    Apply protected Default (clears Main chain & bypass)",
-        "preset save <name>                Save current primary chain as preset",
+        "preset save <name>                Save current full audio config as preset",
         "preset duplicate <src> <dst>      Duplicate a saved preset",
         "preset delete <name>              Delete saved preset",
     ] {
@@ -201,19 +201,81 @@ pub(crate) fn cmd_preset(sock: &Path, args: &[String], json_mode: bool) -> Resul
                 .ok_or_else(|| CliError::usage(format!("Usage: szctl preset {action} <name>")))?;
             let payload = match action {
                 "load" => json!({"cmd": "ApplyChainPreset", "name": name, "output_id": "primary"}),
-                "save" => json!({"cmd": "SaveChainPreset", "name": name, "output_id": "primary"}),
+                "save" => json!({"cmd": "SaveChainPreset", "name": name}),
                 _ => json!({"cmd": "DeleteChainPreset", "name": name}),
             };
             let data = send_command(sock, &payload)?;
             if json_mode {
                 print_json(&data)
             } else {
-                println!("Preset {action}: '{name}'.");
+                if action == "load"
+                    && let Some(missing_uid) = disconnected_preset_device(&data, name)
+                {
+                    println!(
+                        "Preset load: '{name}' (saved device '{missing_uid}' is disconnected; kept current device)."
+                    );
+                } else {
+                    println!("Preset {action}: '{name}'.");
+                }
                 Ok(())
             }
         }
         _ => Err(CliError::usage(
             "Usage: szctl preset <list|load|default|save|duplicate|delete> [args]",
         )),
+    }
+}
+
+fn disconnected_preset_device<'a>(data: &'a Value, preset_name: &str) -> Option<&'a str> {
+    let state = data.get("state")?;
+    if state.get("consent").and_then(Value::as_str) != Some("Granted") {
+        return None;
+    }
+    let saved_uid = state
+        .get("presets")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|p| p.get("name").and_then(Value::as_str) == Some(preset_name))?
+        .pointer("/config/selected_device_uid")
+        .and_then(Value::as_str)?;
+    let selected_uid = state.get("selected_device_uid").and_then(Value::as_str);
+    (selected_uid != Some(saved_uid)).then_some(saved_uid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::disconnected_preset_device;
+    use serde_json::json;
+
+    #[test]
+    fn reports_disconnected_device_only_when_consent_granted_and_uid_differs() {
+        let data = json!({
+            "state": {
+                "consent": "Granted",
+                "selected_device_uid": "BuiltInSpeakerDevice",
+                "presets": [
+                    { "name": "Babyface", "config": { "selected_device_uid": "BabyfaceProFS" } },
+                    { "name": "Speakers", "config": { "selected_device_uid": "BuiltInSpeakerDevice" } },
+                    { "name": "HD650", "slots": [] }
+                ]
+            }
+        });
+        assert_eq!(
+            disconnected_preset_device(&data, "Babyface"),
+            Some("BabyfaceProFS")
+        );
+        assert_eq!(disconnected_preset_device(&data, "Speakers"), None);
+        assert_eq!(disconnected_preset_device(&data, "HD650"), None);
+
+        let unclaimed = json!({
+            "state": {
+                "consent": "Unclaimed",
+                "selected_device_uid": null,
+                "presets": [
+                    { "name": "Babyface", "config": { "selected_device_uid": "BabyfaceProFS" } }
+                ]
+            }
+        });
+        assert_eq!(disconnected_preset_device(&unclaimed, "Babyface"), None);
     }
 }

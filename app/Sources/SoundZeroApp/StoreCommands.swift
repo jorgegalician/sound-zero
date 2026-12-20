@@ -167,7 +167,7 @@ extension SoundZeroStore {
         dispatch(["cmd": "PersistLiveState"])
     }
 
-    // MARK: - Presets (chain presets on Main + protected Default)
+    // MARK: - Presets (full audio/routing config + legacy chain presets + protected Default)
 
     /// Applies the built-in protected Default (clears Main's plug-in chain and chain bypass only).
     func applyDefaultPreset() {
@@ -177,12 +177,22 @@ extension SoundZeroStore {
     }
 
     func applyPreset(name: String) {
+        let targetPreset = state?.presets.first(where: { $0.name == name })
         if dispatch(["cmd": "ApplyChainPreset", "name": name, "output_id": "primary"]) {
             selectedPreset = name
+            // If the preset targets a paired-but-unconnected Bluetooth output, initiate connection.
+            if isConsentGranted,
+               let savedUid = targetPreset?.config?.selected_device_uid,
+               state?.selected_device_uid != savedUid,
+               let addr = BluetoothAudioPolicy.coreAudioBluetoothAddress(uid: savedUid),
+               let bt = connectableBluetoothDevices.first(where: { $0.address == addr }) {
+                connectBluetoothDevice(bt)
+            }
         }
     }
 
-    /// Saves Main's live chain (with plug-in state) under `name`, replacing a preset of that name.
+    /// Saves the full live audio & routing configuration (with plug-in states) under `name`,
+    /// replacing any existing preset of that name.
     @discardableResult
     func savePreset(name: String) -> Bool {
         if dispatch(["cmd": "SaveChainPreset", "name": name, "output_id": "primary"]) {
@@ -202,6 +212,21 @@ extension SoundZeroStore {
         dispatch(["cmd": "DuplicateChainPreset", "source_name": sourceName, "new_name": newName])
     }
 
+    /// Re-syncs the active preset marker when `szctl` / Stream Deck switches presets externally.
+    func syncSelectedPresetForExternalChange(_ next: AppStateModel) {
+        let connected = Set(outputDevices.map(\.uid))
+        if let sel = selectedPreset, sel != Self.defaultPresetSentinel,
+           let current = next.presets.first(where: { $0.name == sel }),
+           PresetMatchPolicy.matches(current, state: next, connectedDeviceUids: connected, ignoreMissingDevice: true) {
+            return
+        }
+        if let matched = next.presets.first(where: {
+            PresetMatchPolicy.matches($0, state: next, connectedDeviceUids: connected, ignoreMissingDevice: false)
+        }) {
+            selectedPreset = matched.name
+        }
+    }
+
     var isDefaultPresetSelected: Bool {
         if selectedPreset == Self.defaultPresetSentinel { return true }
         guard let state else { return true }
@@ -209,7 +234,10 @@ extension SoundZeroStore {
         if let sel = selectedPreset, state.presets.contains(where: { $0.name == sel }) {
             return false
         }
-        return chain.isEmpty && !state.presets.contains(where: { $0.slots.isEmpty })
+        let connected = Set(outputDevices.map(\.uid))
+        return chain.isEmpty && !state.presets.contains(where: {
+            PresetMatchPolicy.matches($0, state: state, connectedDeviceUids: connected, ignoreMissingDevice: false)
+        })
     }
 
     /// The active saved preset name, or `nil` when Default or Unsaved is active.
@@ -219,8 +247,10 @@ extension SoundZeroStore {
         if let sel = selectedPreset, state.presets.contains(where: { $0.name == sel }) {
             return sel
         }
-        let chain = state.outputs.first(where: \.is_primary)?.chain ?? []
-        return state.presets.first(where: { Self.sameChain($0.slots, chain) })?.name
+        let connected = Set(outputDevices.map(\.uid))
+        return state.presets.first(where: {
+            PresetMatchPolicy.matches($0, state: state, connectedDeviceUids: connected, ignoreMissingDevice: false)
+        })?.name
     }
 
     /// Display label in the footer (`Default`, saved preset name, or `Unsaved`).
@@ -230,21 +260,20 @@ extension SoundZeroStore {
         return "Unsaved"
     }
 
-    /// Main's chain no longer matches the selected preset (or Default with non-empty chain).
+    /// Live state no longer matches the selected preset (or Default with non-empty Main chain).
     var presetHasChanges: Bool {
         guard let state else { return false }
-        let chain = state.outputs.first(where: \.is_primary)?.chain ?? []
+        let connected = Set(outputDevices.map(\.uid))
         if let name = currentPreset,
            let preset = state.presets.first(where: { $0.name == name }) {
-            return !Self.sameChain(preset.slots, chain)
+            return !PresetMatchPolicy.matches(
+                preset,
+                state: state,
+                connectedDeviceUids: connected,
+                ignoreMissingDevice: true
+            )
         }
+        let chain = state.outputs.first(where: \.is_primary)?.chain ?? []
         return !chain.isEmpty
-    }
-
-    private static func sameChain(_ a: [PluginSlotModel], _ b: [PluginSlotModel]) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy { x, y in
-            x.plugin_id == y.plugin_id && x.format == y.format
-                && (x.status == "Bypassed") == (y.status == "Bypassed")
-        }
     }
 }

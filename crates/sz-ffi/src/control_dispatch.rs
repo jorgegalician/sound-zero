@@ -126,6 +126,7 @@ pub(crate) fn build_capabilities_value(a: &SzApp) -> serde_json::Value {
             "route_gain",
             "monitor_mode",
             "default_preset",
+            "full_config_presets",
             "apps",
             "revision_wait"
         ]

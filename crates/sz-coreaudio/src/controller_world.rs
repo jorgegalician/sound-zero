@@ -67,12 +67,6 @@ impl LiveController {
         self.plugins.open_editor(owner, slot_index, title)
     }
 
-    /// Snapshots live plug-in state hex for every slot on `owner`'s chain (for saving presets).
-    pub fn capture_chain_states(&self, owner: &ChainOwner) -> Option<Vec<sz_model::PluginSlot>> {
-        self.snapshot_state_with_live_plugins()
-            .chain(owner)
-            .map(<[_]>::to_vec)
-    }
     /// Non-destructive read-only snapshot for `control.sock` `status`/`diagnostics` (never
     /// consumes world events, advances the safety tuner, triggers reconcile, or resets meters).
     pub fn snapshot_readonly(&self) -> ControllerSnapshot {

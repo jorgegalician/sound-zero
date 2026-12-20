@@ -210,4 +210,111 @@ mod tests {
     fn set_device_volume_without_a_device_is_an_error() {
         assert_eq!(volume(0.5), Err("no output device selected".to_owned()));
     }
+
+    #[test]
+    fn full_config_preset_commands_save_apply_duplicate_and_handle_disconnected_device()
+    -> Result<(), String> {
+        let tmp =
+            std::env::temp_dir().join(format!("sound-zero-cmd-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut initial = AppState::initial();
+        initial.presets.push(sz_model::ChainPreset::legacy_chain(
+            "HD650",
+            vec![sz_model::PluginSlot {
+                plugin_id: "au:eq".to_owned(),
+                display_name: "EQ".to_owned(),
+                format: sz_model::PluginFormat::AudioUnit,
+                status: sz_model::PluginSlotStatus::Healthy,
+                bundle_path: None,
+                state_b64: None,
+            }],
+        ));
+        let mut ctrl = LiveController::new_with_data_dir(initial, false, tmp.clone());
+
+        // Build Babyface-style setup: Analyzer on 5/6 (independent), hw input, 128 frames, bypass.
+        apply_ui_command(
+            &mut ctrl,
+            UiCommand::AddHardwareInput {
+                id: "in-mic".to_owned(),
+                left_channel: 0,
+                name: "Mic".to_owned(),
+            },
+        )?;
+        apply_ui_command(
+            &mut ctrl,
+            UiCommand::AddSecondaryOutput {
+                id: "out-analyzer".to_owned(),
+                left_channel: 4,
+                name: "Analyzer".to_owned(),
+                mirror_primary: false,
+            },
+        )?;
+        apply_ui_command(&mut ctrl, UiCommand::SetBufferFrames { frames: 128 })?;
+        apply_ui_command(&mut ctrl, UiCommand::SetGlobalBypass { bypassed: true })?;
+        apply_ui_command(
+            &mut ctrl,
+            UiCommand::SaveChainPreset {
+                name: "Babyface".to_owned(),
+            },
+        )?;
+        assert!(
+            ctrl.state()
+                .presets
+                .iter()
+                .find(|p| p.name == "Babyface")
+                .and_then(sz_model::ChainPreset::config)
+                .is_some()
+        );
+
+        // Simplify setup (AirPods-style: no secondary output, no hw input, 64 frames, no bypass).
+        apply_ui_command(
+            &mut ctrl,
+            UiCommand::RemoveSecondaryOutput {
+                id: "out-analyzer".to_owned(),
+            },
+        )?;
+        apply_ui_command(
+            &mut ctrl,
+            UiCommand::RemoveInput {
+                id: "in-mic".to_owned(),
+            },
+        )?;
+        apply_ui_command(&mut ctrl, UiCommand::SetBufferFrames { frames: 64 })?;
+        apply_ui_command(&mut ctrl, UiCommand::SetGlobalBypass { bypassed: false })?;
+        assert_eq!(ctrl.state().outputs.len(), 1);
+
+        // Legacy preset applies chain only, leaving routing & buffer untouched.
+        apply_ui_command(
+            &mut ctrl,
+            UiCommand::ApplyChainPreset {
+                name: "HD650".to_owned(),
+                output_id: "primary".to_owned(),
+            },
+        )?;
+        assert_eq!(ctrl.state().outputs.len(), 1);
+        assert_eq!(ctrl.state().outputs.first().map(|o| o.chain.len()), Some(1));
+        assert_eq!(ctrl.state().buffer_frames.frames(), 64);
+
+        // Full preset restores Analyzer, Mic, 128 frames, and global bypass.
+        apply_ui_command(
+            &mut ctrl,
+            UiCommand::ApplyChainPreset {
+                name: "Babyface".to_owned(),
+                output_id: "primary".to_owned(),
+            },
+        )?;
+        assert_eq!(ctrl.state().outputs.len(), 2);
+        assert_eq!(ctrl.state().inputs.len(), 2);
+        assert_eq!(ctrl.state().buffer_frames.frames(), 128);
+        assert!(ctrl.state().global_bypass);
+
+        // Command JSON without `output_id` also parses cleanly.
+        let parsed: UiCommand =
+            serde_json::from_str(r#"{"cmd":"ApplyChainPreset","name":"Babyface"}"#)
+                .map_err(|e| e.to_string())?;
+        apply_ui_command(&mut ctrl, parsed)?;
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
 }

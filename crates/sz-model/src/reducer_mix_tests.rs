@@ -1,4 +1,5 @@
 use super::*;
+use crate::PluginSlotStatus;
 use sz_protocol::{MonitorMode, RouteGain};
 
 #[test]

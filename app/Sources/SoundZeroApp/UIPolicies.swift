@@ -141,6 +141,72 @@ enum PresetValidationPolicy {
     }
 }
 
+/// Pure comparison rules for matching a saved preset (legacy chain-only or full-config)
+/// against live `AppStateModel` to drive the footer label and modified (`*`) indicator.
+enum PresetMatchPolicy {
+    static func sameChain(_ a: [PluginSlotModel], _ b: [PluginSlotModel]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { x, y in
+            x.plugin_id == y.plugin_id && x.format == y.format
+                && (x.status == "Bypassed") == (y.status == "Bypassed")
+        }
+    }
+
+    private static func sameInputs(_ a: [InputNodeModel], _ b: [InputNodeModel]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { x, y in
+            x.id == y.id && x.name == y.name && x.kind == y.kind
+                && x.isBypassed == y.isBypassed && sameChain(x.chain, y.chain)
+        }
+    }
+
+    private static func normalizedGains(_ out: OutputNodeModel) -> [String: RouteGainModel] {
+        var result: [String: RouteGainModel] = [:]
+        for src in out.sources {
+            let g = out.source_gains?[src] ?? .unity
+            if g != .unity { result[src] = g }
+        }
+        return result
+    }
+
+    private static func sameOutputs(_ a: [OutputNodeModel], _ b: [OutputNodeModel]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { x, y in
+            x.id == y.id && x.name == y.name && x.channels == y.channels
+                && x.is_primary == y.is_primary && x.bypassed == y.bypassed
+                && x.sources == y.sources && normalizedGains(x) == normalizedGains(y)
+                && x.mirrorsPrimary == y.mirrorsPrimary
+                && x.activeMonitorMode == y.activeMonitorMode
+                && sameChain(x.chain, y.chain)
+        }
+    }
+
+    /// Returns `true` when `state` matches `preset`.
+    /// When `ignoreMissingDevice` is true (used for the modified `*` indicator on an active
+    /// preset), a saved device that is currently disconnected does not mark the preset dirty.
+    static func matches(
+        _ preset: ChainPresetModel,
+        state: AppStateModel,
+        connectedDeviceUids: Set<String>,
+        ignoreMissingDevice: Bool
+    ) -> Bool {
+        guard let cfg = preset.config else {
+            let primaryChain = state.outputs.first(where: \.is_primary)?.chain ?? []
+            return sameChain(preset.primarySlots, primaryChain)
+        }
+        guard cfg.buffer_frames == state.buffer_frames,
+              cfg.isGlobalBypass == state.global_bypass,
+              sameInputs(cfg.inputs, state.inputs),
+              sameOutputs(cfg.outputs, state.outputs) else {
+            return false
+        }
+        guard state.consent == "Granted" else { return true }
+        if cfg.selected_device_uid == state.selected_device_uid { return true }
+        if ignoreMissingDevice, let savedUid = cfg.selected_device_uid,
+           !connectedDeviceUids.contains(savedUid) {
+            return true
+        }
+        return false
+    }
+}
+
 /// Where the menu-bar panel's window goes. The frame depends only on the status item and the
 /// screen, never on the panel's content height (D16).
 enum PanelGeometryPolicy {

@@ -148,6 +148,65 @@ check(PresetValidationPolicy.validateNewName("Mastering", existing: ["Nearfield"
 check(PresetValidationPolicy.uniqueCopyName(from: "Nearfield", existing: ["Nearfield", "Nearfield copy"]) == "Nearfield copy copy",
       "duplicate name appends copy cleanly")
 
+// MARK: - Full-config & legacy preset matching policy.
+
+let sysIn = InputNodeModel(id: "system", name: "System Audio", kind: .system, chain: [], bypassed: false)
+let micIn = InputNodeModel(id: "in-mic", name: "Mic", kind: .hardware(channels: 0), chain: [], bypassed: false)
+let eqSlot = PluginSlotModel(plugin_id: "au:eq", display_name: "EQ", format: "AudioUnit", status: "Healthy", bundle_path: nil, state_b64: nil)
+let mainOut = OutputNodeModel(
+    id: "primary", name: "Primary", channels: 0, is_primary: true, bypassed: false,
+    sources: ["system", "in-mic"], source_gains: ["in-mic": .db(-6)], chain: [eqSlot],
+    mirror_primary: false, monitor_mode: .stereo
+)
+let analyzerOut = OutputNodeModel(
+    id: "out-analyzer", name: "Analyzer", channels: 4, is_primary: false, bypassed: false,
+    sources: ["system"], source_gains: nil, chain: [], mirror_primary: false, monitor_mode: .stereo
+)
+let bfConfig = PresetConfigModel(
+    selected_device_uid: "BabyfaceProFS", buffer_frames: 64, global_bypass: false,
+    inputs: [sysIn, micIn], outputs: [mainOut, analyzerOut]
+)
+let bfPreset = ChainPresetModel(name: "Babyface HD 650", config: bfConfig)
+let legacyPreset = ChainPresetModel(name: "HD650", slots: [eqSlot])
+let bfLiveState = AppStateModel(
+    schema_version: 1, consent: "Granted", selected_device_uid: "BabyfaceProFS",
+    fallback_device_uid: nil, sample_rate: 48_000, buffer_frames: 64, global_bypass: false,
+    inputs: [sysIn, micIn], outputs: [mainOut, analyzerOut], presets: [bfPreset, legacyPreset],
+    blocked_plugin_ids: [], learned_safety_offsets: nil, app_volumes: nil, favorite_apps: nil
+)
+check(PresetMatchPolicy.matches(bfPreset, state: bfLiveState, connectedDeviceUids: ["BabyfaceProFS", "Speakers"], ignoreMissingDevice: true),
+      "identical full-config preset matches live state")
+let speakersOnlyState = AppStateModel(
+    schema_version: 1, consent: "Granted", selected_device_uid: "Speakers",
+    fallback_device_uid: nil, sample_rate: 48_000, buffer_frames: 64, global_bypass: false,
+    inputs: [sysIn, micIn], outputs: [mainOut, analyzerOut], presets: [bfPreset, legacyPreset],
+    blocked_plugin_ids: [], learned_safety_offsets: nil, app_volumes: nil, favorite_apps: nil
+)
+check(!PresetMatchPolicy.matches(bfPreset, state: speakersOnlyState, connectedDeviceUids: ["BabyfaceProFS", "Speakers"], ignoreMissingDevice: true),
+      "switching away from a connected saved device marks preset dirty")
+check(PresetMatchPolicy.matches(bfPreset, state: speakersOnlyState, connectedDeviceUids: ["Speakers"], ignoreMissingDevice: true),
+      "loading a preset whose saved device is disconnected does not falsely mark it dirty")
+check(!PresetMatchPolicy.matches(bfPreset, state: speakersOnlyState, connectedDeviceUids: ["Speakers"], ignoreMissingDevice: false),
+      "auto-detection on startup still requires matching device when consent is granted")
+let bufferChangedState = AppStateModel(
+    schema_version: 1, consent: "Granted", selected_device_uid: "BabyfaceProFS",
+    fallback_device_uid: nil, sample_rate: 48_000, buffer_frames: 128, global_bypass: false,
+    inputs: [sysIn, micIn], outputs: [mainOut, analyzerOut], presets: [bfPreset, legacyPreset],
+    blocked_plugin_ids: [], learned_safety_offsets: nil, app_volumes: nil, favorite_apps: nil
+)
+check(!PresetMatchPolicy.matches(bfPreset, state: bufferChangedState, connectedDeviceUids: ["BabyfaceProFS"], ignoreMissingDevice: true),
+      "changing buffer size marks full-config preset dirty")
+let analyzerRemovedState = AppStateModel(
+    schema_version: 1, consent: "Granted", selected_device_uid: "BabyfaceProFS",
+    fallback_device_uid: nil, sample_rate: 48_000, buffer_frames: 64, global_bypass: false,
+    inputs: [sysIn, micIn], outputs: [mainOut], presets: [bfPreset, legacyPreset],
+    blocked_plugin_ids: [], learned_safety_offsets: nil, app_volumes: nil, favorite_apps: nil
+)
+check(!PresetMatchPolicy.matches(bfPreset, state: analyzerRemovedState, connectedDeviceUids: ["BabyfaceProFS"], ignoreMissingDevice: true),
+      "removing a secondary output marks full-config preset dirty")
+check(PresetMatchPolicy.matches(legacyPreset, state: analyzerRemovedState, connectedDeviceUids: ["BabyfaceProFS"], ignoreMissingDevice: true),
+      "legacy chain-only preset still matches by Primary chain regardless of secondary outputs")
+
 check(AccessibilityID.matrixCell("primary", "in-synth") == "sz.matrix.cell.primary.in-synth",
       "matrix cell ID encodes both ends of the route")
 check(AccessibilityID.monitorMode("primary", .side) == "sz.monitor.primary.side",

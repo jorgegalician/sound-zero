@@ -159,6 +159,24 @@ enum BidirectionalSuite {
         check(store.state?.outputs.first(where: { $0.is_primary })?.chain.isEmpty == true,
               "UI observes CLI Default empty Main chain")
 
+        // Verify full-config preset recall via CLI restores full routing, monitor, bypass, and buffer,
+        // and syncs the UI's active preset without falsely flagging changes.
+        _ = runJson(bin: szctlBin, sock: sock, ["preset", "load", "Nearfield"])
+        store.tick()
+        check(store.state?.outputs.first(where: { $0.is_primary })?.activeMonitorMode == .side,
+              "CLI loading full-config Nearfield restores saved Side monitor mode in UI")
+        check(store.globalBypass == true, "CLI loading full-config Nearfield restores global bypass")
+        check(store.state?.outputs.first(where: { $0.id == "out-phones" })?.routeGain(for: "in-synth") == .db(-6),
+              "CLI loading full-config Nearfield restores -6 dB route gain")
+        check(store.state?.buffer_frames == 64,
+              "CLI loading full-config Nearfield restores saved 64-frame buffer")
+        check(store.currentPreset == "Nearfield" && !store.presetHasChanges,
+              "UI recognizes externally loaded full-config preset as active and clean")
+        // Restore expected final monitor mode & bypass for downstream assertions in test_ui_cli_bidirectional.sh.
+        _ = runJson(bin: szctlBin, sock: sock, ["output", "monitor", "primary", "mono"])
+        _ = runJson(bin: szctlBin, sock: sock, ["bypass", "off"])
+        store.tick()
+
         // Verify wait --field succeeds immediately on matching state.
         let (waitRc, _, waitErr) = runSzctl(bin: szctlBin, sock: sock, ["--json", "wait", "--field", "state.global_bypass", "--equals", "false", "--timeout-ms", "1500"])
         check(waitRc == 0, "szctl wait --field matched: \(waitErr)")

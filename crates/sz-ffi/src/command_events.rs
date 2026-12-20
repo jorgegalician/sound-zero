@@ -237,7 +237,7 @@ pub(crate) fn events_for(
             from_index,
             to_index,
         }),
-        UiCommand::SaveChainPreset { name, output_id } => {
+        UiCommand::SaveChainPreset { name, .. } => {
             let trimmed = name.trim();
             if trimmed.is_empty() {
                 return Err("Preset name cannot be empty.".to_owned());
@@ -248,14 +248,8 @@ pub(crate) fn events_for(
                         .to_owned(),
                 );
             }
-            let owner = sz_model::ChainOwner::Output(output(output_id)?);
-            let slots = ctrl
-                .capture_chain_states(&owner)
-                .ok_or_else(|| "unknown output".to_owned())?;
-            one(Event::SavePreset(ChainPreset {
-                name: trimmed.to_owned(),
-                slots,
-            }))
+            let live = ctrl.snapshot_state_with_live_plugins();
+            one(Event::SavePreset(ChainPreset::from_state(trimmed, &live)))
         }
         UiCommand::DuplicateChainPreset {
             source_name,
@@ -276,10 +270,23 @@ pub(crate) fn events_for(
                 new_name: trimmed.to_owned(),
             })
         }
-        UiCommand::ApplyChainPreset { name, output_id } => one(Event::ApplyPresetToOutput {
-            preset_name: name,
-            output_id: output(output_id)?,
-        }),
+        UiCommand::ApplyChainPreset { name, output_id } => {
+            let connected: Vec<DeviceUid> = sz_coreaudio::list_devices()
+                .into_iter()
+                .filter(|d| {
+                    d.output_channels >= 2
+                        || (d.transport == sz_coreaudio::transport::Transport::Bluetooth
+                            && d.output_channels == 1)
+                })
+                .filter_map(|d| DeviceUid::new(d.uid).ok())
+                .collect();
+            one(Event::ApplyPreset {
+                preset_name: name,
+                output_id: output(output_id)?,
+                connected_devices: Some(connected),
+                active_device_uid: ctrl.active_device_uid().cloned(),
+            })
+        }
         UiCommand::DeleteChainPreset { name } => one(Event::DeletePreset { name }),
         UiCommand::UnblockPlugin { plugin_id } => one(Event::UnblockPlugin { plugin_id }),
         UiCommand::SetAppVolume { app_id, volume } => one(Event::SetAppVolume {

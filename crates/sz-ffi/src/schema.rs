@@ -8,6 +8,10 @@ use sz_model::storage::{deserialize_and_migrate, serialize_state};
 use sz_model::{AppState, ChainOwner, PluginFormat};
 use sz_protocol::{MonitorMode, RouteGain};
 
+fn default_primary_output_id() -> String {
+    "primary".to_owned()
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd")]
 pub(crate) enum UiCommand {
@@ -106,7 +110,6 @@ pub(crate) enum UiCommand {
     },
     SaveChainPreset {
         name: String,
-        output_id: String,
     },
     DuplicateChainPreset {
         source_name: String,
@@ -114,6 +117,7 @@ pub(crate) enum UiCommand {
     },
     ApplyChainPreset {
         name: String,
+        #[serde(default = "default_primary_output_id")]
         output_id: String,
     },
     DeleteChainPreset {

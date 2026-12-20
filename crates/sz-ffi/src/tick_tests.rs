@@ -79,6 +79,12 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
             primary.source_gains.insert(sz_model::InputId::system(), g);
         }
     }
+    state
+        .presets
+        .push(sz_model::ChainPreset::legacy_chain("HD650", Vec::new()));
+    state
+        .presets
+        .push(sz_model::ChainPreset::from_state("Babyface", &state));
     let devices = [
         device("Babyface", 12, None),
         device("AirPods", 2, Some(HardwareVolume::Stereo)),
@@ -147,6 +153,9 @@ struct VerifySchema {
         precondition(decoded.apps.first?.playing == true, "app playing mismatch")
         precondition(decoded.state?.inputs[0].isBypassed == true, "input bypass mismatch")
         precondition(decoded.state?.outputs[0].mirrorsPrimary == false, "mirror default mismatch")
+        precondition(decoded.state?.presets.count == 2, "presets count mismatch")
+        precondition(decoded.state?.presets[0].name == "HD650" && decoded.state?.presets[0].config == nil, "legacy preset decode mismatch")
+        precondition(decoded.state?.presets[1].name == "Babyface" && decoded.state?.presets[1].config?.buffer_frames == 64, "full preset decode mismatch")
     }
 }
 "#;

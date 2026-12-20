@@ -1,4 +1,5 @@
 use super::*;
+use crate::PluginSlotStatus;
 use proptest::prelude::*;
 
 #[test]
@@ -212,9 +213,9 @@ fn presets_fallback_bypass_and_removal_contracts() -> Result<(), DomainError> {
     )?;
     assert_eq!(state.outputs.first().map(|o| o.bypassed), Some(true));
 
-    let preset = ChainPreset {
-        name: "Studio".to_owned(),
-        slots: vec![PluginSlot {
+    let preset = ChainPreset::legacy_chain(
+        "Studio",
+        vec![PluginSlot {
             plugin_id: "au:1".to_owned(),
             display_name: "EQ".to_owned(),
             format: crate::PluginFormat::AudioUnit,
@@ -222,7 +223,7 @@ fn presets_fallback_bypass_and_removal_contracts() -> Result<(), DomainError> {
             bundle_path: None,
             state_b64: None,
         }],
-    };
+    );
     (state, _) = reduce(&state, Event::SavePreset(preset))?;
     (state, _) = reduce(
         &state,
@@ -234,9 +235,11 @@ fn presets_fallback_bypass_and_removal_contracts() -> Result<(), DomainError> {
     assert_eq!(state.presets.len(), 2);
     (state, _) = reduce(
         &state,
-        Event::ApplyPresetToOutput {
+        Event::ApplyPreset {
             preset_name: "Studio Copy".to_owned(),
             output_id: OutputId::primary(),
+            connected_devices: None,
+            active_device_uid: None,
         },
     )?;
     assert_eq!(state.outputs.first().map(|o| o.chain.len()), Some(1));

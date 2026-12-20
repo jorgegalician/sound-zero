@@ -91,6 +91,7 @@ struct PresetPickerMenu: View {
                     id: AccessibilityID.presetMenuItem(preset.name)
                 ) {
                     store.applyPreset(name: preset.name)
+                    pruneStaleSelection()
                     ui.presetPickerOpen = false
                     if ui.page != .presets { ui.page = nil }
                 }
@@ -117,7 +118,20 @@ struct PresetPickerMenu: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.menuBorder, lineWidth: 1))
         .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Main presets")
+        .accessibilityLabel("Presets")
+    }
+
+    private func pruneStaleSelection() {
+        guard let state = store.state else { return }
+        let nodeIds = Set(state.outputs.map(\.id) + state.inputs.map(\.id))
+        if let open = ui.openNodeId, !nodeIds.contains(open) { ui.openNodeId = nil }
+        if let search = ui.searchNodeId, !nodeIds.contains(search) { ui.searchNodeId = nil }
+        if !state.outputs.contains(where: { $0.id == ui.selectedOutputId }) {
+            ui.selectedOutputId = state.outputs.first(where: \.is_primary)?.id ?? "primary"
+        }
+        if !state.inputs.contains(where: { $0.id == ui.selectedSourceId }) {
+            ui.selectedSourceId = "system"
+        }
     }
 
     private func menuItem(title: String, checked: Bool, id: String, action: @escaping () -> Void) -> some View {
@@ -186,7 +200,7 @@ struct ManagePresetsView: View {
                 .overlay(alignment: .bottom) { Hairline(color: Color(hex: 0x2B2B2B)) }
                 .accessibilityAddTraits(.isHeader)
 
-            Text("Presets save Main’s plug-ins. Default clears the chain and leaves routing and volumes unchanged.")
+            Text("Presets save device, routing, buffer, and plug-ins. Default clears Main’s chain only.")
                 .font(SZFont.ui(12))
                 .foregroundStyle(Palette.mut)
                 .fixedSize(horizontal: false, vertical: true)

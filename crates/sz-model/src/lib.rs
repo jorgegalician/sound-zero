@@ -8,6 +8,8 @@ pub mod app_list;
 pub use app_list::AppVolume;
 mod error;
 pub use error::DomainError;
+pub mod preset;
+pub use preset::{ChainPreset, PresetConfig, PresetData};
 pub mod reconciler;
 pub mod reducer;
 pub mod storage;
@@ -187,12 +189,6 @@ impl OutputNode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChainPreset {
-    pub name: String,
-    pub slots: Vec<PluginSlot>,
-}
-
 /// Complete, serializable desired state of Sound Zero (single source of truth).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppState {
@@ -294,80 +290,96 @@ impl AppState {
         if self.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(DomainError::UnsupportedSchema(self.schema_version));
         }
-
-        let primary_count = self.outputs.iter().filter(|o| o.is_primary).count();
-        if primary_count != 1 {
-            return Err(DomainError::InvalidPrimaryCount(primary_count));
+        validate_routing(&self.inputs, &self.outputs)?;
+        for preset in &self.presets {
+            preset.validate()?;
         }
+        Ok(())
+    }
+}
 
-        // No overlapping output channel pairs on the interface.
-        for (i, a) in self.outputs.iter().enumerate() {
-            for b in self.outputs.iter().skip(i + 1) {
-                if a.id == b.id {
-                    return Err(DomainError::DuplicateOutputId(a.id.as_str().to_owned()));
-                }
-                if a.channels.overlaps(b.channels) {
-                    return Err(DomainError::OverlappingOutputChannels {
-                        first: a.channels,
-                        second: b.channels,
-                    });
-                }
-            }
-            for src in &a.sources {
-                if !self.inputs.iter().any(|inp| &inp.id == src) {
-                    return Err(DomainError::UnknownInput(src.as_str().to_owned()));
-                }
-            }
-            for src in a.source_gains.keys() {
-                if !a.sources.contains(src) {
-                    return Err(DomainError::RouteNotConnected {
-                        output_id: a.id.as_str().to_owned(),
-                        input_id: src.as_str().to_owned(),
-                    });
-                }
-            }
-        }
+/// Validates all routing, channel-overlap, and node-identity invariants on `(inputs, outputs)`.
+/// Shared by `AppState::validate` and `PresetConfig::validate`.
+pub(crate) fn validate_routing(
+    inputs: &[InputNode],
+    outputs: &[OutputNode],
+) -> Result<(), DomainError> {
+    let primary_count = outputs.iter().filter(|o| o.is_primary).count();
+    if primary_count != 1 {
+        return Err(DomainError::InvalidPrimaryCount(primary_count));
+    }
 
-        // Input IDs are unique, and never reuse an output ID (chains are addressed by either).
-        for (i, a) in self.inputs.iter().enumerate() {
-            for b in self.inputs.iter().skip(i + 1) {
-                if a.id == b.id {
-                    return Err(DomainError::DuplicateInputId(a.id.as_str().to_owned()));
-                }
-            }
-            if self.outputs.iter().any(|o| o.id.as_str() == a.id.as_str()) {
-                return Err(DomainError::DuplicateInputId(a.id.as_str().to_owned()));
-            }
-        }
+    if !inputs
+        .iter()
+        .any(|i| i.id == InputId::system() && matches!(i.kind, InputKind::System))
+    {
+        return Err(DomainError::UnknownInput(
+            InputId::system().as_str().to_owned(),
+        ));
+    }
 
-        let hardware: Vec<ChannelPair> = self
-            .inputs
-            .iter()
-            .filter_map(|i| match i.kind {
-                InputKind::Hardware { channels } => Some(channels),
-                InputKind::System => None,
-            })
-            .collect();
-        if hardware.len() > MAX_HARDWARE_INPUTS {
-            return Err(DomainError::TooManyHardwareInputs(hardware.len()));
-        }
-        for (i, a) in hardware.iter().enumerate() {
-            if let Some(b) = hardware.iter().skip(i + 1).find(|b| a.overlaps(**b)) {
-                return Err(DomainError::OverlappingInputChannels {
-                    first: *a,
-                    second: *b,
+    // No overlapping output channel pairs on the interface.
+    for (i, a) in outputs.iter().enumerate() {
+        for b in outputs.iter().skip(i + 1) {
+            if a.id == b.id {
+                return Err(DomainError::DuplicateOutputId(a.id.as_str().to_owned()));
+            }
+            if a.channels.overlaps(b.channels) {
+                return Err(DomainError::OverlappingOutputChannels {
+                    first: a.channels,
+                    second: b.channels,
                 });
             }
         }
-
-        if self
-            .outputs
-            .iter()
-            .any(|o| o.is_primary && o.mirror_primary)
-        {
-            return Err(DomainError::PrimaryCannotMirror);
+        for src in &a.sources {
+            if !inputs.iter().any(|inp| &inp.id == src) {
+                return Err(DomainError::UnknownInput(src.as_str().to_owned()));
+            }
         }
-
-        Ok(())
+        for src in a.source_gains.keys() {
+            if !a.sources.contains(src) {
+                return Err(DomainError::RouteNotConnected {
+                    output_id: a.id.as_str().to_owned(),
+                    input_id: src.as_str().to_owned(),
+                });
+            }
+        }
     }
+
+    // Input IDs are unique, and never reuse an output ID (chains are addressed by either).
+    for (i, a) in inputs.iter().enumerate() {
+        for b in inputs.iter().skip(i + 1) {
+            if a.id == b.id {
+                return Err(DomainError::DuplicateInputId(a.id.as_str().to_owned()));
+            }
+        }
+        if outputs.iter().any(|o| o.id.as_str() == a.id.as_str()) {
+            return Err(DomainError::DuplicateInputId(a.id.as_str().to_owned()));
+        }
+    }
+
+    let hardware: Vec<ChannelPair> = inputs
+        .iter()
+        .filter_map(|i| match i.kind {
+            InputKind::Hardware { channels } => Some(channels),
+            InputKind::System => None,
+        })
+        .collect();
+    if hardware.len() > MAX_HARDWARE_INPUTS {
+        return Err(DomainError::TooManyHardwareInputs(hardware.len()));
+    }
+    for (i, a) in hardware.iter().enumerate() {
+        if let Some(b) = hardware.iter().skip(i + 1).find(|b| a.overlaps(**b)) {
+            return Err(DomainError::OverlappingInputChannels {
+                first: *a,
+                second: *b,
+            });
+        }
+    }
+
+    if outputs.iter().any(|o| o.is_primary && o.mirror_primary) {
+        return Err(DomainError::PrimaryCannotMirror);
+    }
+
+    Ok(())
 }

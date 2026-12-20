@@ -8,7 +8,7 @@ mod ops;
 
 use crate::{
     AppState, AppVolume, ChainOwner, ChainPreset, ConsentState, DeviceUid, DomainError, InputId,
-    OutputId, PluginSlot, PluginSlotStatus,
+    OutputId, PluginSlot,
 };
 use serde::{Deserialize, Serialize};
 use sz_protocol::{BufferFrames, ChannelPair, MonitorMode, RouteGain, SampleRate};
@@ -87,9 +87,13 @@ pub enum Event {
         source_name: String,
         new_name: String,
     },
-    ApplyPresetToOutput {
+    ApplyPreset {
         preset_name: String,
         output_id: OutputId,
+        /// Connected output devices when known by the host; `None` applies saved device directly.
+        connected_devices: Option<Vec<DeviceUid>>,
+        /// Currently active output device (preserved as fallback when switching devices).
+        active_device_uid: Option<DeviceUid>,
     },
     AddPluginSlot {
         owner: ChainOwner,
@@ -274,53 +278,28 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             nodes::clear_output_chain(&mut next, &mut effects, &output_id)?;
         }
         Event::SavePreset(preset) => {
-            next.presets.retain(|p| p.name != preset.name);
-            next.presets.push(preset);
-            effects.push(Effect::PersistState);
+            ops::save_preset(&mut next, &mut effects, preset);
         }
         Event::DuplicatePreset {
             source_name,
             new_name,
         } => {
-            let src = next
-                .presets
-                .iter()
-                .find(|p| p.name == source_name)
-                .ok_or_else(|| DomainError::UnknownPreset(source_name.clone()))?
-                .clone();
-            next.presets.retain(|p| p.name != new_name);
-            next.presets.push(ChainPreset {
-                name: new_name,
-                slots: src.slots,
-            });
-            effects.push(Effect::PersistState);
+            ops::duplicate_preset(&mut next, &mut effects, &source_name, new_name)?;
         }
-        Event::ApplyPresetToOutput {
+        Event::ApplyPreset {
             preset_name,
             output_id,
+            connected_devices,
+            active_device_uid,
         } => {
-            let slots: Vec<PluginSlot> = next
-                .presets
-                .iter()
-                .find(|p| p.name == preset_name)
-                .ok_or_else(|| DomainError::UnknownPreset(preset_name.clone()))?
-                .slots
-                .iter()
-                .map(|slot| {
-                    let mut cloned = slot.clone();
-                    if next.blocked_plugin_ids.contains(&cloned.plugin_id) {
-                        cloned.status = PluginSlotStatus::BlockedBySafeMode;
-                    }
-                    cloned
-                })
-                .collect();
-            let out = nodes::output_mut(&mut next, &output_id)?;
-            if slots.is_empty() {
-                out.bypassed = false;
-            }
-            out.chain = slots;
-            effects.push(Effect::RebuildAudioGraph);
-            effects.push(Effect::PersistState);
+            ops::apply_preset(
+                &mut next,
+                &mut effects,
+                &preset_name,
+                &output_id,
+                connected_devices.as_deref(),
+                active_device_uid.as_ref(),
+            )?;
         }
         Event::RecordPluginCrash { plugin_id } => {
             ops::record_plugin_crash(&mut next, &mut effects, &plugin_id);
@@ -396,3 +375,11 @@ mod input_tests;
 #[cfg(test)]
 #[path = "reducer_mix_tests.rs"]
 mod mix_tests;
+
+#[cfg(test)]
+#[path = "preset_tests.rs"]
+mod preset_tests;
+
+#[cfg(test)]
+#[path = "preset_migration_tests.rs"]
+mod preset_migration_tests;

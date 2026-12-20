@@ -14,8 +14,8 @@ struct ToggleSoundZeroBypassIntent: AppIntent {
 }
 
 struct ApplySoundZeroPresetIntent: AppIntent {
-    static let title: LocalizedStringResource = "Apply Sound Zero Chain Preset"
-    static let description = IntentDescription("Loads a saved plug-in chain preset on an output.")
+    static let title: LocalizedStringResource = "Apply Sound Zero Preset"
+    static let description = IntentDescription("Loads a saved preset (device, routing, buffer, and plug-in chains).")
 
     @Parameter(title: "Preset Name")
     var presetName: String
@@ -38,7 +38,7 @@ struct SoundZeroShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: ApplySoundZeroPresetIntent(),
             phrases: ["Apply preset in \(.applicationName)"],
-            shortTitle: "Apply Chain Preset",
+            shortTitle: "Apply Preset",
             systemImageName: "slider.horizontal.3"
         )
     }

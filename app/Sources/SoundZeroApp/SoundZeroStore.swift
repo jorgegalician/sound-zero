@@ -81,6 +81,7 @@ final class SoundZeroStore {
     @ObservationIgnored private var catalogLoad: Task<Void, Never>?
     @ObservationIgnored var bluetoothRefreshTask: Task<Void, Never>?
     @ObservationIgnored var bluetoothConnectTask: Task<Void, Never>?
+    @ObservationIgnored private var isDispatching = false
 
     private init() {
         handle = sz_app_new()
@@ -174,7 +175,13 @@ final class SoundZeroStore {
             return
         }
         // Only assign what changed: every @Observable write invalidates dependent views.
-        if let newState = payload.state { state = newState }
+        if let newState = payload.state {
+            let externalChange = !isDispatching && state != nil && state != newState
+            state = newState
+            if externalChange {
+                syncSelectedPresetForExternalChange(newState)
+            }
+        }
         if let newDevices = payload.devices {
             devices = newDevices
             if panelVisible { refreshBluetoothDevices() }
@@ -230,6 +237,8 @@ final class SoundZeroStore {
               let str = String(data: data, encoding: .utf8) else {
             return false
         }
+        isDispatching = true
+        defer { isDispatching = false }
         let rc = str.withCString { sz_app_dispatch_json(h, $0) }
         tick()
         return rc == 0
