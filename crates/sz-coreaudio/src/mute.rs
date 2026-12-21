@@ -40,15 +40,27 @@ impl HardwareMute {
     }
 }
 
+/// Result of one mute poll (`sz_ca_mute_sync_t`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MuteSync {
+    None,
+    Written(bool),
+    Mirrored(bool),
+    Settling,
+    Busy(bool),
+}
+
 unsafe extern "C" {
     fn sz_ca_mute_get(device_id: u32, first: u32, count: u32, out_muted: *mut bool) -> bool;
     fn sz_ca_mute_set(device_id: u32, first: u32, count: u32, muted: bool) -> bool;
     fn sz_ca_session_configure_mute(session: *mut crate::RawSession, first: u32, count: u32);
-    fn sz_ca_session_take_key_mute(session: *mut crate::RawSession, out_muted: *mut bool) -> bool;
-    fn sz_ca_session_take_applied_key_mute(
+    fn sz_ca_session_sync_mute(
         session: *mut crate::RawSession,
+        first: u32,
+        count: u32,
+        settling: bool,
         out_muted: *mut bool,
-    ) -> bool;
+    ) -> u32;
     fn sz_ca_session_publish_mute(session: *mut crate::RawSession, settable: bool, muted: bool);
     fn sz_ca_session_apply_mute(
         session: *mut crate::RawSession,
@@ -56,7 +68,6 @@ unsafe extern "C" {
         count: u32,
         muted: bool,
     ) -> bool;
-    fn sz_ca_session_set_rt_mute(session: *mut crate::RawSession, muted: bool);
 }
 
 /// Current mute state of `device_id`.
@@ -79,14 +90,20 @@ impl crate::AudioSession {
         unsafe { sz_ca_session_configure_mute(self.raw, first, count) }
     }
 
-    pub fn take_key_mute(&mut self) -> Option<bool> {
+    /// Applies or collects a Mute-key press, else mirrors hardware mute into the RT ramp. Never
+    /// interferes with a transition the listener queue has in progress (D31).
+    fn poll_mute(&mut self, hm: Option<HardwareMute>, settling: bool) -> MuteSync {
+        let (first, count) = hm.map_or((0, 0), HardwareMute::elements);
         let mut muted = false;
-        unsafe { sz_ca_session_take_key_mute(self.raw, &raw mut muted) }.then_some(muted)
-    }
-
-    pub fn take_applied_key_mute(&mut self) -> Option<bool> {
-        let mut muted = false;
-        unsafe { sz_ca_session_take_applied_key_mute(self.raw, &raw mut muted) }.then_some(muted)
+        let code =
+            unsafe { sz_ca_session_sync_mute(self.raw, first, count, settling, &raw mut muted) };
+        match code {
+            1 => MuteSync::Written(muted),
+            2 => MuteSync::Mirrored(muted),
+            3 => MuteSync::Settling,
+            4 => MuteSync::Busy(muted),
+            _ => MuteSync::None,
+        }
     }
 
     pub fn publish_mute(&mut self, muted: Option<bool>) {
@@ -97,10 +114,6 @@ impl crate::AudioSession {
     pub fn apply_hardware_mute(&mut self, hm: HardwareMute, muted: bool) -> bool {
         let (first, count) = hm.elements();
         unsafe { sz_ca_session_apply_mute(self.raw, first, count, muted) }
-    }
-
-    pub fn set_rt_mute(&mut self, muted: bool) {
-        unsafe { sz_ca_session_set_rt_mute(self.raw, muted) }
     }
 }
 
@@ -149,30 +162,22 @@ pub fn sync_mute(
     settle: &mut MuteSettle,
 ) -> Option<bool> {
     let session = session?;
-    session.configure_mute(device.map(|(_, hm)| hm));
-    let key = session.take_key_mute();
-    let applied = session.take_applied_key_mute();
-    let now = if let Some(m) = key {
-        device.and_then(|(id, hm)| {
-            if session.apply_hardware_mute(hm, m) {
-                settle.record_write(m);
-                Some(m)
-            } else {
-                settle.until = None;
-                read_mute(id, hm)
-            }
-        })
-    } else if let Some(m) = applied {
-        settle.record_write(m);
-        device.map(|_| m)
-    } else if let Some(target) = settle.active_target() {
-        device.map(|_| target)
-    } else {
-        device.and_then(|(id, hm)| {
-            let m = read_mute(id, hm)?;
-            session.set_rt_mute(m);
+    let hm = device.map(|(_, hm)| hm);
+    session.configure_mute(hm);
+    let target = settle.active_target();
+    let now = match session.poll_mute(hm, target.is_some()) {
+        // The fade is still running: show its target, publish once it lands.
+        MuteSync::Busy(m) => return Some(m),
+        MuteSync::Written(m) => {
+            settle.record_write(m);
             Some(m)
-        })
+        }
+        MuteSync::Mirrored(m) => {
+            settle.clear();
+            Some(m)
+        }
+        MuteSync::Settling => target,
+        MuteSync::None => None,
     };
     session.publish_mute(now);
     now

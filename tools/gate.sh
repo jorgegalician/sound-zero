@@ -52,6 +52,12 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
     driver/src/driver_clock.c driver/tests/test_audio_continuity.c -o /tmp/sound_zero_continuity
 /tmp/sound_zero_continuity
 rm -f /tmp/sound_zero_continuity
+clang -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Wno-unused-function \
+    -I driver/include -I driver/src -I crates/sz-coreaudio/csrc \
+    driver/src/driver_clock.c driver/tests/test_mute_race.c \
+    -framework CoreAudio -framework CoreFoundation -o /tmp/sound_zero_mute_race
+/tmp/sound_zero_mute_race
+rm -f /tmp/sound_zero_mute_race
 python3 -B tools/verify/test_soak_counters.py
 python3 -B tools/verify/test_crackle.py
 clang -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

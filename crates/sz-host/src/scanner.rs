@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 use sz_engine::AudioProcessor;
 use sz_protocol::SampleRate;
 
+#[path = "moduleinfo.rs"]
+mod moduleinfo;
+use moduleinfo::parse_vst3_moduleinfo;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeReport {
     pub descriptor: PluginDescriptor,
@@ -134,56 +138,6 @@ pub fn list_vst3_plugins_safe() -> Vec<PluginDescriptor> {
         });
     }
     out
-}
-
-fn parse_vst3_moduleinfo(bundle: &Path, bundle_str: &str) -> Option<Vec<PluginDescriptor>> {
-    let mi_path = bundle.join("Contents/Resources/moduleinfo.json");
-    let raw = fs::read_to_string(mi_path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let factory_vendor = val
-        .get("Factory Info")
-        .and_then(|f| f.get("Vendor"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("VST3");
-    let classes = val.get("Classes")?.as_array()?;
-    let mut out = Vec::new();
-    for cls in classes {
-        let cat = cls
-            .get("Category")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if cat != "Audio Module Class" {
-            continue;
-        }
-        let cid = cls
-            .get("CID")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_lowercase);
-        let name = cls
-            .get("Name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("VST3 Plug-in");
-        let vendor = cls
-            .get("Vendor")
-            .and_then(serde_json::Value::as_str)
-            .filter(|v| !v.is_empty())
-            .unwrap_or(factory_vendor);
-        if let Some(hex) = cid
-            && hex.len() == 32
-        {
-            out.push(PluginDescriptor {
-                id: format!("vst3:{hex}"),
-                name: name.to_owned(),
-                vendor: vendor.to_owned(),
-                format: HostFormat::Vst3,
-                au_type: 0,
-                au_subtype: 0,
-                au_manufacturer: 0,
-                bundle_path: bundle_str.to_owned(),
-            });
-        }
-    }
-    Some(out)
 }
 
 /// Locates the sibling `sz-vst3-scanner` helper binary beside the current executable

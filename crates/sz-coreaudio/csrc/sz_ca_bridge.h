@@ -14,6 +14,7 @@
 #include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
+#include <os/lock.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -225,6 +226,9 @@ typedef struct sz_ca_session {
     _Atomic(uint32_t) key_mute_applied_seq;
     _Atomic(uint32_t) key_mute_applied_val;
     uint32_t seen_applied_mute_seq;
+    /* Owns `rt_mute_target` and hardware mute writes. Never taken on the Audio thread. */
+    os_unfair_lock mute_lock;
+    _Atomic(uint32_t) mute_inflight_val;
     uint32_t published_mute_val;
     bool published_mute_settable;
     bool published_mute_valid;
@@ -276,12 +280,19 @@ bool sz_ca_mute_set(uint32_t device_id, uint32_t first_element, uint32_t element
 void sz_ca_session_configure_mute(sz_ca_session_t *session, uint32_t first_element,
                                   uint32_t element_count);
 void sz_ca_forward_key_mute_now(sz_ca_session_t *session);
-bool sz_ca_session_take_key_mute(sz_ca_session_t *session, bool *out_muted);
-bool sz_ca_session_take_applied_key_mute(sz_ca_session_t *session, bool *out_muted);
+/* Mirrored by `MuteSync` codes in `crates/sz-coreaudio/src/mute.rs`. */
+typedef enum {
+    SZ_MUTE_NONE = 0,     /* no mute control, or it cannot be read */
+    SZ_MUTE_WRITTEN = 1,  /* a Mute-key press reached the hardware */
+    SZ_MUTE_MIRRORED = 2, /* hardware state read back */
+    SZ_MUTE_SETTLING = 3, /* a recent write is still settling; `out_muted` untouched */
+    SZ_MUTE_BUSY = 4,     /* the listener queue is mid-transition; `out_muted` is its target */
+} sz_ca_mute_sync_t;
+sz_ca_mute_sync_t sz_ca_session_sync_mute(sz_ca_session_t *session, uint32_t first_element,
+                                          uint32_t element_count, bool settling, bool *out_muted);
 void sz_ca_session_publish_mute(sz_ca_session_t *session, bool settable, bool muted);
 bool sz_ca_session_apply_mute(sz_ca_session_t *session, uint32_t first_element,
                               uint32_t element_count, bool muted);
-void sz_ca_session_set_rt_mute(sz_ca_session_t *session, bool muted);
 
 /* Public C ABI consumed by `crates/sz-coreaudio/src/lib.rs`. */
 uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count);

@@ -3,6 +3,16 @@ use super::{
     AudioSession, DeviceUid, Duration, Instant, LiveController, SafetyOffsetTuner, SessionTelemetry,
 };
 
+/// Why a session closes. Every caller must choose, so no reopen path can forget to keep the
+/// macOS default output claimed and leak unprocessed audio to the raw device (D30, D31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Close {
+    /// Another session follows at once: keep `Sound Zero` as the default output.
+    Reopen,
+    /// Audio stops: hand the default output back.
+    Release,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Health {
     session_id: u64,
@@ -166,8 +176,11 @@ impl LiveController {
         t.main_latency_frames = u64::from(self.health.main_latency);
         t
     }
-    pub(super) fn close_session(&mut self) {
-        if let Some(s) = self.session.take() {
+    pub(super) fn close_session(&mut self, reason: Close) {
+        if let Some(mut s) = self.session.take() {
+            if reason == Close::Reopen && self.claim_output {
+                self.restore = s.disarm_restore_on_drop();
+            }
             self.health.previous = self.health.totals(s.telemetry());
             self.incidents
                 .collect(&s, self.active_uid.as_ref(), &self.health.previous, true);

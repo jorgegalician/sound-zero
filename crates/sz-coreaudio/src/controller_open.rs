@@ -13,12 +13,7 @@ impl LiveController {
         buffer_frames: BufferFrames,
         devices: &[crate::AudioDeviceInfo],
     ) -> Result<(), CoreAudioError> {
-        if self.claim_output
-            && let Some(ref mut prev) = self.session
-        {
-            self.restore = prev.disarm_restore_on_drop();
-        }
-        self.close_session();
+        self.close_session(health::Close::Reopen);
         self.active_uid = None;
         self.volume_settle.clear();
         self.mute_settle.clear();

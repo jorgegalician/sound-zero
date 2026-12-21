@@ -247,18 +247,13 @@ static bool claim_key_mute(sz_ca_session_t *s, uint32_t *out_val) {
     return true;
 }
 
-void sz_ca_session_set_rt_mute(sz_ca_session_t *s, bool muted) {
-    if (!s) return;
-    atomic_store_explicit(&s->rt_mute_target, muted ? 1u : 0u, memory_order_release);
-}
-
-/* Clickless hardware mute transition:
+/* Clickless hardware mute transition. Caller holds `mute_lock`.
  * - Muting: ramp RT audio smoothly to 0.0 and wait for silent block(s) before muting hardware.
  * - Unmuting: unmute hardware while RT audio is 0.0, wait for IO to turn over, then ramp to 1.0. */
-bool sz_ca_session_apply_mute(sz_ca_session_t *s, uint32_t first_element, uint32_t element_count,
+static bool apply_mute_locked(sz_ca_session_t *s, uint32_t first_element, uint32_t element_count,
                               bool muted) {
-    if (!s || element_count == 0) return false;
     const uint32_t settle_blocks = s->is_wireless ? 2u : 1u;
+    atomic_store_explicit(&s->mute_inflight_val, muted ? 1u : 0u, memory_order_release);
     if (muted) {
         atomic_store_explicit(&s->rt_mute_target, 1u, memory_order_release);
         for (int i = 0; i < 40; ++i) {
@@ -284,36 +279,73 @@ bool sz_ca_session_apply_mute(sz_ca_session_t *s, uint32_t first_element, uint32
     return ok;
 }
 
+/* Reads the hardware mute and points the RT ramp at it. Caller holds `mute_lock`. */
+static bool mirror_hw_mute_locked(sz_ca_session_t *s, uint32_t first, uint32_t count, bool *out) {
+    if (!sz_ca_mute_get(s->device_id, first, count, out)) return false;
+    atomic_store_explicit(&s->rt_mute_target, *out ? 1u : 0u, memory_order_release);
+    return true;
+}
+
+bool sz_ca_session_apply_mute(sz_ca_session_t *s, uint32_t first_element, uint32_t element_count,
+                              bool muted) {
+    if (!s || element_count == 0) return false;
+    os_unfair_lock_lock(&s->mute_lock);
+    const bool ok = apply_mute_locked(s, first_element, element_count, muted);
+    os_unfair_lock_unlock(&s->mute_lock);
+    return ok;
+}
+
+/* CoreAudio listener queue: forwards Mute-key changes to the output device immediately. */
 void sz_ca_forward_key_mute_now(sz_ca_session_t *s) {
     if (!s || !s->block) return;
     const uint32_t count = atomic_load_explicit(&s->hw_mute_count, memory_order_acquire);
     if (count == 0) return;
     const uint32_t first = atomic_load_explicit(&s->hw_mute_first, memory_order_relaxed);
+    os_unfair_lock_lock(&s->mute_lock);
     uint32_t val = 0;
-    if (!claim_key_mute(s, &val)) return;
-    if (sz_ca_session_apply_mute(s, first, count, val != 0u)) {
-        atomic_store_explicit(&s->key_mute_applied_val, val, memory_order_relaxed);
-        atomic_fetch_add_explicit(&s->key_mute_applied_seq, 1u, memory_order_release);
+    if (claim_key_mute(s, &val)) {
+        bool now = val != 0u;
+        /* A rejected write reports what the hardware really does, so the HUD snaps back. */
+        if (apply_mute_locked(s, first, count, now) || mirror_hw_mute_locked(s, first, count, &now)) {
+            atomic_store_explicit(&s->key_mute_applied_val, now ? 1u : 0u, memory_order_relaxed);
+            atomic_fetch_add_explicit(&s->key_mute_applied_seq, 1u, memory_order_release);
+        }
     }
+    os_unfair_lock_unlock(&s->mute_lock);
 }
 
-bool sz_ca_session_take_key_mute(sz_ca_session_t *s, bool *out_muted) {
-    if (!s || !s->block || !out_muted) return false;
+/* Main thread, once per tick. Never touches the RT ramp while the listener queue owns a transition:
+ * hardware still reads "unmuted" during the fade, and mirroring that would cancel it (D31). */
+sz_ca_mute_sync_t sz_ca_session_sync_mute(sz_ca_session_t *s, uint32_t first, uint32_t count,
+                                          bool settling, bool *out_muted) {
+    if (!s || !s->block || !out_muted) return SZ_MUTE_NONE;
+    if (!os_unfair_lock_trylock(&s->mute_lock)) {
+        *out_muted = atomic_load_explicit(&s->mute_inflight_val, memory_order_acquire) != 0u;
+        return SZ_MUTE_BUSY;
+    }
+    sz_ca_mute_sync_t result = SZ_MUTE_NONE;
     uint32_t val = 0;
-    if (!claim_key_mute(s, &val)) return false;
-    s->published_mute_valid = false;
-    *out_muted = val != 0u;
-    return true;
-}
-
-bool sz_ca_session_take_applied_key_mute(sz_ca_session_t *s, bool *out_muted) {
-    if (!s || !out_muted) return false;
-    const uint32_t seq = atomic_load_explicit(&s->key_mute_applied_seq, memory_order_acquire);
-    if (seq == s->seen_applied_mute_seq) return false;
-    s->seen_applied_mute_seq = seq;
-    s->published_mute_valid = false;
-    *out_muted = atomic_load_explicit(&s->key_mute_applied_val, memory_order_relaxed) != 0u;
-    return true;
+    const bool key = claim_key_mute(s, &val);
+    const uint32_t applied = atomic_load_explicit(&s->key_mute_applied_seq, memory_order_acquire);
+    const bool forwarded = applied != s->seen_applied_mute_seq;
+    s->seen_applied_mute_seq = applied;
+    /* Force the next publish so quantized or rejected hardware writes snap the HUD back. */
+    if (key || forwarded) s->published_mute_valid = false;
+    if (count == 0) {
+        result = SZ_MUTE_NONE;
+    } else if (key && apply_mute_locked(s, first, count, val != 0u)) {
+        *out_muted = val != 0u;
+        result = SZ_MUTE_WRITTEN;
+    } else if (!key && forwarded) {
+        *out_muted = atomic_load_explicit(&s->key_mute_applied_val, memory_order_relaxed) != 0u;
+        result = SZ_MUTE_WRITTEN;
+    } else if (!key && settling) {
+        result = SZ_MUTE_SETTLING;
+    } else if (mirror_hw_mute_locked(s, first, count, out_muted)) {
+        result = SZ_MUTE_MIRRORED;
+    }
+    os_unfair_lock_unlock(&s->mute_lock);
+    return result;
 }
 
 void sz_ca_session_publish_mute(sz_ca_session_t *s, bool settable, bool muted) {

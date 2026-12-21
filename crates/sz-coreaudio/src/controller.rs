@@ -11,6 +11,7 @@ use crate::{
     WORLD_EVT_DEVICE_DIED, WORLD_EVT_DEVICES_CHANGED, WORLD_EVT_RATE_CHANGED,
     WORLD_EVT_STREAM_CONFIG_CHANGED, list_devices,
 };
+use health::Close;
 use std::time::{Duration, Instant};
 use sz_dsp::SafetyOffsetTuner;
 use sz_engine::CompiledGraph;
@@ -104,7 +105,7 @@ impl LiveController {
         self.volume_settle.clear();
         self.mute_settle.clear();
         self.sleeping = true;
-        self.close_session();
+        self.close_session(Close::Release);
         self.active_uid = None;
         self.last_error = None;
     }
@@ -140,7 +141,7 @@ impl LiveController {
         let mut need_graph_publish = true;
         if hw_inputs_changed || device_or_buf_changed || self.session.is_none() {
             if hw_inputs_changed {
-                self.close_session();
+                self.close_session(Close::Reopen);
                 self.active_uid = None;
             }
             let log = self.reconcile_now()?;
@@ -198,7 +199,7 @@ impl LiveController {
                     log.push(format!("opened {}", device_uid.as_str()));
                 }
                 ReconcileAction::StopHardwareDevice => {
-                    self.close_session();
+                    self.close_session(Close::Release);
                     self.active_uid = None;
                     self.volume_settle.clear();
                     self.mute_settle.clear();
@@ -287,10 +288,7 @@ impl LiveController {
 
             if let Some(reason) = reopen_reason {
                 events_log.push(reason.to_owned());
-                if self.claim_output {
-                    self.restore = sess.disarm_restore_on_drop();
-                }
-                self.close_session();
+                self.close_session(Close::Reopen);
                 self.active_uid = None;
                 needs_reconcile = true;
             } else if (flags & WORLD_EVT_DEVICES_CHANGED) != 0 {
