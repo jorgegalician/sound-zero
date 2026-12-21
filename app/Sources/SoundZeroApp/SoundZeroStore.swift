@@ -50,6 +50,7 @@ final class SoundZeroStore {
     var lastConnectedBluetoothUid: String?
     var bluetoothError: String?
     private(set) var deviceVolume: Float?
+    private(set) var deviceMuted: Bool?
     private(set) var health = HealthModel()
     private(set) var dropCountBaseline: UInt64 = 0
     private(set) var lastError: String?
@@ -95,6 +96,7 @@ final class SoundZeroStore {
         devices: [DeviceModel],
         activeDeviceUid: String?,
         deviceVolume: Float?,
+        deviceMuted: Bool? = nil,
         health: HealthModel,
         apps: [AppLevelModel] = [],
         meters meterSnapshots: [MeterModel] = [],
@@ -108,6 +110,7 @@ final class SoundZeroStore {
         self.devices = devices
         self.activeDeviceUid = activeDeviceUid
         self.deviceVolume = deviceVolume
+        self.deviceMuted = deviceMuted
         self.health = health
         self.apps = apps.map(AppRowModel.init)
         self.driverInstalled = driverInstalled
@@ -187,6 +190,7 @@ final class SoundZeroStore {
             if panelVisible { refreshBluetoothDevices() }
         }
         if deviceVolume != payload.device_volume { deviceVolume = payload.device_volume }
+        if deviceMuted != payload.device_muted { deviceMuted = payload.device_muted }
         if activeDeviceUid != payload.active_device_uid { activeDeviceUid = payload.active_device_uid }
         if lastError != payload.last_error { lastError = payload.last_error }
         if driverInstalled != payload.driver_installed { driverInstalled = payload.driver_installed }

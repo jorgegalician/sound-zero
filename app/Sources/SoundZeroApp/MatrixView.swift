@@ -82,6 +82,7 @@ struct MatrixView: View {
                 sliderWidth: 162,
                 readoutWidth: 58,
                 accessibilityId: "sz.matrix.main.volume",
+                muted: store.deviceMuted == true,
                 onChange: { store.setDeviceVolume($0) }
             )
         }

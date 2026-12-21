@@ -37,6 +37,7 @@ fn print_usage() {
     println!(
         "  start <name-or-uid>               Grant consent and start routing to a device (first run)"
     );
+    println!("  mute [on|off|toggle]              Read or toggle hardware output mute");
     apps_cmd::print_usage();
     routing_cmd::print_usage();
     chain_preset_cmd::print_usage();
@@ -156,6 +157,41 @@ fn cmd_start(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliErr
         print_json(&data)
     } else {
         print_human_status(&data);
+        Ok(())
+    }
+}
+
+fn cmd_mute(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
+    if let Some(mode) = args.get(1).map(String::as_str) {
+        let want = match mode {
+            "on" => true,
+            "off" => false,
+            "toggle" => {
+                let cur = send_request(sock, &json!({"op": "status"}))?;
+                !cur.get("device_muted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            }
+            _ => return Err(CliError::usage("Usage: szctl mute [on|off|toggle]")),
+        };
+        let data = send_command(sock, &json!({"cmd": "SetDeviceMute", "muted": want}))?;
+        return if json_mode {
+            print_json(&data)
+        } else {
+            println!("Mute: {}", if want { "on" } else { "off" });
+            Ok(())
+        };
+    }
+    let data = send_request(sock, &json!({"op": "status"}))?;
+    let muted = data.get("device_muted").cloned().unwrap_or(Value::Null);
+    if json_mode {
+        print_json(&json!({"device_muted": muted}))
+    } else {
+        match muted.as_bool() {
+            Some(true) => println!("on"),
+            Some(false) => println!("off"),
+            None => println!("unavailable"),
+        }
         Ok(())
     }
 }
@@ -318,6 +354,7 @@ fn run(sock: &Path, json_mode: bool, args: &[String]) -> Result<(), CliError> {
         "routes" => routing_cmd::cmd_routes(sock, json_mode),
         "route" => routing_cmd::cmd_route(sock, args, json_mode),
         "chain" => chain_preset_cmd::cmd_chain(sock, args, json_mode),
+        "mute" => cmd_mute(sock, args, json_mode),
         "volume" | "buffer" => cmd_volume_or_buffer(sock, cmd, args, json_mode),
         "wait" => wait_cmd::cmd_wait(sock, args, json_mode),
         "diagnostics" => print_json(&send_request(sock, &json!({"op": "diagnostics"}))?),

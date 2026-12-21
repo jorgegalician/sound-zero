@@ -27,6 +27,7 @@ struct OutputRow: View {
                         disabledHelp: "Set Main volume on \(devName)",
                         label: "Main volume",
                         accessibilityId: "sz.main.volume",
+                        muted: store.deviceMuted == true,
                         onChange: { store.setDeviceVolume($0) }
                     )
                 } else {

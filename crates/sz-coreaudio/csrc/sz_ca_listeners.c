@@ -107,6 +107,19 @@ void sz_ca_install_listeners(sz_ca_session_t *s) {
             (void)AudioObjectAddPropertyListenerBlock(
                 s->virtual_device_id, &va, s->listener_queue, s->volume_listener_block);
         }
+        s->mute_listener_block =
+            Block_copy(^(UInt32 n_addrs, const AudioObjectPropertyAddress *addrs) {
+                (void)n_addrs;
+                (void)addrs;
+                sz_ca_forward_key_mute_now(s);
+            });
+        if (s->mute_listener_block) {
+            AudioObjectPropertyAddress ma = {kAudioDevicePropertyMute,
+                                             kAudioObjectPropertyScopeOutput,
+                                             kAudioObjectPropertyElementMain};
+            (void)AudioObjectAddPropertyListenerBlock(
+                s->virtual_device_id, &ma, s->listener_queue, s->mute_listener_block);
+        }
     }
     s->listeners_installed = true;
 }
@@ -132,6 +145,13 @@ void sz_ca_remove_listeners(sz_ca_session_t *s) {
         (void)AudioObjectRemovePropertyListenerBlock(
             s->virtual_device_id, &va, s->listener_queue, s->volume_listener_block);
     }
+    if (s->virtual_device_id != kAudioObjectUnknown && s->mute_listener_block) {
+        AudioObjectPropertyAddress ma = {kAudioDevicePropertyMute,
+                                         kAudioObjectPropertyScopeOutput,
+                                         kAudioObjectPropertyElementMain};
+        (void)AudioObjectRemovePropertyListenerBlock(
+            s->virtual_device_id, &ma, s->listener_queue, s->mute_listener_block);
+    }
     if (s->virtual_overload_block)
         (void)AudioObjectRemovePropertyListenerBlock(s->virtual_device_id, &overload_addr,
                                                       s->listener_queue, s->virtual_overload_block);
@@ -148,6 +168,10 @@ void sz_ca_remove_listeners(sz_ca_session_t *s) {
     if (s->volume_listener_block) {
         Block_release(s->volume_listener_block);
         s->volume_listener_block = NULL;
+    }
+    if (s->mute_listener_block) {
+        Block_release(s->mute_listener_block);
+        s->mute_listener_block = NULL;
     }
     s->virtual_device_id = kAudioObjectUnknown;
     if (s->listener_block) {

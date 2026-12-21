@@ -1,32 +1,59 @@
 #!/usr/bin/env bash
-# Builds and signs `Sound Zero.app` (native macOS 15+ SwiftUI + Rust core + embedded SoundZero.driver)
-# and stages a `_coreaudiod`-readable copy at `/Users/Shared/SoundZero/Sound Zero.app`.
+# Builds and signs `Sound Zero.app` (native macOS 15+ SwiftUI + Rust core + embedded SoundZero.driver).
+# Keeps `/Applications/Sound Zero.app` as the sole installed app bundle on disk (never leaves
+# duplicate staged copies in `/Users/Shared/SoundZero` or `build/`).
 #
-# Usage: ./tools/build-app.sh [identity] [--install] [--restart] [--no-stage]
+# Usage: ./tools/build-app.sh [identity] [--install] [--restart] [--no-stage] [--out <app-path>]
 #   identity defaults to $SZ_SIGN_ID, then the first "Developer ID Application" identity, then the
 #   first "Apple Development" one. A Developer ID identity also gets a secure timestamp, which
-#   notarization requires (tools/package.sh). `--no-stage` skips /Users/Shared and the szctl link
-#   (the installer package puts the app in /Applications instead).
+#   notarization requires (tools/package.sh).
+#   `--out <path>` writes the signed bundle only to `<path>` (used by tools/package.sh inside a
+#   temporary directory that is cleaned up after packaging).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
-INSTALL_APPLICATIONS="${SZ_INSTALL_APPLICATIONS:-0}"
+INSTALL_APPLICATIONS="${SZ_INSTALL_APPLICATIONS:-1}"
 RESTART_APP=0
-STAGE=1
+OUT_PATH=""
 SIGN_ARG=""
-for arg in "$@"; do
-    if [[ "$arg" == "--install" ]]; then
-        INSTALL_APPLICATIONS=1
-    elif [[ "$arg" == "--restart" ]]; then
-        RESTART_APP=1
-    elif [[ "$arg" == "--no-stage" ]]; then
-        STAGE=0
-    elif [[ -z "$SIGN_ARG" ]]; then
-        SIGN_ARG="$arg"
-    fi
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --install)
+            INSTALL_APPLICATIONS=1
+            shift
+            ;;
+        --restart)
+            RESTART_APP=1
+            shift
+            ;;
+        --no-stage)
+            INSTALL_APPLICATIONS=0
+            shift
+            ;;
+        --out)
+            OUT_PATH="${2:?--out requires a path}"
+            INSTALL_APPLICATIONS=0
+            shift 2
+            ;;
+        *)
+            if [[ -z "$SIGN_ARG" ]]; then
+                SIGN_ARG="$1"
+            fi
+            shift
+            ;;
+    esac
 done
+
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+purge_stray_bundle() {
+    local p="$1"
+    if [[ -d "$p" ]]; then
+        [[ -x "$LSREG" ]] && "$LSREG" -u "$p" >/dev/null 2>&1 || true
+        rm -rf "$p"
+    fi
+}
 
 # One version for the app, the package and the Rust crates: the workspace version in Cargo.toml.
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml")"
@@ -40,7 +67,14 @@ cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi -p sz-ctl -p 
 rm -f "$ROOT/app/.build/release/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/release/SoundZero"
 (cd "$ROOT/app" && swift build -c release)
 
-APP="$ROOT/build/Sound Zero.app"
+TMP_BUILD=""
+if [[ -n "$OUT_PATH" ]]; then
+    APP="$OUT_PATH"
+else
+    TMP_BUILD="$(mktemp -d)"
+    trap 'rm -rf "$TMP_BUILD"' EXIT
+    APP="$TMP_BUILD/Sound Zero.app"
+fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/app/.build/release/SoundZero" "$APP/Contents/MacOS/SoundZero"
@@ -54,11 +88,10 @@ cp -R "$ROOT/app/Resources/Fonts" "$APP/Contents/Resources/Fonts"
 cp "$ROOT/tools/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
 chmod 755 "$APP/Contents/Resources/uninstall.sh"
 
-ICONSET="$ROOT/build/AppIcon.iconset"
-rm -rf "$ICONSET"
+ICONSET="$(mktemp -d)/AppIcon.iconset"
 swift "$ROOT/tools/gen-icon.swift" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
-rm -rf "$ICONSET"
+rm -rf "$(dirname "$ICONSET")"
 
 cat > "$APP/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -119,38 +152,18 @@ fi
 
 codesign --verify --strict --deep "$APP"
 
-if [[ "$STAGE" == "0" ]]; then
-    echo "Built $APP ($VERSION, build $BUILD_NUMBER); not staged (--no-stage)"
+if [[ "$INSTALL_APPLICATIONS" == "0" ]]; then
+    echo "Built $APP ($VERSION, build $BUILD_NUMBER)"
     exit 0
 fi
 
-STAGED_DIR="/Users/Shared/SoundZero"
-STAGED_APP="$STAGED_DIR/Sound Zero.app"
-STAGED_CTL="$STAGED_DIR/szctl"
-mkdir -p "$STAGED_DIR"
-chmod 755 "$STAGED_DIR"
-rm -rf "$STAGED_APP.tmp" "$STAGED_CTL.tmp"
-ditto "$APP" "$STAGED_APP.tmp"
-chmod -R a+rX "$STAGED_APP.tmp"
-rm -rf "$STAGED_APP"
-mv "$STAGED_APP.tmp" "$STAGED_APP"
-cp "$APP/Contents/MacOS/szctl" "$STAGED_CTL.tmp"
-chmod 755 "$STAGED_CTL.tmp"
-mv "$STAGED_CTL.tmp" "$STAGED_CTL"
-codesign --verify --strict --deep "$STAGED_APP"
-echo "Staged Sound Zero.app at: $STAGED_APP"
-echo "Staged szctl at:          $STAGED_CTL"
-
-if [[ -d "/usr/local/bin" && -w "/usr/local/bin" ]]; then
-    ln -sf "$STAGED_CTL" /usr/local/bin/szctl
-    echo "Linked /usr/local/bin/szctl -> $STAGED_CTL"
-elif [[ -d "$HOME/.local/bin" && -w "$HOME/.local/bin" ]]; then
-    ln -sf "$STAGED_CTL" "$HOME/.local/bin/szctl"
-    echo "Linked $HOME/.local/bin/szctl -> $STAGED_CTL"
-fi
+DEST_APP="/Applications/Sound Zero.app"
+DEST_CTL="$DEST_APP/Contents/MacOS/szctl"
 
 if [[ "$RESTART_APP" == "1" ]]; then
-    "$STAGED_CTL" quit >/dev/null 2>&1 || true
+    if [[ -x "$DEST_CTL" ]]; then
+        "$DEST_CTL" quit >/dev/null 2>&1 || true
+    fi
     if pgrep -x SoundZero >/dev/null 2>&1; then
         osascript -e 'tell application "Sound Zero" to quit' >/dev/null 2>&1 || true
         for _ in 1 2 3 4; do
@@ -167,17 +180,24 @@ if [[ "$RESTART_APP" == "1" ]]; then
     fi
 fi
 
-if [[ "$INSTALL_APPLICATIONS" == "1" ]]; then
-    DEST_APP="/Applications/Sound Zero.app"
-    rm -rf "$DEST_APP.tmp"
-    ditto "$APP" "$DEST_APP.tmp"
-    chmod -R a+rX "$DEST_APP.tmp"
-    rm -rf "$DEST_APP"
-    mv "$DEST_APP.tmp" "$DEST_APP"
-    codesign --verify --strict --deep "$DEST_APP"
-    echo "Installed Sound Zero.app at: $DEST_APP"
+rm -rf "$DEST_APP.tmp"
+ditto "$APP" "$DEST_APP.tmp"
+chmod -R a+rX "$DEST_APP.tmp"
+rm -rf "$DEST_APP"
+mv "$DEST_APP.tmp" "$DEST_APP"
+codesign --verify --strict --deep "$DEST_APP"
+purge_stray_bundle "/Users/Shared/SoundZero/Sound Zero.app"
+purge_stray_bundle "$ROOT/build/Sound Zero.app"
+echo "Installed Sound Zero.app at: $DEST_APP"
+
+if [[ -d "/usr/local/bin" && -w "/usr/local/bin" ]]; then
+    ln -sfn "$DEST_CTL" /usr/local/bin/szctl
+    echo "Linked /usr/local/bin/szctl -> $DEST_CTL"
+elif [[ -d "$HOME/.local/bin" && -w "$HOME/.local/bin" ]]; then
+    ln -sfn "$DEST_CTL" "$HOME/.local/bin/szctl"
+    echo "Linked $HOME/.local/bin/szctl -> $DEST_CTL"
 fi
 
 if [[ "$RESTART_APP" == "1" ]]; then
-    "$STAGED_CTL" restart
+    "$DEST_CTL" restart
 fi

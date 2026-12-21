@@ -144,6 +144,10 @@ pub(crate) enum UiCommand {
     SetDeviceVolume {
         scalar: f32,
     },
+    /// Toggles the output device's own hardware mute control (consumer outputs only).
+    SetDeviceMute {
+        muted: bool,
+    },
     HandleSleep,
     HandleWake,
     PersistLiveState,

@@ -89,16 +89,16 @@ static OSStatus get_device_prop(const AudioObjectPropertyAddress *a, sz_prop_out
         if (a->mScope == kAudioObjectPropertyScopeInput) {
             return out_array(out, NULL, sizeof(AudioObjectID), 0);
         }
-        const AudioObjectID owned[2] = {SZ_OBJ_STREAM, SZ_OBJ_VOLUME};
+        const AudioObjectID owned[3] = {SZ_OBJ_STREAM, SZ_OBJ_VOLUME, SZ_OBJ_MUTE};
         return out_array(out, owned, sizeof(AudioObjectID),
-                         a->mSelector == kAudioObjectPropertyOwnedObjects ? 2u : 1u);
+                         a->mSelector == kAudioObjectPropertyOwnedObjects ? 3u : 1u);
     }
     case kAudioObjectPropertyControlList: {
         if (a->mScope == kAudioObjectPropertyScopeInput) {
             return out_array(out, NULL, sizeof(AudioObjectID), 0);
         }
-        AudioObjectID c = SZ_OBJ_VOLUME;
-        return out_array(out, &c, sizeof(c), 1);
+        const AudioObjectID ctrls[2] = {SZ_OBJ_VOLUME, SZ_OBJ_MUTE};
+        return out_array(out, ctrls, sizeof(AudioObjectID), 2u);
     }
     case kAudioDevicePropertyDeviceUID: return out_cfstr(out, CFSTR(SZ_DEVICE_UID));
     case kAudioDevicePropertyModelUID: return out_cfstr(out, CFSTR(SZ_DEVICE_MODEL_UID));
@@ -236,11 +236,27 @@ static OSStatus get_volume_prop(AudioObjectPropertySelector sel, sz_prop_out_t o
     }
 }
 
+/* The Mute key's control. Mirrors the output device's own mute; never applied to audio. */
+static OSStatus get_mute_prop(AudioObjectPropertySelector sel, sz_prop_out_t out) {
+    switch (sel) {
+    case kAudioObjectPropertyBaseClass: return out_u32(out, kAudioBooleanControlClassID);
+    case kAudioObjectPropertyClass: return out_u32(out, kAudioMuteControlClassID);
+    case kAudioObjectPropertyOwner: return out_u32(out, SZ_OBJ_DEVICE);
+    case kAudioObjectPropertyOwnedObjects: return out_array(out, NULL, sizeof(AudioObjectID), 0);
+    case kAudioControlPropertyScope: return out_u32(out, kAudioObjectPropertyScopeOutput);
+    case kAudioControlPropertyElement: return out_u32(out, kAudioObjectPropertyElementMain);
+    case kAudioBooleanControlPropertyValue:
+        return out_u32(out, atomic_load(&g_mute_value) ? 1u : 0u);
+    default: return kAudioHardwareUnknownPropertyError;
+    }
+}
+
 OSStatus sz_get_property(AudioObjectID obj, const AudioObjectPropertyAddress *a, UInt32 qual_size,
                          const void *qual, sz_prop_out_t out) {
     if (obj == SZ_OBJ_PLUGIN) return get_plugin_prop(a->mSelector, qual_size, qual, out);
     if (obj == SZ_OBJ_DEVICE) return get_device_prop(a, out);
     if (obj == SZ_OBJ_STREAM) return get_stream_prop(a->mSelector, out);
     if (obj == SZ_OBJ_VOLUME) return get_volume_prop(a->mSelector, out);
+    if (obj == SZ_OBJ_MUTE) return get_mute_prop(a->mSelector, out);
     return kAudioHardwareBadObjectError;
 }

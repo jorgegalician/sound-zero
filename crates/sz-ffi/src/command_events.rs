@@ -299,6 +299,7 @@ pub(crate) fn events_for(
         UiCommand::SetAppMuted { app_id, muted } => one(Event::SetAppMuted { app_id, muted }),
         UiCommand::OpenPluginEditor { .. }
         | UiCommand::SetDeviceVolume { .. }
+        | UiCommand::SetDeviceMute { .. }
         | UiCommand::HandleSleep
         | UiCommand::HandleWake
         | UiCommand::PersistLiveState => Ok(None),

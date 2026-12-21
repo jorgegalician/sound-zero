@@ -63,6 +63,9 @@ fn rust_table() -> BTreeMap<String, String> {
     field!(m, "sz_app_state_t", RawAppState, volume_seq);
     field!(m, "sz_app_state_t", RawAppState, volume_scalar_bits);
     field!(m, "sz_app_state_t", RawAppState, protect_clients);
+    field!(m, "sz_app_state_t", RawAppState, mute_seq);
+    field!(m, "sz_app_state_t", RawAppState, mute_value);
+    field!(m, "sz_app_state_t", RawAppState, mute_settable);
     field!(m, "sz_app_state_t", RawAppState, volume_settable);
     field!(m, "sz_app_state_t", RawAppState, reported_latency_frames);
     field!(m, "sz_app_state_t", RawAppState, hardware_sample_rate_bits);
@@ -85,6 +88,8 @@ fn rust_table() -> BTreeMap<String, String> {
     field!(m, "sz_driver_state_t", RawDriverState, ring_epoch);
     field!(m, "sz_driver_state_t", RawDriverState, clock_retries);
     field!(m, "sz_driver_state_t", RawDriverState, clock_resets);
+    field!(m, "sz_driver_state_t", RawDriverState, mute_seq);
+    field!(m, "sz_driver_state_t", RawDriverState, mute_value);
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, header);
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, app);
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, driver);

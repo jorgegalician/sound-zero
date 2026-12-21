@@ -169,8 +169,19 @@ static void finish_msg(sz_attach_receive_t *m, sz_attach_status_t st, uint32_t o
 void *sz_attach_thread(void *arg) {
     (void)arg;
     mach_port_t port = MACH_PORT_NULL;
-    if (bootstrap_check_in(bootstrap_port, SZ_SERVICE_NAME, &port) != KERN_SUCCESS) {
-        os_log_error(g_log, "Sound Zero: bootstrap_check_in failed for %s", SZ_SERVICE_NAME);
+    kern_return_t ckr = KERN_FAILURE;
+    for (int tries = 0; tries < 120; ++tries) {
+        ckr = bootstrap_check_in(bootstrap_port, SZ_SERVICE_NAME, &port);
+        if (ckr == KERN_SUCCESS) break;
+        if (tries == 0) {
+            os_log(g_log, "Sound Zero: bootstrap_check_in busy (%d), waiting for old helper to exit",
+                   (int)ckr);
+        }
+        usleep(250000);
+    }
+    if (ckr != KERN_SUCCESS) {
+        os_log_error(g_log, "Sound Zero: bootstrap_check_in failed for %{public}s (%d)",
+                     SZ_SERVICE_NAME, (int)ckr);
         return NULL;
     }
 
@@ -273,8 +284,11 @@ void *sz_attach_thread(void *arg) {
             os_log(g_log, "Sound Zero detached by pid %d", (int)sender_pid);
         }
 
-        atomic_store(&g_app_volume_seq, 0u); /* adopt the new session's volume on its first publish */
+        atomic_store(&g_app_volume_seq, 0u); /* adopt the new session's volume/mute on first publish */
         atomic_store(&g_volume_settable, false);
+        atomic_store(&g_app_mute_seq, 0u);
+        atomic_store(&g_mute_settable, false);
+        atomic_store(&g_mute_value, 0u);
         atomic_store(&g_latency, 0u);
         atomic_store(&g_safety_pending, false);
         uint32_t old_slot = 0;

@@ -21,6 +21,7 @@ impl LiveController {
         self.close_session();
         self.active_uid = None;
         self.volume_settle.clear();
+        self.mute_settle.clear();
         self.sync_live_plugin_states();
         self.plugins.clear();
         let (graph, hw_pairs, meters) =

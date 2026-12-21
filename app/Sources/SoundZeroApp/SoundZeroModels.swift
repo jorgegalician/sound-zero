@@ -344,6 +344,8 @@ struct TickPayloadModel: Codable {
     let devices: [DeviceModel]?
     /// The active device's own volume (0...1); `nil` when it has none.
     let device_volume: Float?
+    /// The active device's hardware mute state; `nil` when inactive or unsupported.
+    let device_muted: Bool?
     let telemetry: TelemetryModel
     let meters: [MeterModel]
     let apps: [AppLevelModel]

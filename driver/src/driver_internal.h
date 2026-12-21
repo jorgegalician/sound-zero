@@ -27,6 +27,7 @@ enum {
     SZ_OBJ_DEVICE = 2,
     SZ_OBJ_STREAM = 3,
     SZ_OBJ_VOLUME = 4,
+    SZ_OBJ_MUTE = 5,
     SZ_CHANGE_RATE = 0,
     SZ_CHANGE_SAFETY = 1,
 };
@@ -127,11 +128,15 @@ void sz_update_visibility(void);
 void *sz_attach_thread(void *arg);
 void *sz_watch_thread(void *arg);
 
-/* Volume control object (`driver_volume.c`). */
+/* Volume & mute control objects (`driver_volume.c`). */
 extern _Atomic(uint32_t) g_volume_bits;
 extern _Atomic(bool) g_volume_settable;
 extern _Atomic(uint32_t) g_app_volume_seq;
+extern _Atomic(uint32_t) g_mute_value;
+extern _Atomic(bool) g_mute_settable;
+extern _Atomic(uint32_t) g_app_mute_seq;
 OSStatus sz_volume_set_prop(const AudioObjectPropertyAddress *a, UInt32 size, const void *data);
+OSStatus sz_mute_set_prop(const AudioObjectPropertyAddress *a, UInt32 size, const void *data);
 void sz_volume_poll_app(const sz_shared_block_t *blk);
 
 /* Per-app client table (`driver_clients.c`). */

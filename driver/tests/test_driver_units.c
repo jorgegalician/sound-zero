@@ -175,7 +175,7 @@ static void test_volume_and_props(void) {
     assert(fabsf(sz_volume_from_bits(blk->driver.volume_scalar_bits) - 0.5f) < 1e-6f);
     assert(notified(SZ_OBJ_VOLUME, kAudioLevelControlPropertyScalarValue));
 
-    /* P2.1: ControlList returns 0 controls on Input scope, 1 on Output/Global. */
+    /* P2.1: ControlList returns 0 controls on Input scope, 2 (volume + mute) on Output/Global. */
     AudioObjectPropertyAddress cl_in = {
         kAudioObjectPropertyControlList, kAudioObjectPropertyScopeInput,
         kAudioObjectPropertyElementMain};
@@ -188,7 +188,32 @@ static void test_volume_and_props(void) {
         kAudioObjectPropertyElementMain};
     assert(sz_get_property(SZ_OBJ_DEVICE, &cl_out, 0, NULL, (sz_prop_out_t){0, NULL, &sz}) ==
            kAudioHardwareNoError);
-    assert(sz == sizeof(AudioObjectID));
+    assert(sz == 2u * sizeof(AudioObjectID));
+
+    /* Mute control: unsettable rejects, app publish notifies + sanitizes non-0/1, HAL write bumps seq. */
+    atomic_store(&g_mute_settable, false);
+    atomic_store(&g_mute_value, 0u);
+    atomic_store(&g_app_mute_seq, 0u);
+    AudioObjectPropertyAddress mute_addr = {
+        kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain};
+    UInt32 one = 1u, mv = 99u;
+    assert(sz_mute_set_prop(&mute_addr, sizeof(one), &one) == kAudioHardwareIllegalOperationError);
+    reset_notifications();
+    blk->app.mute_settable = 1u;
+    blk->app.mute_value = 42u;
+    blk->app.mute_seq = 1u;
+    sz_volume_poll_app(blk);
+    assert(atomic_load(&g_mute_settable) && atomic_load(&g_mute_value) == 1u);
+    assert(notified(SZ_OBJ_MUTE, kAudioBooleanControlPropertyValue));
+    sz = sizeof(mv);
+    assert(sz_get_property(SZ_OBJ_MUTE, &mute_addr, 0, NULL, (sz_prop_out_t){sizeof(mv), &mv, &sz}) ==
+           kAudioHardwareNoError && mv == 1u);
+    reset_notifications();
+    UInt32 zero = 0u;
+    assert(sz_mute_set_prop(&mute_addr, sizeof(zero), &zero) == kAudioHardwareNoError);
+    assert(blk->driver.mute_seq == 1u && blk->driver.mute_value == 0u);
+    assert(notified(SZ_OBJ_MUTE, kAudioBooleanControlPropertyValue));
 
     /* P1.2: Latency property reflects g_latency on Output scope, 0 on Input scope. */
     atomic_store(&g_latency, 512u);

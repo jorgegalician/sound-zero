@@ -9,12 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn default_app_bundle() -> PathBuf {
-    let apps = PathBuf::from("/Applications/Sound Zero.app");
-    if apps.exists() {
-        apps
-    } else {
-        PathBuf::from("/Users/Shared/SoundZero/Sound Zero.app")
-    }
+    PathBuf::from("/Applications/Sound Zero.app")
 }
 
 pub(crate) fn cmd_quit(sock: &Path, json_mode: bool) -> Result<(), CliError> {

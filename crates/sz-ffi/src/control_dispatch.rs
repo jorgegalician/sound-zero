@@ -36,6 +36,7 @@ pub(crate) const ALLOWED_CONTROL_COMMANDS: &[&str] = &[
     "SetAppFavorite",
     "SetAppMuted",
     "SetDeviceVolume",
+    "SetDeviceMute",
     "PersistLiveState",
 ];
 
@@ -73,6 +74,7 @@ pub(crate) fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
             | UiCommand::SetAppFavorite { .. }
             | UiCommand::SetAppMuted { .. }
             | UiCommand::SetDeviceVolume { .. }
+            | UiCommand::SetDeviceMute { .. }
             | UiCommand::PersistLiveState
     )
 }

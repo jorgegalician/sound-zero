@@ -135,13 +135,16 @@ static void write_valid_block(reader_t *r, sz_shared_block_t *b, uint64_t now, d
     b->app.volume_seq = rd8(r);
     b->app.volume_scalar_bits = f32_bits((float)rd8(r) / 255.0f);
     b->app.volume_settable = rd8(r) & 1u;
+    b->app.mute_seq = rd8(r);
+    b->app.mute_value = rd8(r) & 1u;
+    b->app.mute_settable = rd8(r) & 1u;
     b->app.reported_latency_frames = 256;
     b->app.hardware_sample_rate_bits = sz_f64_to_u64(rate);
 }
 
 /* Overwrites one app-writable field (or a header field, or a client slot) with hostile bits. */
 static void corrupt_one(reader_t *r, sz_shared_block_t *b) {
-    switch (rd8(r) % 21u) {
+    switch (rd8(r) % 24u) {
     case 0: b->app.anchor_seq = edge_or_raw32(r); break;
     case 1: b->app.epoch = edge_or_raw32(r); break;
     case 2: b->app.anchor_sample_bits = edge_or_raw64(r); break;
@@ -172,6 +175,9 @@ static void corrupt_one(reader_t *r, sz_shared_block_t *b) {
         s->peak_right_bits = edge_or_raw32(r);
         break;
     }
+    case 20: b->app.mute_seq = edge_or_raw32(r); break;
+    case 21: b->app.mute_value = edge_or_raw32(r); break;
+    case 22: b->app.mute_settable = edge_or_raw32(r); break;
     default: b->app.anchor_seq |= 1u; break; /* writer caught mid-update */
     }
 }
@@ -229,6 +235,7 @@ static void check_scalars(sz_shared_block_t *b) {
     CHECK(rate_period == 1024u || rate_period == 4096u || rate_period == 8192u || rate_period == 16384u);
 
     atomic_store(&g_app_volume_seq, b->app.volume_seq ^ 1u); /* force adoption */
+    atomic_store(&g_app_mute_seq, b->app.mute_seq ^ 1u);
     sz_volume_poll_app(b);
     const float adopted = sz_volume_from_bits(atomic_load(&g_volume_bits));
     uint32_t raw = atomic_load(&g_volume_bits);
@@ -236,6 +243,8 @@ static void check_scalars(sz_shared_block_t *b) {
     memcpy(&as_float, &raw, sizeof(as_float));
     CHECK(as_float == adopted); /* what the HAL reads back is already sanitized */
     CHECK(atomic_load(&g_app_volume_seq) == b->app.volume_seq);
+    CHECK(atomic_load(&g_mute_value) <= 1u);
+    CHECK(atomic_load(&g_app_mute_seq) == b->app.mute_seq);
 }
 
 static void check_client(sz_shared_block_t *b, reader_t *r) {

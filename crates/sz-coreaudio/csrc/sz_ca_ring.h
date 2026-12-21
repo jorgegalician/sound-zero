@@ -1,3 +1,36 @@
+/* Smooth 12 ms C1 ramp on output planes so hardware mute toggles never click or pop (I2: RT-safe). */
+static inline void apply_mute_ramp(sz_ca_session_t *s, uint32_t frames) {
+    const bool want_mute = atomic_load_explicit(&s->rt_mute_target, memory_order_acquire) != 0u;
+    float p = s->rt_mute_phase;
+    if (!want_mute && p >= 1.0f) {
+        if (atomic_load_explicit(&s->rt_mute_silent_blocks, memory_order_relaxed) != 0u) {
+            atomic_store_explicit(&s->rt_mute_silent_blocks, 0u, memory_order_release);
+        }
+        return;
+    }
+    if (want_mute && p <= 0.0f) {
+        for (uint32_t c = 0; c < s->out_map_count; ++c) {
+            memset(s->out_planar[c], 0, (size_t)frames * sizeof(float));
+        }
+        atomic_fetch_add_explicit(&s->rt_mute_silent_blocks, 1u, memory_order_release);
+        return;
+    }
+    const float ramp_frames = (float)(s->sample_rate * 0.012);
+    const float step = ramp_frames > 1.0f ? (1.0f / ramp_frames) : 1.0f;
+    const float dir = want_mute ? -step : step;
+    for (uint32_t f = 0; f < frames; ++f) {
+        p += dir;
+        if (p < 0.0f) p = 0.0f;
+        else if (p > 1.0f) p = 1.0f;
+        const float g = p * p * (3.0f - 2.0f * p);
+        for (uint32_t c = 0; c < s->out_map_count; ++c) {
+            s->out_planar[c][f] *= g;
+        }
+    }
+    s->rt_mute_phase = p;
+    atomic_store_explicit(&s->rt_mute_silent_blocks, 0u, memory_order_release);
+}
+
 /* Included by the IOProc and its deterministic harness. Single reader and writer.
  * The writer advances valid_start before overwriting, write_end after copying,
  * and brackets timeline changes with an odd epoch. Never spin on a late writer. */

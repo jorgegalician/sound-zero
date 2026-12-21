@@ -136,6 +136,7 @@ typedef struct sz_ca_session {
     dispatch_queue_t listener_queue;
     AudioObjectPropertyListenerBlock listener_block;
     AudioObjectPropertyListenerBlock volume_listener_block;
+    AudioObjectPropertyListenerBlock mute_listener_block;
     AudioObjectPropertyListenerBlock virtual_overload_block;
     bool is_wireless;
     double sample_rate;
@@ -216,6 +217,23 @@ typedef struct sz_ca_session {
     uint32_t published_volume_bits;
     bool published_volume_settable;
     bool published_volume_valid;
+
+    /* Mute key <-> device mute mirror (`sz_ca_volume.c`). */
+    _Atomic(uint32_t) hw_mute_first;
+    _Atomic(uint32_t) hw_mute_count;
+    _Atomic(uint32_t) key_mute_seq;
+    _Atomic(uint32_t) key_mute_applied_seq;
+    _Atomic(uint32_t) key_mute_applied_val;
+    uint32_t seen_applied_mute_seq;
+    uint32_t published_mute_val;
+    bool published_mute_settable;
+    bool published_mute_valid;
+
+    /* Clickless RT mute ramp (`sz_ca_ring.h`, `sz_ca_volume.c`, `sz_ca_engine.c`).
+     * `rt_mute_phase` is RT-thread-only (0 = muted, 1 = unity). */
+    _Atomic(uint32_t) rt_mute_target;
+    _Atomic(uint32_t) rt_mute_silent_blocks;
+    float rt_mute_phase;
 } sz_ca_session_t;
 
 /* Internal Mach link helpers (`sz_mach_link.c`). */
@@ -236,6 +254,8 @@ typedef struct sz_ca_volume_probe {
     uint32_t transport;
     uint32_t main_settable;
     uint32_t stereo_settable;
+    uint32_t mute_main_settable;
+    uint32_t mute_stereo_settable;
 } sz_ca_volume_probe_t;
 
 void sz_ca_volume_probe(uint32_t device_id, sz_ca_volume_probe_t *out);
@@ -249,6 +269,19 @@ void sz_ca_forward_key_volume_now(sz_ca_session_t *session);
 bool sz_ca_session_take_key_volume(sz_ca_session_t *session, float *out_scalar);
 bool sz_ca_session_take_applied_key_volume(sz_ca_session_t *session, float *out_scalar);
 void sz_ca_session_publish_volume(sz_ca_session_t *session, bool settable, float scalar);
+bool sz_ca_mute_get(uint32_t device_id, uint32_t first_element, uint32_t element_count,
+                    bool *out_muted);
+bool sz_ca_mute_set(uint32_t device_id, uint32_t first_element, uint32_t element_count,
+                    bool muted);
+void sz_ca_session_configure_mute(sz_ca_session_t *session, uint32_t first_element,
+                                  uint32_t element_count);
+void sz_ca_forward_key_mute_now(sz_ca_session_t *session);
+bool sz_ca_session_take_key_mute(sz_ca_session_t *session, bool *out_muted);
+bool sz_ca_session_take_applied_key_mute(sz_ca_session_t *session, bool *out_muted);
+void sz_ca_session_publish_mute(sz_ca_session_t *session, bool settable, bool muted);
+bool sz_ca_session_apply_mute(sz_ca_session_t *session, uint32_t first_element,
+                              uint32_t element_count, bool muted);
+void sz_ca_session_set_rt_mute(sz_ca_session_t *session, bool muted);
 
 /* Public C ABI consumed by `crates/sz-coreaudio/src/lib.rs`. */
 uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count);

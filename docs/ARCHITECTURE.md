@@ -55,7 +55,7 @@ Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify
 | **FFI Bridge** | `crates/sz-ffi` | Narrow `extern "C"` bridge (`include/sound_zero_ffi.h`) + `0600` `control.sock` server | `sz-protocol`, `sz-model`, `sz-engine`, `sz-host`, `sz-coreaudio` |
 | **Engine CLI** | `crates/sz-engine-cli` | `#![forbid(unsafe_code)]` standalone audio & plug-in diagnostic CLI | `sz-protocol`, `sz-model`, `sz-engine`, `sz-host`, `sz-coreaudio` |
 | **Remote CLI** | `crates/sz-ctl` | `#![forbid(unsafe_code)]` pure `control.sock` client (`szctl`, zero audio/driver deps) | none |
-| **HAL Driver** | `driver/` | Minimal C `AudioServerPlugIn` (<= 1,550 LOC, D14), maps shared block, follows interface clock, hides on heartbeat timeout | `driver/include/sz_shared_layout.h` (ABI-verified against `sz-protocol`) |
+| **HAL Driver** | `driver/` | Minimal C `AudioServerPlugIn` (<= 1,650 LOC, D14, D30), maps shared block, follows interface clock, hides on heartbeat timeout | `driver/include/sz_shared_layout.h` (ABI-verified against `sz-protocol`) |
 | **UI & Intents** | `app/` | Native macOS 15+ SwiftUI + `AppIntents` (Shortcuts) + `NSViewRepresentable` plug-in editors | `sz-ffi` C header only |
 
 ## 3. The 7-layer deterministic factory

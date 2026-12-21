@@ -4,7 +4,7 @@
 use crate::command_events::{events_for, format_domain_error};
 use crate::schema::{UiCommand, persist_state};
 use sz_coreaudio::controller::LiveController;
-use sz_coreaudio::volume::{self, VolumeScalar};
+use sz_coreaudio::volume::VolumeScalar;
 use sz_model::reducer::{Effect, reduce};
 
 pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Result<(), String> {
@@ -24,9 +24,11 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         UiCommand::SetDeviceVolume { scalar } => {
             let v = VolumeScalar::new(scalar).ok_or("volume must be within 0..=1")?;
             let uid = volume_target_uid(ctrl).ok_or("no output device selected")?;
-            volume::set_for_uid(&uid, v)?;
-            ctrl.note_volume_written(v);
-            return Ok(());
+            return ctrl.set_device_volume(&uid, v);
+        }
+        UiCommand::SetDeviceMute { muted } => {
+            let uid = volume_target_uid(ctrl).ok_or("no output device selected")?;
+            return ctrl.set_device_mute(&uid, muted);
         }
         UiCommand::OpenPluginEditor { chain, slot_index } => {
             return if ctrl.open_plugin_editor(&chain, slot_index) {
@@ -209,6 +211,12 @@ mod tests {
     #[test]
     fn set_device_volume_without_a_device_is_an_error() {
         assert_eq!(volume(0.5), Err("no output device selected".to_owned()));
+        let tmp = std::env::temp_dir().join(format!("sound-zero-mute-test-{}", std::process::id()));
+        let mut ctrl = LiveController::new_with_data_dir(AppState::initial(), false, tmp);
+        assert_eq!(
+            apply_ui_command(&mut ctrl, UiCommand::SetDeviceMute { muted: true }),
+            Err("no output device selected".to_owned())
+        );
     }
 
     #[test]

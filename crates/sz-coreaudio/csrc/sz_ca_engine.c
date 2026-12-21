@@ -161,6 +161,7 @@ static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
         s->rt_callback(s->rt_ctx, s->sys_l, s->sys_r, hw_l_ptrs, hw_r_ptrs, s->hw_in_count,
                        out_ptrs, s->out_map_count, frames);
     }
+    apply_mute_ramp(s, frames);
 
     for (uint32_t c = 0; c < s->out_map_count; ++c) {
         const sz_chan_map_t m = s->out_map[c];
@@ -210,6 +211,7 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
     atomic_store(&s->min_slack_us, UINT64_MAX);
     atomic_store(&s->min_block_frames, UINT64_MAX);
     atomic_store(&s->min_margin_frames, INT64_MAX);
+    s->rt_mute_phase = 1.0f;
 
     const int32_t attach_res = sz_link_attach_block(s, NULL);
     if (attach_res != 0) {

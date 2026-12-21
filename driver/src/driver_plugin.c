@@ -144,6 +144,11 @@ static OSStatus sz_is_settable(AudioServerPlugInDriverRef d, AudioObjectID obj, 
                      a->mSelector == kAudioLevelControlPropertyDecibelValue);
         return kAudioHardwareNoError;
     }
+    if (obj == SZ_OBJ_MUTE) {
+        *settable = atomic_load(&g_mute_settable) &&
+                    a->mSelector == kAudioBooleanControlPropertyValue;
+        return kAudioHardwareNoError;
+    }
     *settable = (a->mSelector == kAudioDevicePropertyNominalSampleRate ||
                  a->mSelector == kAudioStreamPropertyVirtualFormat ||
                  a->mSelector == kAudioStreamPropertyPhysicalFormat);
@@ -167,6 +172,7 @@ static OSStatus sz_set_prop(AudioServerPlugInDriverRef d, AudioObjectID obj, pid
     (void)d; (void)pid; (void)qs; (void)q;
     if (!data) return kAudioHardwareIllegalOperationError;
     if (obj == SZ_OBJ_VOLUME) return sz_volume_set_prop(a, sz, data);
+    if (obj == SZ_OBJ_MUTE) return sz_mute_set_prop(a, sz, data);
     Float64 want = 0.0;
     if (obj == SZ_OBJ_DEVICE && a->mSelector == kAudioDevicePropertyNominalSampleRate) {
         if (sz != sizeof(Float64)) return kAudioHardwareBadPropertySizeError;

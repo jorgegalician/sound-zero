@@ -5,6 +5,7 @@ use super::*;
 use sz_coreaudio::SessionTelemetry;
 
 fn device(name: &str, channels: u32, hw: Option<HardwareVolume>) -> DeviceDto {
+    let hm = hw.map(|_| HardwareMute::Main);
     DeviceDto {
         uid: format!("{name}-uid"),
         name: name.to_owned(),
@@ -18,8 +19,10 @@ fn device(name: &str, channels: u32, hw: Option<HardwareVolume>) -> DeviceDto {
         transport: if hw.is_some() { "bluetooth" } else { "usb" },
         headphones: false,
         has_volume: hw.is_some(),
+        has_mute: hm.is_some(),
         device_id: 42,
         hardware_volume: hw,
+        hardware_mute: hm,
     }
 }
 
@@ -32,6 +35,7 @@ fn payload_json(devices: &[DeviceDto], device_volume: Option<f32>) -> serde_json
         active_device_uid: None,
         devices: Some(devices),
         device_volume,
+        device_muted: device_volume.map(|_| false),
         telemetry: TelemetryDto::from_session(&SessionTelemetry::default()),
         meters: Vec::new(),
         apps: Vec::new(),
@@ -47,7 +51,9 @@ fn payload_json(devices: &[DeviceDto], device_volume: Option<f32>) -> serde_json
 fn interface_has_no_volume_and_tick_sends_null() {
     let json = payload_json(&[device("Babyface", 12, None)], None);
     assert_eq!(json.get("device_volume"), Some(&serde_json::Value::Null));
+    assert_eq!(json.get("device_muted"), Some(&serde_json::Value::Null));
     assert_eq!(json.pointer("/devices/0/has_volume"), Some(&false.into()));
+    assert_eq!(json.pointer("/devices/0/has_mute"), Some(&false.into()));
 }
 
 #[test]
@@ -57,9 +63,12 @@ fn airpods_volume_is_sent_and_internal_fields_stay_private() {
         Some(0.5),
     );
     assert_eq!(json.get("device_volume"), Some(&0.5.into()));
+    assert_eq!(json.get("device_muted"), Some(&false.into()));
     assert_eq!(json.pointer("/devices/0/has_volume"), Some(&true.into()));
+    assert_eq!(json.pointer("/devices/0/has_mute"), Some(&true.into()));
     assert!(json.pointer("/devices/0/device_id").is_none());
     assert!(json.pointer("/devices/0/hardware_volume").is_none());
+    assert!(json.pointer("/devices/0/hardware_mute").is_none());
 }
 
 #[test]
@@ -97,6 +106,7 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
         active_device_uid: Some("AirPods-uid".to_owned()),
         devices: Some(&devices),
         device_volume: Some(0.5),
+        device_muted: Some(true),
         telemetry: TelemetryDto::from_session(&SessionTelemetry::default()),
         meters: vec![MeterDto {
             id: "system".to_owned(),
@@ -141,6 +151,7 @@ struct VerifySchema {
         let data = try Data(contentsOf: url)
         let decoded = try JSONDecoder().decode(TickPayloadModel.self, from: data)
         precondition(decoded.device_volume == 0.5, "device_volume mismatch")
+        precondition(decoded.device_muted == true, "device_muted mismatch")
         precondition(decoded.devices?.count == 2, "devices count mismatch")
         precondition(decoded.devices?[0].has_volume == false, "Babyface has_volume mismatch")
         precondition(decoded.devices?[1].has_volume == true, "AirPods has_volume mismatch")

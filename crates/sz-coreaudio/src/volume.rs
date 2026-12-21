@@ -71,12 +71,19 @@ impl HardwareVolume {
     }
 }
 
+#[path = "mute.rs"]
+mod mute;
+
+pub use mute::{HardwareMute, MuteSettle, read_mute, set_mute_for_uid, sync_mute};
+
 #[repr(C)]
 #[derive(Default)]
 struct RawVolumeProbe {
     transport: u32,
     main_settable: u32,
     stereo_settable: u32,
+    mute_main_settable: u32,
+    mute_stereo_settable: u32,
 }
 
 unsafe extern "C" {
@@ -94,16 +101,31 @@ unsafe extern "C" {
 
 }
 
-/// Probes a device (from `list_devices`) for a volume the UI may drive.
-pub fn probe(device_id: u32, output_channels: u32) -> Option<HardwareVolume> {
+/// Probes a device (from `list_devices`) for hardware volume and mute controls the UI/keys may drive.
+pub fn probe_controls(
+    device_id: u32,
+    output_channels: u32,
+) -> (Option<HardwareVolume>, Option<HardwareMute>) {
     let mut raw = RawVolumeProbe::default();
     unsafe { sz_ca_volume_probe(device_id, &raw mut raw) };
-    HardwareVolume::resolve(
+    let hv = HardwareVolume::resolve(
         raw.transport,
         output_channels,
         raw.main_settable != 0,
         raw.stereo_settable != 0,
-    )
+    );
+    let hm = HardwareMute::resolve(
+        raw.transport,
+        output_channels,
+        raw.mute_main_settable != 0,
+        raw.mute_stereo_settable != 0,
+    );
+    (hv, hm)
+}
+
+/// Probes a device (from `list_devices`) for a volume the UI may drive.
+pub fn probe(device_id: u32, output_channels: u32) -> Option<HardwareVolume> {
+    probe_controls(device_id, output_channels).0
 }
 
 /// Current position (the louder channel for `Stereo`).
@@ -154,7 +176,7 @@ impl crate::AudioSession {
 use std::time::{Duration, Instant};
 
 /// Short settle window after key/slider writes so async Bluetooth AVRCP readbacks don't bounce.
-const VOLUME_SETTLE_WINDOW: Duration = Duration::from_millis(250);
+pub(super) const VOLUME_SETTLE_WINDOW: Duration = Duration::from_millis(250);
 
 /// Tracks recent key/slider writes so async Bluetooth readback bounce is suppressed briefly.
 #[derive(Debug, Default, Clone, Copy)]
@@ -234,16 +256,24 @@ pub fn sync_keys(
 }
 
 /// Sets the hardware volume of the device with `uid`. Errors when the device is gone or is an
-/// interface without a trusted volume control.
-pub fn set_for_uid(uid: &str, v: VolumeScalar) -> Result<(), String> {
+/// interface without a trusted volume control. Raising volume above 0 also unmutes a muted output;
+/// returns `Ok(true)` when a hardware mute control was cleared.
+pub fn set_for_uid(uid: &str, v: VolumeScalar) -> Result<bool, String> {
     let (device_id, channels) = crate::devices::output_for_uid(uid)?;
-    let hv = probe(device_id, channels)
-        .ok_or_else(|| "output device has no hardware volume; use its own control".to_owned())?;
-    if write(device_id, hv, v) {
-        Ok(())
-    } else {
-        Err("CoreAudio rejected the volume change".to_owned())
+    let (hv, hm) = probe_controls(device_id, channels);
+    let hv =
+        hv.ok_or_else(|| "output device has no hardware volume; use its own control".to_owned())?;
+    if !write(device_id, hv, v) {
+        return Err("CoreAudio rejected the volume change".to_owned());
     }
+    let unmuted = if v.get() > 0.0
+        && let Some(hm) = hm
+    {
+        mute::write_mute(device_id, hm, false)
+    } else {
+        false
+    };
+    Ok(unmuted)
 }
 
 #[cfg(test)]

@@ -5,7 +5,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SZCTL="${SZCTL_BIN:-/Users/Shared/SoundZero/szctl}"
+SZCTL="${SZCTL_BIN:-/usr/local/bin/szctl}"
+if [[ ! -x "$SZCTL" ]]; then
+    SZCTL="/Applications/Sound Zero.app/Contents/MacOS/szctl"
+fi
 if [[ ! -x "$SZCTL" ]]; then
     SZCTL="$ROOT/target/release/szctl"
 fi

@@ -48,6 +48,7 @@ pub struct LiveController {
     last_reconcile_attempt: Option<Instant>,
     sleeping: bool,
     volume_settle: crate::volume::VolumeSettle,
+    mute_settle: crate::volume::MuteSettle,
     apps: apps::AppTracker,
 }
 
@@ -79,6 +80,7 @@ impl LiveController {
             last_reconcile_attempt: None,
             sleeping: false,
             volume_settle: crate::volume::VolumeSettle::default(),
+            mute_settle: crate::volume::MuteSettle::default(),
             apps: apps::AppTracker::default(),
         }
     }
@@ -100,6 +102,7 @@ impl LiveController {
         self.sync_live_plugin_states();
         self.plugins.clear_active_sentinel();
         self.volume_settle.clear();
+        self.mute_settle.clear();
         self.sleeping = true;
         self.close_session();
         self.active_uid = None;
@@ -126,6 +129,7 @@ impl LiveController {
             || self.state.consent != next.consent;
         if device_changed {
             self.volume_settle.clear();
+            self.mute_settle.clear();
         }
         let prev_state = self.state.clone();
         self.state = next;
@@ -197,6 +201,7 @@ impl LiveController {
                     self.close_session();
                     self.active_uid = None;
                     self.volume_settle.clear();
+                    self.mute_settle.clear();
                     self.sync_live_plugin_states();
                     self.plugins.clear();
                     log.push("stopped hardware device (no connected output)".to_owned());
@@ -282,6 +287,9 @@ impl LiveController {
 
             if let Some(reason) = reopen_reason {
                 events_log.push(reason.to_owned());
+                if self.claim_output {
+                    self.restore = sess.disarm_restore_on_drop();
+                }
                 self.close_session();
                 self.active_uid = None;
                 needs_reconcile = true;

@@ -57,6 +57,8 @@ pub struct AudioDeviceInfo {
     pub headphones: bool,
     /// `Some` when the device has its own volume the UI may drive (see `volume::HardwareVolume`).
     pub hardware_volume: Option<volume::HardwareVolume>,
+    /// `Some` when the device has its own hardware mute control (see `volume::HardwareMute`).
+    pub hardware_mute: Option<volume::HardwareMute>,
 }
 
 /// Query one output without enumerating every device and channel label.
@@ -131,20 +133,25 @@ pub fn list_devices() -> Vec<AudioDeviceInfo> {
     let count = unsafe { sz_ca_list_devices(raw.as_mut_ptr(), MAX_DEVICES as u32) } as usize;
     raw.into_iter()
         .take(count)
-        .map(|d| AudioDeviceInfo {
-            device_id: d.device_id,
-            uid: c_buf_to_string(&d.uid),
-            name: c_buf_to_string(&d.name),
-            output_channels: d.output_channels,
-            input_channels: d.input_channels,
-            output_pair_names: query_pair_names(d.device_id, false, d.output_channels),
-            input_pair_names: query_pair_names(d.device_id, true, d.input_channels),
-            nominal_sample_rate: d.nominal_sample_rate,
-            is_default_output: d.is_default_output != 0,
-            is_built_in: d.is_built_in != 0,
-            transport: Transport::from_code(d.transport),
-            headphones: d.data_source == DATA_SOURCE_HEADPHONES,
-            hardware_volume: volume::probe(d.device_id, d.output_channels),
+        .map(|d| {
+            let (hardware_volume, hardware_mute) =
+                volume::probe_controls(d.device_id, d.output_channels);
+            AudioDeviceInfo {
+                device_id: d.device_id,
+                uid: c_buf_to_string(&d.uid),
+                name: c_buf_to_string(&d.name),
+                output_channels: d.output_channels,
+                input_channels: d.input_channels,
+                output_pair_names: query_pair_names(d.device_id, false, d.output_channels),
+                input_pair_names: query_pair_names(d.device_id, true, d.input_channels),
+                nominal_sample_rate: d.nominal_sample_rate,
+                is_default_output: d.is_default_output != 0,
+                is_built_in: d.is_built_in != 0,
+                transport: Transport::from_code(d.transport),
+                headphones: d.data_source == DATA_SOURCE_HEADPHONES,
+                hardware_volume,
+                hardware_mute,
+            }
         })
         .collect()
 }

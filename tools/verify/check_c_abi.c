@@ -31,6 +31,9 @@ int main(void) {
     FIELD(sz_app_state_t, volume_seq);
     FIELD(sz_app_state_t, volume_scalar_bits);
     FIELD(sz_app_state_t, protect_clients);
+    FIELD(sz_app_state_t, mute_seq);
+    FIELD(sz_app_state_t, mute_value);
+    FIELD(sz_app_state_t, mute_settable);
     FIELD(sz_app_state_t, volume_settable);
     FIELD(sz_app_state_t, reported_latency_frames);
     FIELD(sz_app_state_t, hardware_sample_rate_bits);
@@ -48,6 +51,8 @@ int main(void) {
     FIELD(sz_driver_state_t, ring_epoch);
     FIELD(sz_driver_state_t, clock_retries);
     FIELD(sz_driver_state_t, clock_resets);
+    FIELD(sz_driver_state_t, mute_seq);
+    FIELD(sz_driver_state_t, mute_value);
     FIELD(sz_shared_block_t, header);
     FIELD(sz_shared_block_t, app);
     FIELD(sz_shared_block_t, driver);

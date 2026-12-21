@@ -32,17 +32,22 @@ for arg in "$@"; do
     fi
 done
 
-APP="$ROOT/build/Sound Zero.app"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
 if [[ "$SKIP_BUILD" == "0" ]]; then
-    "$ROOT/tools/build-app.sh" --no-stage ${SIGN_ARG[@]+"${SIGN_ARG[@]}"}
+    APP="$WORK/Sound Zero.app"
+    "$ROOT/tools/build-app.sh" --out "$APP" ${SIGN_ARG[@]+"${SIGN_ARG[@]}"}
+else
+    APP="/Applications/Sound Zero.app"
 fi
 [[ -d "$APP" ]] || { echo "Missing $APP. Run without --skip-build." >&2; exit 1; }
 codesign --verify --strict --deep "$APP"
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
-WORK="$ROOT/build/pkg"
+mkdir -p "$ROOT/build"
 OUT="$ROOT/build/SoundZero-$VERSION.pkg"
-rm -rf "$WORK" "$OUT"
+rm -rf "$ROOT/build/pkg" "$ROOT/build/Sound Zero.app" "$OUT"
 mkdir -p "$WORK/app-root/Applications" "$WORK/driver-root/Library/Audio/Plug-Ins/HAL" \
     "$WORK/app-scripts" "$WORK/driver-scripts"
 
@@ -53,8 +58,14 @@ ditto "$APP/Contents/Resources/SoundZero.driver" "$WORK/driver-root/Library/Audi
 # missing console user never rolls back an otherwise good install.
 cat > "$WORK/driver-scripts/postinstall" << 'EOF'
 #!/bin/bash
-# coreaudiod loads HAL plug-ins only at start.
+# coreaudiod loads HAL plug-ins only at start. If the previous driver helper was still exiting,
+# give it a moment and restart coreaudiod once more so the fresh helper claims com.soundzero.driver.
 /usr/bin/killall coreaudiod 2>/dev/null || true
+sleep 2
+if ! /bin/launchctl print system 2>/dev/null | /usr/bin/grep -q '"com.soundzero.driver"'; then
+    /usr/bin/killall coreaudiod 2>/dev/null || true
+    sleep 2
+fi
 exit 0
 EOF
 
@@ -78,6 +89,10 @@ EOF
 cat > "$WORK/app-scripts/postinstall" << 'EOF'
 #!/bin/bash
 APP="/Applications/Sound Zero.app"
+# Keep /Applications/Sound Zero.app as the sole installed bundle.
+if [[ -d "/Users/Shared/SoundZero/Sound Zero.app" ]]; then
+    /bin/rm -rf "/Users/Shared/SoundZero/Sound Zero.app" || true
+fi
 /bin/mkdir -p /usr/local/bin
 /bin/ln -sfn "$APP/Contents/MacOS/szctl" /usr/local/bin/szctl
 MARKER=/private/tmp/com.soundzero.relaunch

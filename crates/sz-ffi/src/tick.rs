@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use sz_coreaudio::controller::LiveController;
-use sz_coreaudio::volume::{HardwareVolume, VolumeScalar};
+use sz_coreaudio::volume::{HardwareMute, HardwareVolume, VolumeScalar};
 use sz_coreaudio::{device_list_generation, list_devices};
 use sz_engine::meters::linear_to_dbfs;
 use sz_model::AppState;
@@ -40,10 +40,14 @@ pub(crate) struct DeviceDto {
     headphones: bool,
     /// `false` for audio interfaces: the UI shows a disabled volume slider.
     has_volume: bool,
+    /// `true` when the consumer output exposes a settable hardware mute control.
+    has_mute: bool,
     #[serde(skip)]
     device_id: u32,
     #[serde(skip)]
     hardware_volume: Option<HardwareVolume>,
+    #[serde(skip)]
+    hardware_mute: Option<HardwareMute>,
 }
 
 #[derive(Serialize)]
@@ -171,6 +175,8 @@ struct TickPayload<'a> {
     devices: Option<&'a [DeviceDto]>,
     /// Hardware volume of the active (else selected) device; `None` when it has none.
     device_volume: Option<f32>,
+    /// Hardware mute state of the active device; `None` when inactive or unsupported.
+    device_muted: Option<bool>,
     telemetry: TelemetryDto,
     meters: Vec<MeterDto>,
     apps: Vec<AppDto>,
@@ -200,8 +206,10 @@ pub(crate) fn collect_device_dtos() -> Vec<DeviceDto> {
             transport: d.transport.as_str(),
             headphones: d.headphones,
             has_volume: d.hardware_volume.is_some(),
+            has_mute: d.hardware_mute.is_some(),
             device_id: d.device_id,
             hardware_volume: d.hardware_volume,
+            hardware_mute: d.hardware_mute,
         })
         .collect()
 }
@@ -274,16 +282,21 @@ pub(crate) fn build_tick_json(
         controller.snapshot_readonly()
     };
     sync.cache.refresh_if_stale();
-    let device = crate::commands::volume_target_uid(controller).and_then(|uid| {
-        let d = sync.cache.devices.iter().find(|d| d.uid == uid)?;
-        Some((d.device_id, d.hardware_volume?))
-    });
+    let target_dev = crate::commands::volume_target_uid(controller)
+        .and_then(|uid| sync.cache.devices.iter().find(|d| d.uid == uid));
+    let device = target_dev.and_then(|d| Some((d.device_id, d.hardware_volume?)));
+    let mute_device = target_dev.and_then(|d| Some((d.device_id, d.hardware_mute?)));
     let device_volume = if delta {
         controller.sync_device_volume(device).map(VolumeScalar::get)
     } else {
         controller
             .read_device_volume_readonly(device)
             .map(VolumeScalar::get)
+    };
+    let device_muted = if delta {
+        controller.sync_device_mute(mute_device)
+    } else {
+        controller.read_device_mute_readonly(mute_device)
     };
     let state = controller.state();
     let state_changed = sync.sent_state.as_ref() != Some(state);
@@ -316,6 +329,7 @@ pub(crate) fn build_tick_json(
         active_device_uid: snap.active_device_uid,
         devices: send_devices.then_some(sync.cache.devices.as_slice()),
         device_volume,
+        device_muted,
         telemetry: TelemetryDto::from_session(&snap.telemetry),
         meters: snap
             .meters

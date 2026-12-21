@@ -68,7 +68,12 @@ typedef struct sz_app_state {
     uint32_t reported_latency_frames; /* hardware device + safety + plugin latency from app */
     uint64_t hardware_sample_rate_bits; /* IEEE-754 double bit pattern of active hardware rate */
     uint32_t protect_clients;
-    uint8_t _pad[44];
+    /* Output device mute mirrored into the driver's mute control (Mute key, Control Center).
+     * `mute_seq` is bumped after `mute_value` (0 or 1) or `mute_settable` (0 or 1) changes. */
+    uint32_t mute_seq;
+    uint32_t mute_value;
+    uint32_t mute_settable;
+    uint8_t _pad[32];
 } sz_app_state_t;
 
 /* Cacheline-aligned driver-written state (128 bytes). */
@@ -88,7 +93,10 @@ typedef struct sz_driver_state {
     uint64_t ring_epoch;
     uint64_t clock_retries;
     uint64_t clock_resets;
-    uint8_t _pad[40];
+    /* Mute set by HAL clients (Mute key, Control Center); `mute_seq` bumped after. */
+    uint32_t mute_seq;
+    uint32_t mute_value;
+    uint8_t _pad[32];
 } sz_driver_state_t;
 
 /* One HAL client: an app's audio connection to the Sound Zero device (32 bytes).

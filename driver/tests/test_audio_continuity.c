@@ -74,6 +74,41 @@ static void test_short_gap(void) {
     assert(last == 0.5f);
 }
 
+static void test_mute_ramp(void) {
+    static sz_ca_session_t s;
+    memset(&s, 0, sizeof(s));
+    s.sample_rate = 48000.0;
+    s.out_map_count = 2;
+    s.rt_mute_phase = 1.0f;
+
+    /* Fade out over 12 ms (576 samples): bounded sample-to-sample step, then silent blocks count. */
+    atomic_store(&s.rt_mute_target, 1u);
+    float prev = 1.0f;
+    for (unsigned blk = 0; blk < 3; ++blk) {
+        for (unsigned i = 0; i < 480; ++i) s.out_planar[0][i] = s.out_planar[1][i] = 1.0f;
+        apply_mute_ramp(&s, 480);
+        for (unsigned i = 0; i < 480; ++i) {
+            assert(s.out_planar[0][i] == s.out_planar[1][i]);
+            assert(s.out_planar[0][i] <= prev && prev - s.out_planar[0][i] <= 0.004f);
+            prev = s.out_planar[0][i];
+        }
+        if (blk < 2) assert(atomic_load(&s.rt_mute_silent_blocks) == 0u);
+    }
+    assert(prev == 0.0f && atomic_load(&s.rt_mute_silent_blocks) == 1u);
+
+    /* Fade back in smoothly to 1.0, clearing silent-block count immediately. */
+    atomic_store(&s.rt_mute_target, 0u);
+    for (unsigned blk = 0; blk < 2; ++blk) {
+        for (unsigned i = 0; i < 480; ++i) s.out_planar[0][i] = s.out_planar[1][i] = 1.0f;
+        apply_mute_ramp(&s, 480);
+        for (unsigned i = 0; i < 480; ++i) {
+            assert(s.out_planar[0][i] >= prev && s.out_planar[0][i] - prev <= 0.004f);
+            prev = s.out_planar[0][i];
+        }
+    }
+    assert(prev == 1.0f && atomic_load(&s.rt_mute_silent_blocks) == 0u);
+}
+
 static void test_future_start(void) {
     static sz_shared_block_t b;
     static sz_ca_session_t s;
@@ -165,6 +200,7 @@ int main(void) {
     read_system_ring(s, 1024, 64);
     assert(take_current_shortfall(s) == 128 && !take_current_shortfall(s));
     test_short_gap();
+    test_mute_ramp();
 
     sz_clock_state_t clock = {0};
     block.app.clock_heartbeat_ticks = 10000000;
