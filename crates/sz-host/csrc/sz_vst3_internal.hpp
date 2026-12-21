@@ -31,7 +31,7 @@ struct sz_vst3_instance {
     float *out_l = nullptr;
     float *out_r = nullptr;
     Steinberg::Vst::ProcessContext ctx{};
-    sz_vst3::SzParamRing param_ring{};
+    std::unique_ptr<sz_vst3::SzParamEdits> param_edits;
     sz_vst3::SzParamChanges in_param_changes{};
     sz_vst3::SzParamChanges out_param_changes{};
 };

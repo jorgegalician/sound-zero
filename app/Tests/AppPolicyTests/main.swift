@@ -300,6 +300,16 @@ if case .timedOut(let msg) = BluetoothConnectPolicy.resolve(
     check(false, "pending Bluetooth connect must time out after 12 s")
 }
 
+// MARK: Buffer note (D33)
+func bufferNote(wireless: Bool = false, on: Bool = true, running: UInt32, safety: UInt32 = 96) -> String {
+    BufferNotePolicy.note(
+        wireless: wireless, audioRunning: on, preferred: 64, running: running, safetyFrames: safety)
+}
+check(bufferNote(running: 512) == "This device runs at 512 samples", "a declined buffer size is shown")
+check(bufferNote(running: 64) == "Safety offset 96 frames", "a granted buffer size shows the safety offset")
+check(bufferNote(on: false, running: 0, safety: 0).hasPrefix("Safety offset shows"), "no device size while stopped")
+check(bufferNote(wireless: true, running: 512) == "Set by wireless output", "wireless keeps its own note")
+
 if failures > 0 {
     print("\(failures) app policy check(s) failed")
     exit(1)

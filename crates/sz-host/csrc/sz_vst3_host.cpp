@@ -159,7 +159,9 @@ static void attach_controller_and_connections(sz_vst3_instance_t *inst) {
     }
     if (!inst->controller) return;
 
-    inst->handler = new SzComponentHandler(&inst->param_ring);
+    const int32 declared = inst->controller->getParameterCount();
+    inst->param_edits = std::make_unique<SzParamEdits>(declared > 0 ? static_cast<size_t>(declared) : 0);
+    inst->handler = new SzComponentHandler(inst->param_edits.get());
     (void)inst->controller->setComponentHandler(inst->handler);
 
     if (inst->controller_separate) {
@@ -319,14 +321,7 @@ extern "C" bool sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float 
 
     inst->in_param_changes.clear();
     inst->out_param_changes.clear();
-    SzParamEvent ev{};
-    while (inst->param_ring.pop(ev)) {
-        int32 q_idx = 0;
-        if (IParamValueQueue *q = inst->in_param_changes.addParameterData(ev.id, q_idx)) {
-            int32 p_idx = 0;
-            (void)q->addPoint(0, ev.value, p_idx);
-        }
-    }
+    if (inst->param_edits) inst->param_edits->drain(inst->in_param_changes);
 
     float *in_ch[2] = {left, right};
     float *out_ch[2] = {inst->out_l, inst->out_r};

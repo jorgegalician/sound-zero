@@ -38,6 +38,8 @@ pub struct LiveController {
     session: Option<AudioSession>,
     active_uid: Option<DeviceUid>,
     claim_output: bool,
+    /// Buffer size the running session asked its device for.
+    requested_buffer: BufferFrames,
     restore: [u32; 2],
     meters: Vec<NodeMeter>,
     routes: Vec<RouteControl>,
@@ -68,6 +70,7 @@ impl LiveController {
         let min_safety = state.buffer_frames.frames().saturating_add(16);
         let initial = SafetyOffsetFrames::clamp(state.buffer_frames.frames().saturating_add(32));
         Self {
+            requested_buffer: state.buffer_frames,
             state,
             session: None,
             active_uid: None,

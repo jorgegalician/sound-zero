@@ -24,6 +24,8 @@
 #include "pluginterfaces/vst/ivstmessage.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 
+#include "sz_vst3_param_edits.hpp"
+
 namespace sz_vst3 {
 
 using namespace Steinberg;
@@ -243,37 +245,6 @@ private:
     std::atomic<uint32> refs_{1};
 };
 
-// Lock-free SPSC ring: Main/UI thread pushes (ParamID, ParamValue); Audio thread pops.
-struct SzParamEvent {
-    ParamID id;
-    ParamValue value;
-};
-
-class SzParamRing {
-public:
-    static constexpr uint32_t kCap = 512;
-    bool push(ParamID id, ParamValue value) {
-        const uint32_t w = write_.load(std::memory_order_relaxed);
-        const uint32_t next = (w + 1u) & (kCap - 1u);
-        if (next == read_.load(std::memory_order_acquire)) return false;
-        buf_[w] = SzParamEvent{id, value};
-        write_.store(next, std::memory_order_release);
-        return true;
-    }
-    bool pop(SzParamEvent &out) {
-        const uint32_t r = read_.load(std::memory_order_relaxed);
-        if (r == write_.load(std::memory_order_acquire)) return false;
-        out = buf_[r];
-        read_.store((r + 1u) & (kCap - 1u), std::memory_order_release);
-        return true;
-    }
-
-private:
-    SzParamEvent buf_[kCap]{};
-    std::atomic<uint32_t> write_{0};
-    std::atomic<uint32_t> read_{0};
-};
-
 // Pre-allocated, zero-allocation IParamValueQueue & IParameterChanges for Audio thread.
 class SzParamValueQueue final : public IParamValueQueue {
 public:
@@ -328,6 +299,7 @@ public:
     static constexpr int32 kMaxQueues = 64;
 
     void clear() { count_ = 0; }
+    bool full() const { return count_ >= kMaxQueues; }
     tresult PLUGIN_API queryInterface(const TUID iid, void **obj) override {
         if (FUnknownPrivate::iidEqual(iid, FUnknown::iid) ||
             FUnknownPrivate::iidEqual(iid, IParameterChanges::iid)) {
@@ -365,7 +337,7 @@ private:
 
 class SzComponentHandler final : public IComponentHandler {
 public:
-    explicit SzComponentHandler(SzParamRing *ring) : ring_(ring) {}
+    explicit SzComponentHandler(SzParamEdits *edits) : edits_(edits) {}
     tresult PLUGIN_API queryInterface(const TUID iid, void **obj) override {
         if (FUnknownPrivate::iidEqual(iid, FUnknown::iid) ||
             FUnknownPrivate::iidEqual(iid, IComponentHandler::iid)) {
@@ -380,8 +352,8 @@ public:
 
     tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
     tresult PLUGIN_API performEdit(ParamID id, ParamValue valueNormalized) override {
-        if (SzParamRing *r = ring_.load(std::memory_order_acquire)) (void)r->push(id, valueNormalized);
-        return kResultOk;
+        SzParamEdits *e = edits_.load(std::memory_order_acquire);
+        return e && e->edit(id, valueNormalized) ? kResultOk : kResultFalse;
     }
     tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
     tresult PLUGIN_API restartComponent(int32 flags) override {
@@ -389,9 +361,9 @@ public:
         return (flags & ~kLatencyChanged) ? kNotImplemented : kResultOk;
     }
     std::atomic<bool> latency_dirty{true};
-    void detach() { ring_.store(nullptr, std::memory_order_release); }
+    void detach() { edits_.store(nullptr, std::memory_order_release); }
 private:
-    std::atomic<SzParamRing *> ring_;
+    std::atomic<SzParamEdits *> edits_;
     std::atomic<uint32> refs_{1};
 };
 

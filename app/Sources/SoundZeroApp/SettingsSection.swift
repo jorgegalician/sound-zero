@@ -47,7 +47,10 @@ struct SettingsSection: View {
                 .accessibilityLabel("Buffer size")
                 .accessibilityIdentifier(AccessibilityID.settingsBuffer)
 
-                Text(latencyNote(h, wireless: wireless))
+                Text(BufferNotePolicy.note(
+                    wireless: wireless, audioRunning: h.driverHolding, preferred: shownBuffer,
+                    running: h.bufferFrames, safetyFrames: h.safetyFrames
+                ))
                     .font(SZFont.ui(12))
                     .monospacedDigit()
                     .foregroundStyle(Palette.mut)
@@ -139,12 +142,6 @@ struct SettingsSection: View {
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.toolBg)
-    }
-
-    private func latencyNote(_ h: HealthModel, wireless: Bool) -> String {
-        if wireless { return "Set by wireless output" }
-        guard h.safetyFrames > 0 else { return "Safety offset shows once audio is running" }
-        return "Safety offset \(h.safetyFrames) frames"
     }
 
     private func settingsRow(@ViewBuilder _ content: () -> some View) -> some View {

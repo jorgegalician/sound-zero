@@ -44,11 +44,9 @@ impl LiveController {
                 .map(|(next, _)| self.state = next);
         }
         let is_wireless = actual_t.is_wireless != 0;
-        let actual_buf = BufferFrames::clamp_pow2(actual_t.buffer_frames);
-        if !is_wireless && actual_buf != buffer_frames {
-            let _ = reduce(&self.state, Event::SetBufferFrames(actual_buf))
-                .map(|(next, _)| self.state = next);
-        }
+        // The device may grant another size. Remember what was asked; never write the granted
+        // size into the user's preference, which must survive a fallback device (D33).
+        self.requested_buffer = buffer_frames;
         let (default_init, min_safety) =
             safety_for_rate(actual_t.buffer_frames, is_wireless, actual_sr);
         let usb = devices.iter().any(|d| {

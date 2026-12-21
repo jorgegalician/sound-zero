@@ -312,6 +312,19 @@ enum DeviceIconPolicy {
     }
 }
 
+/// The note beside the Buffer menu. The menu shows the saved preference; when the running device
+/// declined that size, the note says what it runs at instead.
+enum BufferNotePolicy {
+    static func note(
+        wireless: Bool, audioRunning: Bool, preferred: UInt32, running: UInt32, safetyFrames: UInt32
+    ) -> String {
+        if wireless { return "Set by wireless output" }
+        if audioRunning && running != preferred { return "This device runs at \(running) samples" }
+        guard safetyFrames > 0 else { return "Safety offset shows once audio is running" }
+        return "Safety offset \(safetyFrames) frames"
+    }
+}
+
 /// Plug-in search (⌘K) ranking and the Return rule.
 enum PluginSearchPolicy {
     static func rank(_ catalog: [PluginCatalogItem], query raw: String) -> [PluginCatalogItem] {

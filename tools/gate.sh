@@ -58,6 +58,14 @@ clang -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitiz
     -framework CoreAudio -framework CoreFoundation -o /tmp/sound_zero_mute_race
 /tmp/sound_zero_mute_race
 rm -f /tmp/sound_zero_mute_race
+for san in address,undefined thread; do
+    clang++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize="$san" -fno-sanitize-recover=all \
+        -I crates/sz-host/csrc -isystem third_party/vst3 tools/verify/test_vst3_params.cpp \
+        third_party/vst3/pluginterfaces/base/funknown.cpp third_party/vst3/pluginterfaces/base/coreiids.cpp \
+        -framework CoreFoundation -o /tmp/sound_zero_vst3_params
+    /tmp/sound_zero_vst3_params
+    rm -f /tmp/sound_zero_vst3_params
+done
 python3 -B tools/verify/test_soak_counters.py
 python3 -B tools/verify/test_crackle.py
 clang -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

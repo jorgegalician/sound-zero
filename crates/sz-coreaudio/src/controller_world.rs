@@ -5,7 +5,7 @@ use super::{ControllerSnapshot, LiveController};
 use crate::AudioSession;
 use sz_model::reconciler::ObservedWorld;
 use sz_model::{AppState, ChainOwner, DeviceUid};
-use sz_protocol::SampleRate;
+use sz_protocol::{BufferFrames, SampleRate};
 
 unsafe extern "C" {
     fn sz_ca_is_default_output_sound_zero() -> bool;
@@ -101,13 +101,65 @@ impl LiveController {
             active_device_uid: self.active_uid.clone(),
             active_sample_rate: active_rate,
             active_buffer_frames: t.map(|x| {
-                if x.is_wireless != 0 {
-                    self.state.buffer_frames
-                } else {
-                    sz_protocol::BufferFrames::clamp_pow2(x.buffer_frames)
-                }
+                observed_buffer(
+                    x.is_wireless != 0,
+                    self.requested_buffer,
+                    self.state.buffer_frames,
+                )
             }),
             connected_devices,
         }
+    }
+}
+
+/// The buffer size the reconciler compares with the preference. It is the size that was asked for,
+/// not the size granted: asking a device again for a size it already declined would reopen forever.
+/// Wireless devices keep their own size, so the preference never reopens them.
+fn observed_buffer(
+    wireless: bool,
+    requested: BufferFrames,
+    preferred: BufferFrames,
+) -> BufferFrames {
+    if wireless { preferred } else { requested }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sz_model::reconciler::{ReconcileAction, reconcile};
+
+    #[test]
+    fn declined_buffer_size_neither_reopens_nor_changes_the_preference()
+    -> Result<(), sz_model::DomainError> {
+        let uid = DeviceUid::new("Fallback")?;
+        let mut state = AppState::initial();
+        state.consent = sz_model::ConsentState::Granted;
+        state.selected_device_uid = Some(uid.clone());
+        state.buffer_frames = BufferFrames::F64;
+        let reopens = |state: &AppState, wireless: bool, requested: BufferFrames| {
+            let world = ObservedWorld {
+                driver_attached: true,
+                virtual_device_visible: true,
+                system_output_is_sound_zero: true,
+                active_device_uid: Some(uid.clone()),
+                active_sample_rate: Some(state.sample_rate),
+                active_buffer_frames: Some(observed_buffer(
+                    wireless,
+                    requested,
+                    state.buffer_frames,
+                )),
+                connected_devices: vec![uid.clone()],
+            };
+            reconcile(state, &world)
+                .iter()
+                .any(|a| matches!(a, ReconcileAction::OpenHardwareDevice { .. }))
+        };
+        // Asked for 64; whatever the device granted, there is nothing left to do.
+        assert!(!reopens(&state, false, BufferFrames::F64));
+        // The user picks another size: ask again, except on wireless.
+        state.buffer_frames = BufferFrames::F128;
+        assert!(reopens(&state, false, BufferFrames::F64));
+        assert!(!reopens(&state, true, BufferFrames::F64));
+        Ok(())
     }
 }
