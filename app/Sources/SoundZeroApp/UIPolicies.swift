@@ -325,6 +325,15 @@ enum BufferNotePolicy {
     }
 }
 
+/// The short header label for an error; the band below shows the full message.
+/// The core starts every settings-file message with "Settings".
+enum HeaderErrorPolicy {
+    static func label(_ error: String) -> String {
+        if error.hasPrefix("Settings") { return "Settings problem" }
+        return error.lowercased().contains("busy") ? "Driver busy" : "Audio error"
+    }
+}
+
 /// Plug-in search (⌘K) ranking and the Return rule.
 enum PluginSearchPolicy {
     static func rank(_ catalog: [PluginCatalogItem], query raw: String) -> [PluginCatalogItem] {

@@ -8,12 +8,14 @@ pub mod control_dispatch;
 pub mod control_server;
 mod diagnostics;
 mod schema;
+mod settings_file;
 mod tick;
 
 use crate::commands::apply_ui_command;
 use crate::control_dispatch::{build_diagnostics_value, handle_control_json};
 use crate::control_server::ControlServer;
-use crate::schema::{UiCommand, persist_state};
+use crate::schema::UiCommand;
+use crate::settings_file::persist_state;
 use crate::tick::{UiSync, build_tick_json};
 use core::ffi::{CStr, c_char};
 use std::ffi::CString;
@@ -86,10 +88,9 @@ fn start_live_app(support_dir: PathBuf, sock_path: PathBuf) -> Option<SzApp> {
         Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => return None,
         Err(_) => None,
     };
-    let loaded = schema::load(&support_dir.join("state.json"));
     let mut ui_sync = UiSync::default();
-    ui_sync.storage_error = loaded.as_ref().err().cloned();
-    let mut state = loaded.unwrap_or_else(|_| sz_model::AppState::initial());
+    let (mut state, storage_error) = settings_file::load_or_recover(&support_dir);
+    ui_sync.storage_error = storage_error;
     // Invariant I7: if a plug-in crashed the previous launch mid-load, UI/state call, or RT
     // render, `loading_plugin.txt` identifies that exact plug-in so we blocklist only it.
     // Discard any legacy `active_plugins.txt` without over-blocklisting healthy plug-ins.
@@ -149,12 +150,17 @@ pub(crate) fn full_tick_json(a: &mut SzApp) -> Option<String> {
 
 pub(crate) fn dispatch(a: &mut SzApp, cmd: UiCommand) -> Result<(), String> {
     let slider_drag = commands::is_slider_drag(&cmd);
+    let panel_closed = matches!(cmd, UiCommand::PersistLiveState);
     let result = apply_ui_command(&mut a.controller, cmd);
     if result.is_ok() {
         a.ui_sync.revision = a.ui_sync.revision.max(1).saturating_add(1);
     }
     if slider_drag && result.is_ok() {
         a.ui_sync.pending_save = Some(std::time::Instant::now());
+    }
+    if panel_closed && result.is_ok() {
+        // The user has seen any storage message, and saving works.
+        a.ui_sync.storage_error = None;
     }
     if let Err(ref err) = result {
         a.ui_sync.command_error = Some(err.clone());

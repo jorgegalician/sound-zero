@@ -1,11 +1,9 @@
-//! `UiCommand` schema and atomic JSON state persistence for `sz-ffi`.
+//! `UiCommand` schema and data directory for `sz-ffi`.
 //! Thread: Main thread only.
 
 use serde::Deserialize;
-use std::fs;
 use std::path::PathBuf;
-use sz_model::storage::{deserialize_and_migrate, serialize_state};
-use sz_model::{AppState, ChainOwner, PluginFormat};
+use sz_model::{ChainOwner, PluginFormat};
 use sz_protocol::{MonitorMode, RouteGain};
 
 fn default_primary_output_id() -> String {
@@ -164,37 +162,4 @@ pub(crate) fn state_dir() -> PathBuf {
     {
         sz_coreaudio::plugin_pool::app_support_dir()
     }
-}
-
-pub(crate) fn load(path: &std::path::Path) -> Result<AppState, String> {
-    match fs::read_to_string(path) {
-        Ok(raw) => deserialize_and_migrate(&raw)
-            .map_err(|e| format!("Settings could not be loaded ({e:?}). Original left untouched.")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppState::initial()),
-        Err(e) => Err(format!("Cannot read settings: {e}")),
-    }
-}
-
-pub(crate) fn persist_state(dir: &std::path::Path, state: &AppState) -> Result<(), String> {
-    let dst = dir.join("state.json");
-    fs::create_dir_all(dir).map_err(|e| format!("Cannot create settings directory: {e}"))?;
-    // Refuse to replace an unreadable or newer schema, including on clean quit.
-    load(&dst)?;
-    let json = serialize_state(state).map_err(|e| format!("Invalid settings: {e:?}"))?;
-    let tmp = dir.join(format!("state.{}.tmp", std::process::id()));
-    fs::write(&tmp, json)
-        .and_then(|()| fs::rename(&tmp, &dst))
-        .map_err(|e| format!("Cannot save settings: {e}"))
-}
-
-#[test]
-fn rejects_future_and_damaged_settings() -> Result<(), String> {
-    let p = state_dir().join("broken.json");
-    fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
-    for raw in ["{", r#"{"schema_version":99999}"#] {
-        fs::write(&p, raw).map_err(|e| e.to_string())?;
-        assert!(load(&p).is_err());
-        assert_eq!(fs::read_to_string(&p).ok().as_deref(), Some(raw));
-    }
-    Ok(())
 }

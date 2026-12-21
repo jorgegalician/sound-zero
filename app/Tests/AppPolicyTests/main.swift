@@ -300,6 +300,12 @@ if case .timedOut(let msg) = BluetoothConnectPolicy.resolve(
     check(false, "pending Bluetooth connect must time out after 12 s")
 }
 
+// MARK: Header error label (D34)
+check(HeaderErrorPolicy.label("Settings file was damaged.") == "Settings problem", "settings are not an audio error")
+check(HeaderErrorPolicy.label("Settings could not be saved: Resource busy") == "Settings problem", "settings win over busy")
+check(HeaderErrorPolicy.label("DriverBusy") == "Driver busy", "busy driver keeps its label")
+check(HeaderErrorPolicy.label("StartFailed(-14)") == "Audio error", "other errors are audio errors")
+
 // MARK: Buffer note (D33)
 func bufferNote(wireless: Bool = false, on: Bool = true, running: UInt32, safety: UInt32 = 96) -> String {
     BufferNotePolicy.note(

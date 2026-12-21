@@ -1,7 +1,8 @@
 //! `control.sock` JSON-RPC dispatcher, allowlist, and capabilities discovery (D8, D15, D18, D23).
 //! Thread: Main thread only (single writer — Invariant I6).
 
-use crate::schema::{UiCommand, persist_state};
+use crate::schema::UiCommand;
+use crate::settings_file::persist_state;
 use crate::tick::{
     CONTROL_PROTOCOL_VERSION, DRIVER_PATH, TelemetryDto, collect_device_dtos, is_driver_installed,
 };

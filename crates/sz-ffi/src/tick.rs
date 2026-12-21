@@ -273,7 +273,7 @@ pub(crate) fn build_tick_json(
             .is_some_and(|t| t.elapsed() >= Duration::from_millis(300))
     {
         sync.storage_error =
-            crate::schema::persist_state(controller.data_dir(), controller.state()).err();
+            crate::settings_file::persist_state(controller.data_dir(), controller.state()).err();
         sync.pending_save = None;
     }
     let snap = if delta {

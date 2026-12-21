@@ -2,7 +2,8 @@
 //! Thread: Main thread only.
 
 use crate::command_events::{events_for, format_domain_error};
-use crate::schema::{UiCommand, persist_state};
+use crate::schema::UiCommand;
+use crate::settings_file::persist_state;
 use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::volume::VolumeScalar;
 use sz_model::reducer::{Effect, reduce};

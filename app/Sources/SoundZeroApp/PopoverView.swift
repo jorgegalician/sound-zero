@@ -248,7 +248,7 @@ private struct StatusLine: View {
         let h = store.health
         if !store.driverInstalled { return .message("Missing driver", alert: true) }
         if let err = store.lastError {
-            return .message(err.lowercased().contains("busy") ? "Driver busy" : "Audio error", alert: true)
+            return .message(HeaderErrorPolicy.label(err), alert: true)
         }
         if !store.isConsentGranted { return .message("Standby", alert: false) }
         if store.globalBypass { return .message("Bypassed", alert: true) }
@@ -278,11 +278,19 @@ private struct NoticeBand: View {
                     .buttonStyle(GhostButtonStyle(height: 28))
             }
         } else if store.state != nil && !store.isConsentGranted {
-            consent
-        } else if let err = store.effectiveError {
-            band {
-                Text(err).foregroundStyle(Palette.red).fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 0) {
+                // Settings that were reset bring the user back here; say why.
+                if let err = store.lastError { errorBand(err) }
+                consent
             }
+        } else if let err = store.effectiveError {
+            errorBand(err)
+        }
+    }
+
+    private func errorBand(_ err: String) -> some View {
+        band {
+            Text(err).foregroundStyle(Palette.red).fixedSize(horizontal: false, vertical: true)
         }
     }
 
