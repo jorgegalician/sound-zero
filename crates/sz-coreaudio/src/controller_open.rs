@@ -1,7 +1,7 @@
 //! Device handoff and initial graph setup on the control thread.
 use super::{
-    AudioSession, BufferFrames, CoreAudioError, DeviceUid, LiveController, SafetyOffsetFrames,
-    SafetyOffsetTuner, SampleRate, health,
+    AudioSession, BufferFrames, CompiledGraph, CoreAudioError, DeviceUid, LiveController,
+    SafetyOffsetFrames, SafetyOffsetTuner, SampleRate, hardware_input_pairs, health,
 };
 use sz_dsp::safety_for_rate;
 use sz_model::reducer::{Event, reduce};
@@ -17,16 +17,14 @@ impl LiveController {
         self.active_uid = None;
         self.volume_settle.clear();
         self.mute_settle.clear();
-        self.sync_live_plugin_states();
-        self.plugins.clear();
-        let (graph, hw_pairs, meters) =
-            Self::compile_graph(&self.state, &mut self.plugins, sample_rate);
-
+        // Open the device before loading plug-ins. A device that will not open must not reload
+        // every plug-in on each retry, and the real sample rate is only known once it is open.
+        // Until the full graph is published below, the session plays silence.
         let mut sess = AudioSession::start(
             device_uid.as_str(),
             buffer_frames,
-            &hw_pairs,
-            graph,
+            &hardware_input_pairs(&self.state),
+            CompiledGraph::new(sample_rate, 0, false, Vec::new(), Vec::new()),
             !self.state.driver_app_volumes().is_empty(),
         )?;
         sess.update_gains(&self.state);
@@ -34,15 +32,14 @@ impl LiveController {
         self.health.channels = actual_t.output_channel_count;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let actual_sr = SampleRate::clamp(actual_t.sample_rate as u32);
-        if actual_sr == sample_rate {
-            self.meters = meters;
-        } else {
-            self.sync_live_plugin_states();
-            self.plugins.clear();
-            let (rebuilt, _, new_meters) =
-                Self::compile_graph(&self.state, &mut self.plugins, actual_sr);
-            sess.publish_graph(rebuilt);
-            self.meters = new_meters;
+        self.sync_live_plugin_states();
+        self.plugins.clear();
+        let (graph, meters, routes) =
+            Self::compile_graph(&self.state, &mut self.plugins, actual_sr);
+        sess.publish_graph(graph);
+        self.meters = meters;
+        self.routes = routes;
+        if actual_sr != sample_rate {
             let _ = reduce(&self.state, Event::SetSampleRate(actual_sr))
                 .map(|(next, _)| self.state = next);
         }
@@ -79,6 +76,8 @@ impl LiveController {
         let initial_safety = SafetyOffsetFrames::clamp(seeded);
         self.tuner = SafetyOffsetTuner::new(initial_safety, min_safety);
         sess.set_requested_safety(initial_safety.frames());
+        // Shortfalls seen while plug-ins loaded say nothing about this device's timing.
+        let _ = sess.take_shortfall();
         let (main, max) = self.plugins.path_latency(&self.state, self.health.channels);
         self.health.main_latency = main;
         sess.set_plugin_latency(max);

@@ -186,7 +186,8 @@ pub(crate) fn set_route_gain(
     } else {
         out.source_gains.insert(input_id, gain);
     }
-    changed(effects);
+    effects.push(Effect::UpdateRouteGains);
+    effects.push(Effect::PersistState);
     Ok(())
 }
 

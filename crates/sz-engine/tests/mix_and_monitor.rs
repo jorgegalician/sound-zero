@@ -24,6 +24,8 @@ fn sys_input(rate: SampleRate) -> CompiledInput {
 fn route_gain_minus_6db_smoothing_and_fan_out_isolation() {
     let rate = SampleRate::HZ_48000;
     let minus_6 = RouteGain::from_db(-6).map_or(0.0, RouteGain::linear);
+    let feed = RouteFeed::ramped(0, 1.0, minus_6);
+    let target = feed.target();
     let mut graph = CompiledGraph::new(
         rate,
         64,
@@ -35,7 +37,7 @@ fn route_gain_minus_6db_smoothing_and_fan_out_isolation() {
                 channels: ChannelPair::PAIR_1_2,
                 bypassed: false,
                 monitor_mode: MonitorMode::Stereo,
-                feed: OutputFeed::Inputs(vec![RouteFeed::ramped(0, 1.0, minus_6)]),
+                feed: OutputFeed::Inputs(vec![feed]),
                 chain: Vec::new(),
                 meter: StereoMeterState::new(rate),
                 atomic_meter: None,
@@ -82,7 +84,7 @@ fn route_gain_minus_6db_smoothing_and_fan_out_isolation() {
     );
 
     // Mute silences Main cleanly while Analyzer stays at 0.8; -60 dB is audible (0.001).
-    graph.set_route_target_gain(0, 0, RouteGain::Muted.linear());
+    target.set(RouteGain::Muted.linear());
     for _ in 0..8 {
         graph.process_block_rt(&src, &src, &[], &mut [&mut l1, &mut r1, &mut l2, &mut r2]);
     }
@@ -90,7 +92,7 @@ fn route_gain_minus_6db_smoothing_and_fan_out_isolation() {
     assert!(l2.iter().chain(&r2).all(|&x| (x - 0.8).abs() < 1e-6));
 
     let floor = RouteGain::from_db(-60).map_or(0.0, RouteGain::linear);
-    graph.set_route_target_gain(0, 0, floor);
+    target.set(floor);
     for _ in 0..8 {
         graph.process_block_rt(&src, &src, &[], &mut [&mut l1, &mut r1, &mut l2, &mut r2]);
     }

@@ -7,6 +7,15 @@ use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::volume::VolumeScalar;
 use sz_model::reducer::{Effect, reduce};
 
+/// Commands a slider sends on every step while dragging. They skip plug-in state capture, and
+/// `dispatch` saves once the drag settles instead of on every step.
+pub(crate) fn is_slider_drag(cmd: &UiCommand) -> bool {
+    matches!(
+        cmd,
+        UiCommand::SetAppVolume { .. } | UiCommand::SetRouteGain { .. }
+    )
+}
+
 pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Result<(), String> {
     match cmd {
         UiCommand::HandleSleep => {
@@ -40,8 +49,8 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         _ => {}
     }
 
-    let volume_drag = matches!(cmd, UiCommand::SetAppVolume { .. });
-    if !volume_drag {
+    let slider_drag = is_slider_drag(&cmd);
+    if !slider_drag {
         ctrl.sync_live_plugin_states();
     }
     let claim_override = match cmd {
@@ -68,14 +77,18 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         if ctrl.active_device_uid() != state.selected_device_uid.as_ref() {
             ctrl.reconcile_now().map_err(|e| format!("{e:?}"))?;
         }
-    } else if claim_override.is_some() || effects.iter().any(|e| *e != Effect::PersistState) {
+    } else if claim_override.is_some()
+        || effects
+            .iter()
+            .any(|e| !matches!(e, Effect::PersistState | Effect::UpdateRouteGains))
+    {
         ctrl.set_state(state, claim_override)
             .map_err(|e| format!("{e:?}"))?;
     } else {
-        // App levels, stars and presets: no graph rebuild (a volume drag sends many of these).
+        // App levels, route gains, stars and presets: no graph rebuild.
         ctrl.set_state_without_rebuild(state);
     }
-    if volume_drag {
+    if slider_drag {
         Ok(())
     } else {
         persist_state(ctrl.data_dir(), ctrl.state())
@@ -205,6 +218,30 @@ mod tests {
         assert!(
             ctrl.state().muted_apps.is_empty(),
             "moving the slider unmutes"
+        );
+    }
+
+    #[test]
+    fn route_gain_steps_update_state_without_writing_it_each_time() {
+        let tmp = std::env::temp_dir().join(format!("sound-zero-cmd-gain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut ctrl = LiveController::new_with_data_dir(AppState::initial(), false, tmp.clone());
+        for db in [-3, -6, -9] {
+            let raw = format!(
+                r#"{{"cmd":"SetRouteGain","output_id":"primary","input_id":"system","gain":{{"db":{db}}}}}"#
+            );
+            let cmd = serde_json::from_str::<UiCommand>(&raw).map_err(|e| e.to_string());
+            assert_eq!(cmd.and_then(|c| apply_ui_command(&mut ctrl, c)), Ok(()));
+        }
+        let gain = ctrl
+            .state()
+            .outputs
+            .first()
+            .and_then(|o| o.route_gain(&sz_model::InputId::system()));
+        assert_eq!(gain, sz_protocol::RouteGain::from_db(-9).ok());
+        assert!(
+            !tmp.join("state.json").exists(),
+            "dispatch saves once, after the drag"
         );
     }
 

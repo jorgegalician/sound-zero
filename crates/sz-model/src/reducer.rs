@@ -144,6 +144,8 @@ pub enum Event {
 pub enum Effect {
     RetrySelectedDevice,
     RebuildAudioGraph,
+    /// Only route gains moved: the running graph takes them live, no rebuild (D32).
+    UpdateRouteGains,
     ClaimSystemOutput,
     PersistState,
     ReconnectDriver,

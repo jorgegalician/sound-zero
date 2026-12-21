@@ -7,8 +7,10 @@ use crate::plugin_pool::PluginPool;
 use std::sync::Arc;
 use sz_dsp::StereoMeterState;
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
-use sz_engine::{CompiledGraph, CompiledInput, CompiledOutput, InputSource, OutputFeed, RouteFeed};
-use sz_model::{AppState, ChainOwner, InputKind};
+use sz_engine::{
+    CompiledGraph, CompiledInput, CompiledOutput, InputSource, OutputFeed, RouteFeed, RouteTarget,
+};
+use sz_model::{AppState, ChainOwner, InputId, InputKind, OutputId};
 use sz_protocol::{ChannelPair, RouteGain, SampleRate};
 
 /// Live meter handle for one input or output node, keyed by the node's id.
@@ -34,6 +36,28 @@ impl NodeMeter {
     }
 }
 
+/// Live gain control for one connection in the running graph.
+#[derive(Debug)]
+pub struct RouteControl {
+    output: OutputId,
+    input: InputId,
+    target: RouteTarget,
+}
+
+impl RouteControl {
+    /// Sends the gain `state` asks for to the Audio thread, which ramps to it over ~5 ms.
+    pub fn apply(&self, state: &AppState) {
+        if let Some(gain) = state
+            .outputs
+            .iter()
+            .find(|o| o.id == self.output)
+            .and_then(|o| o.route_gain(&self.input))
+        {
+            self.target.set(gain.linear());
+        }
+    }
+}
+
 /// One node's levels since the previous read.
 #[derive(Debug, Clone)]
 pub struct NodeMeterReading {
@@ -41,13 +65,13 @@ pub struct NodeMeterReading {
     pub reading: OutputMeterReading,
 }
 
-/// Compiles desired `AppState` into an immutable RT `CompiledGraph`, the hardware input pairs
-/// the IO layer must capture, and one meter per input and output node.
+/// Compiles desired `AppState` into an immutable RT `CompiledGraph`, one meter per
+/// input and output node, and one live gain control per connection.
 pub fn compile_graph(
     state: &AppState,
     pool: &mut PluginPool,
     rate: SampleRate,
-) -> (CompiledGraph, Vec<ChannelPair>, Vec<NodeMeter>) {
+) -> (CompiledGraph, Vec<NodeMeter>, Vec<RouteControl>) {
     compile_graph_transition(None, state, pool, rate)
 }
 
@@ -58,9 +82,9 @@ pub fn compile_graph_transition(
     state: &AppState,
     pool: &mut PluginPool,
     rate: SampleRate,
-) -> (CompiledGraph, Vec<ChannelPair>, Vec<NodeMeter>) {
+) -> (CompiledGraph, Vec<NodeMeter>, Vec<RouteControl>) {
     pool.clear_load_error();
-    let hw_pairs = hardware_input_pairs(state);
+    let mut routes = Vec::new();
     let mut meters = Vec::with_capacity(state.inputs.len() + state.outputs.len());
     let mut owners = Vec::with_capacity(meters.capacity());
     let mut meter_for = |id: &str, channels: ChannelPair| {
@@ -116,7 +140,13 @@ pub fn compile_graph_transition(
                             .filter(|po| !po.mirror_primary)
                             .and_then(|po| po.route_gain(src))
                             .map_or(target, RouteGain::linear);
-                        Some(RouteFeed::ramped(idx, start, target))
+                        let feed = RouteFeed::ramped(idx, start, target);
+                        routes.push(RouteControl {
+                            output: out.id.clone(),
+                            input: src.clone(),
+                            target: feed.target(),
+                        });
+                        Some(feed)
                     })
                     .collect(),
             )
@@ -137,7 +167,7 @@ pub fn compile_graph_transition(
 
     pool.retain_owners(&owners);
     let graph = CompiledGraph::new(rate, 4096, state.global_bypass, inputs, outputs);
-    (graph, hw_pairs, meters)
+    (graph, meters, routes)
 }
 
 pub fn hardware_input_pairs(state: &AppState) -> Vec<ChannelPair> {

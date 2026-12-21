@@ -9,7 +9,7 @@ mod loudness;
 pub mod meters;
 pub mod mix;
 use loudness::Loudness;
-pub use mix::RouteFeed;
+pub use mix::{RouteFeed, RouteTarget};
 
 use crate::meters::AtomicOutputMeter;
 use std::sync::Arc;
@@ -73,7 +73,7 @@ impl core::fmt::Debug for CompiledInput {
 }
 
 /// What an output plays before its own chain.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub enum OutputFeed {
     /// Weighted sum of these processed inputs (each with its own smoothed gain, D21).
     Inputs(Vec<RouteFeed>),
@@ -210,19 +210,6 @@ impl CompiledGraph {
         }
     }
 
-    /// Updates a connected route's target gain in-place (smoothed over ~5 ms in `process_block_rt`).
-    pub fn set_route_target_gain(&mut self, output_idx: usize, input_idx: usize, target_gain: f32) {
-        if let Some(out) = self.outputs.get_mut(output_idx)
-            && let OutputFeed::Inputs(routes) = &mut out.feed
-        {
-            for r in routes {
-                if r.input_index == input_idx {
-                    r.target_gain = target_gain.clamp(0.0, 1.0);
-                }
-            }
-        }
-    }
-
     /// Real-time audio callback step.
     /// 1. Each input captures its source (system loopback or a hardware pair) and runs its own
     ///    chain unless bypassed. 2. Each output sums its inputs (or copies the first output's
@@ -279,7 +266,7 @@ impl CompiledGraph {
         let mirror_needed = self
             .outputs
             .iter()
-            .any(|o| o.feed == OutputFeed::MirrorFirst);
+            .any(|o| matches!(o.feed, OutputFeed::MirrorFirst));
         let mut main = ChannelPair::PAIR_1_2;
 
         for ((idx, out), level) in self.outputs.iter_mut().enumerate().zip(levels) {

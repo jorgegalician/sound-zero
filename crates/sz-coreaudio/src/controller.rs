@@ -3,7 +3,7 @@
 //! `PluginPool` (live AU/VST3 instances & editor windows), and `AudioSession`.
 //! Thread: Main thread only (single writer of state, Invariant I6).
 
-use crate::graph_compiler::{NodeMeter, NodeMeterReading};
+use crate::graph_compiler::{NodeMeter, NodeMeterReading, RouteControl};
 use crate::graph_compiler::{format_controller_error, hardware_input_pairs};
 use crate::plugin_pool::{PluginPool, app_support_dir};
 use crate::{
@@ -18,7 +18,7 @@ use sz_engine::CompiledGraph;
 use sz_model::reconciler::{ReconcileAction, reconcile};
 
 use sz_model::{AppState, DeviceUid};
-use sz_protocol::{BufferFrames, ChannelPair, SafetyOffsetFrames, SampleRate};
+use sz_protocol::{BufferFrames, SafetyOffsetFrames, SampleRate};
 
 #[derive(Debug, Clone)]
 pub struct ControllerSnapshot {
@@ -40,6 +40,7 @@ pub struct LiveController {
     claim_output: bool,
     restore: [u32; 2],
     meters: Vec<NodeMeter>,
+    routes: Vec<RouteControl>,
     plugins: PluginPool,
     tuner: SafetyOffsetTuner,
     last_callbacks: u64,
@@ -47,6 +48,7 @@ pub struct LiveController {
     incidents: incidents::IncidentHistory,
     last_error: Option<String>,
     last_reconcile_attempt: Option<Instant>,
+    retry: retry::RetryBackoff,
     sleeping: bool,
     volume_settle: crate::volume::VolumeSettle,
     mute_settle: crate::volume::MuteSettle,
@@ -72,6 +74,7 @@ impl LiveController {
             claim_output,
             restore: [0; 2],
             meters: Vec::new(),
+            routes: Vec::new(),
             plugins: PluginPool::with_data_dir(data_dir),
             tuner: SafetyOffsetTuner::new(initial, min_safety),
             last_callbacks: 0,
@@ -79,6 +82,7 @@ impl LiveController {
             incidents: incidents::IncidentHistory::default(),
             last_error: None,
             last_reconcile_attempt: None,
+            retry: retry::RetryBackoff::default(),
             sleeping: false,
             volume_settle: crate::volume::VolumeSettle::default(),
             mute_settle: crate::volume::MuteSettle::default(),
@@ -113,6 +117,7 @@ impl LiveController {
     pub fn handle_wake(&mut self) {
         self.sleeping = false;
         self.last_reconcile_attempt = None;
+        self.retry.record(true);
         let _ = self.reconcile_now();
     }
 
@@ -151,7 +156,7 @@ impl LiveController {
             let t = sess.telemetry();
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let rate = SampleRate::clamp(t.sample_rate as u32);
-            let (graph, _, meters) = crate::graph_compiler::compile_graph_transition(
+            let (graph, meters, routes) = crate::graph_compiler::compile_graph_transition(
                 Some(&prev_state),
                 &self.state,
                 &mut self.plugins,
@@ -162,6 +167,7 @@ impl LiveController {
             sess.set_plugin_latency(max);
             sess.publish_graph(graph);
             self.meters = meters;
+            self.routes = routes;
         }
         Ok(())
     }
@@ -171,7 +177,7 @@ impl LiveController {
         state: &AppState,
         pool: &mut PluginPool,
         rate: SampleRate,
-    ) -> (CompiledGraph, Vec<ChannelPair>, Vec<NodeMeter>) {
+    ) -> (CompiledGraph, Vec<NodeMeter>, Vec<RouteControl>) {
         crate::graph_compiler::compile_graph(state, pool, rate)
     }
 
@@ -195,7 +201,10 @@ impl LiveController {
                     sample_rate,
                     buffer_frames,
                 } => {
-                    self.open_device(&device_uid, sample_rate, buffer_frames, &devices)?;
+                    let opened =
+                        self.open_device(&device_uid, sample_rate, buffer_frames, &devices);
+                    self.retry.record(opened.is_ok());
+                    opened?;
                     log.push(format!("opened {}", device_uid.as_str()));
                 }
                 ReconcileAction::StopHardwareDevice => {
@@ -226,35 +235,13 @@ impl LiveController {
         Ok(log)
     }
 
-    // A headset can regain stereo without a device-list event. Stream listeners
-    // follow the active fallback, so probe only the pending UID at the retry cadence.
-    fn retry_due(&mut self, now: Instant, stereo: impl FnOnce(&str) -> bool) -> bool {
-        if self.sleeping
-            || self.state.consent != sz_model::ConsentState::Granted
-            || self
-                .last_reconcile_attempt
-                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(1))
-        {
-            return false;
-        }
-        let Some(active) = &self.active_uid else {
-            return true;
-        };
-        let Some(selected) = &self.state.selected_device_uid else {
-            return false;
-        };
-        if active == selected {
-            return false;
-        }
-        self.last_reconcile_attempt = Some(now);
-        stereo(selected.as_str())
-    }
-
     /// Periodic Main-thread tick: handles hardware unplug, rate changes, `coreaudiod` restarts,
     /// adaptive safety-offset tuning, and returns live telemetry + per-output peak/LUFS meters.
     pub fn tick(&mut self) -> ControllerSnapshot {
         let mut events_log = Vec::new();
         let mut tuning = None;
+        self.retry
+            .note_devices(crate::devices::device_list_generation());
         let mut needs_reconcile = self.retry_due(Instant::now(), |uid| {
             crate::devices::output_for_uid(uid).is_ok_and(|(_, channels)| channels >= 2)
         });
@@ -323,8 +310,11 @@ impl LiveController {
                 }
                 Err(e) => {
                     let msg = format_controller_error(&e);
-                    self.last_error = Some(msg.clone());
-                    events_log.push(msg);
+                    // A device that keeps failing is one event, not one per retry.
+                    if self.last_error.as_ref() != Some(&msg) {
+                        events_log.push(msg.clone());
+                    }
+                    self.last_error = Some(msg);
                 }
             }
         } else if self.session.is_some() {
@@ -357,6 +347,8 @@ mod health;
 pub mod incidents;
 #[path = "controller_open.rs"]
 mod open;
+#[path = "controller_retry.rs"]
+mod retry;
 #[path = "controller_volume.rs"]
 mod volume_keys;
 #[path = "controller_world.rs"]

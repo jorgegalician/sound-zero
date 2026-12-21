@@ -25,7 +25,8 @@ fn route_gain_mute_disconnect_mirror_monitor_and_default_clear() -> Result<(), D
         },
     )?;
     let minus_six = RouteGain::from_db(-6).map_err(|_| DomainError::EmptyIdentifier("gain"))?;
-    (state, _) = reduce(
+    let effects;
+    (state, effects) = reduce(
         &state,
         Event::SetRouteGain {
             output_id: OutputId::primary(),
@@ -33,6 +34,11 @@ fn route_gain_mute_disconnect_mirror_monitor_and_default_clear() -> Result<(), D
             gain: minus_six,
         },
     )?;
+    assert_eq!(
+        effects,
+        [Effect::UpdateRouteGains, Effect::PersistState],
+        "a gain change never rebuilds the graph"
+    );
     assert_eq!(
         state.outputs.first().and_then(|o| o.route_gain(&synth)),
         Some(minus_six)

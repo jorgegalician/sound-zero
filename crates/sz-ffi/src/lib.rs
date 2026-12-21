@@ -148,12 +148,12 @@ pub(crate) fn full_tick_json(a: &mut SzApp) -> Option<String> {
 }
 
 pub(crate) fn dispatch(a: &mut SzApp, cmd: UiCommand) -> Result<(), String> {
-    let volume = matches!(cmd, UiCommand::SetAppVolume { .. });
+    let slider_drag = commands::is_slider_drag(&cmd);
     let result = apply_ui_command(&mut a.controller, cmd);
     if result.is_ok() {
         a.ui_sync.revision = a.ui_sync.revision.max(1).saturating_add(1);
     }
-    if volume && result.is_ok() {
+    if slider_drag && result.is_ok() {
         a.ui_sync.pending_save = Some(std::time::Instant::now());
     }
     if let Err(ref err) = result {

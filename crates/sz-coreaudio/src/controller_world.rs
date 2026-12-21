@@ -46,13 +46,16 @@ impl LiveController {
         cloned
     }
 
-    /// Replaces desired state for changes the reducer marks persist-only (app levels, mutes,
-    /// stars, presets): the running graph already matches, and the worker receives changed app gains immediately.
+    /// Replaces desired state for changes that need no graph rebuild: app levels, mutes, stars,
+    /// presets and route gains. The gain worker and the running graph receive new gains at once.
     pub fn set_state_without_rebuild(&mut self, next: AppState) {
         if next.driver_app_volumes() != self.state.driver_app_volumes()
             && let Some(sess) = self.session.as_mut()
         {
             sess.update_gains(&next);
+        }
+        for route in &self.routes {
+            route.apply(&next);
         }
         self.state = next;
     }
