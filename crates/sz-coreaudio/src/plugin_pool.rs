@@ -24,6 +24,13 @@ struct LiveSlot {
     last_applied_state: Option<String>,
 }
 
+impl LiveSlot {
+    /// Whether `slot` still describes this instance, rather than settings loaded over it since.
+    fn matches_state(&self, slot: &PluginSlot) -> bool {
+        slot.state_b64.is_none() || slot.state_b64 == self.last_applied_state
+    }
+}
+
 /// Retains live `Arc<HostedPlugin>` instances across wait-free graph rebuilds so open
 /// native editor windows stay alive and glitch-free while routing/bypass/order changes.
 #[derive(Debug)]
@@ -96,18 +103,15 @@ impl PluginPool {
             // Never call `set_state_bytes` on a live `Arc<HostedPlugin>` while the RT audio thread
             // may be running `process_rt`: only reuse an existing instance when its state is
             // unchanged; otherwise open a fresh configured instance and swap via `TripleBuffer`.
-            let state_compatible = |existing: &LiveSlot| {
-                slot.state_b64.is_none() || slot.state_b64 == existing.last_applied_state
-            };
             let matched_pos = prev_for_out
                 .iter()
                 .position(|(pi, pid, ex)| {
-                    *pi == idx && *pid == slot.plugin_id && state_compatible(ex)
+                    *pi == idx && *pid == slot.plugin_id && ex.matches_state(slot)
                 })
                 .or_else(|| {
                     prev_for_out
                         .iter()
-                        .position(|(_, pid, ex)| *pid == slot.plugin_id && state_compatible(ex))
+                        .position(|(_, pid, ex)| *pid == slot.plugin_id && ex.matches_state(slot))
                 });
             let entry_opt = if let Some(pos) = matched_pos {
                 let (_, _, existing) = prev_for_out.swap_remove(pos);
@@ -247,11 +251,17 @@ impl PluginPool {
             })
     }
 
-    pub fn capture_state_hex(&self, owner: &ChainOwner, slot_index: usize) -> Option<String> {
-        let (_, entry) = self
-            .live
-            .iter()
-            .find(|((oid, idx, _), _)| oid == owner && *idx == slot_index)?;
+    /// The current settings of the plug-in running in `slot`. `None` when the instance at that
+    /// position is another plug-in, or `slot` was given other settings (a preset) that it has not
+    /// loaded yet: capturing then would overwrite the user's choice with the old sound (D35).
+    pub fn capture_state_hex(
+        &self,
+        owner: &ChainOwner,
+        slot_index: usize,
+        slot: &PluginSlot,
+    ) -> Option<String> {
+        let key = (owner.clone(), slot_index, slot.plugin_id.clone());
+        let entry = self.live.get(&key).filter(|e| e.matches_state(slot))?;
         let _guard = SafeLoadGuard::enter(&self.data_dir, &entry.plugin.descriptor().id);
         entry.plugin.get_state_bytes().map(|b| encode_hex(&b))
     }
@@ -260,15 +270,11 @@ impl PluginPool {
         &mut self,
         owner: &ChainOwner,
         slot_index: usize,
+        slot: &PluginSlot,
     ) -> Option<String> {
-        let data_dir = self.data_dir.clone();
-        let (_, entry) = self
-            .live
-            .iter_mut()
-            .find(|((oid, idx, _), _)| oid == owner && *idx == slot_index)?;
-        let _guard = SafeLoadGuard::enter(&data_dir, &entry.plugin.descriptor().id);
-        let hex = entry.plugin.get_state_bytes().map(|b| encode_hex(&b))?;
-        entry.last_applied_state = Some(hex.clone());
+        let hex = self.capture_state_hex(owner, slot_index, slot)?;
+        let key = (owner.clone(), slot_index, slot.plugin_id.clone());
+        self.live.get_mut(&key)?.last_applied_state = Some(hex.clone());
         Some(hex)
     }
 }

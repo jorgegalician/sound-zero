@@ -113,3 +113,21 @@ fn launch_reports_the_damage_until_the_panel_closes() -> Res {
     let _ = fs::remove_dir_all(&d);
     Ok(())
 }
+
+#[test]
+fn change_is_saved_even_when_the_output_does_not_open() -> Res {
+    let d = dir("open-fails")?;
+    let ctrl = sz_coreaudio::controller::LiveController::new_with_data_dir(
+        with_buffer(BufferFrames::F256),
+        false,
+        d.clone(),
+    );
+    let failed = Err(sz_coreaudio::CoreAudioError::DeviceNotFound);
+    assert_eq!(
+        crate::commands::save_then_report(&ctrl, false, failed),
+        Err("Selected audio device is not connected.".to_owned())
+    );
+    assert_eq!(load_or_recover(&d).0.buffer_frames, BufferFrames::F256);
+    let _ = fs::remove_dir_all(&d);
+    Ok(())
+}

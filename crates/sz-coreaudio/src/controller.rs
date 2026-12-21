@@ -3,8 +3,8 @@
 //! `PluginPool` (live AU/VST3 instances & editor windows), and `AudioSession`.
 //! Thread: Main thread only (single writer of state, Invariant I6).
 
+use crate::graph_compiler::hardware_input_pairs;
 use crate::graph_compiler::{NodeMeter, NodeMeterReading, RouteControl};
-use crate::graph_compiler::{format_controller_error, hardware_input_pairs};
 use crate::plugin_pool::{PluginPool, app_support_dir};
 use crate::{
     AudioSession, CoreAudioError, SessionTelemetry, WORLD_EVT_DEFAULT_CHANGED,
@@ -126,6 +126,7 @@ impl LiveController {
 
     /// Replaces desired `AppState` and either hot-swaps the RT `CompiledGraph` wait-free
     /// (preserving open AU/VST3 editor windows!) or reconciles hardware when device/buffer/inputs changed.
+    /// `next` is kept even when this fails: it is what the user wants, and `tick` keeps retrying.
     pub fn set_state(
         &mut self,
         next: AppState,
@@ -206,7 +207,7 @@ impl LiveController {
                 } => {
                     let opened =
                         self.open_device(&device_uid, sample_rate, buffer_frames, &devices);
-                    self.retry.record(opened.is_ok());
+                    self.record_open(&opened);
                     opened?;
                     log.push(format!("opened {}", device_uid.as_str()));
                 }
@@ -306,19 +307,12 @@ impl LiveController {
         }
 
         if needs_reconcile {
+            let before = self.last_error.take();
             match self.reconcile_now() {
-                Ok(mut l) => {
-                    self.last_error = None;
-                    events_log.append(&mut l);
-                }
-                Err(e) => {
-                    let msg = format_controller_error(&e);
-                    // A device that keeps failing is one event, not one per retry.
-                    if self.last_error.as_ref() != Some(&msg) {
-                        events_log.push(msg.clone());
-                    }
-                    self.last_error = Some(msg);
-                }
+                Ok(mut l) => events_log.append(&mut l),
+                // A device that keeps failing is one event, not one per retry.
+                Err(_) if self.last_error == before => {}
+                Err(_) => events_log.extend(self.last_error.clone()),
             }
         } else if self.session.is_some() {
             self.last_error = None;

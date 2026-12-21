@@ -152,9 +152,8 @@ pub(crate) fn dispatch(a: &mut SzApp, cmd: UiCommand) -> Result<(), String> {
     let slider_drag = commands::is_slider_drag(&cmd);
     let panel_closed = matches!(cmd, UiCommand::PersistLiveState);
     let result = apply_ui_command(&mut a.controller, cmd);
-    if result.is_ok() {
-        a.ui_sync.revision = a.ui_sync.revision.max(1).saturating_add(1);
-    }
+    // A failed command can still have changed the state (the output did not open).
+    a.ui_sync.revision = a.ui_sync.revision.max(1).saturating_add(1);
     if slider_drag && result.is_ok() {
         a.ui_sync.pending_save = Some(std::time::Instant::now());
     }
@@ -162,11 +161,12 @@ pub(crate) fn dispatch(a: &mut SzApp, cmd: UiCommand) -> Result<(), String> {
         // The user has seen any storage message, and saving works.
         a.ui_sync.storage_error = None;
     }
-    if let Err(ref err) = result {
-        a.ui_sync.command_error = Some(err.clone());
-    } else {
-        a.ui_sync.command_error = None;
-    }
+    // The controller reports an output that will not open itself, and only until a retry works.
+    a.ui_sync.command_error = result
+        .as_ref()
+        .err()
+        .filter(|e| a.controller.output_error() != Some(e.as_str()))
+        .cloned();
     result
 }
 

@@ -2,6 +2,8 @@
 //! Thread: Main thread only.
 
 use super::LiveController;
+use crate::CoreAudioError;
+use crate::graph_compiler::format_controller_error;
 use std::time::{Duration, Instant};
 
 /// Doubles the wait after each failed open (1, 2, 4, 8 s): an attempt can block Main for seconds
@@ -34,6 +36,18 @@ impl RetryBackoff {
 }
 
 impl LiveController {
+    /// Every attempt to open the output ends here, whether a command or a retry started it, so the
+    /// error shows while the output is down and goes away as soon as a retry succeeds.
+    pub(super) fn record_open(&mut self, opened: &Result<(), CoreAudioError>) {
+        self.retry.record(opened.is_ok());
+        self.last_error = opened.as_ref().err().map(format_controller_error);
+    }
+
+    /// Why the output is not open, if the last attempt failed.
+    pub fn output_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
     // A headset can regain stereo without a device-list event. Stream listeners
     // follow the active fallback, so probe only the pending UID at the retry cadence.
     pub(super) fn retry_due(&mut self, now: Instant, stereo: impl FnOnce(&str) -> bool) -> bool {
@@ -119,6 +133,10 @@ mod tests {
             ctrl.open_device(&missing, rate, BufferFrames::F64, &[]),
             Err(crate::CoreAudioError::DeviceNotFound)
         );
+        ctrl.record_open(&Err(CoreAudioError::DeviceNotFound));
+        assert!(ctrl.output_error().is_some());
+        ctrl.record_open(&Ok(()));
+        assert_eq!(ctrl.output_error(), None, "a successful retry clears it");
         let after = live(&ctrl.plugins);
         assert!(
             before.zip(after).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)),

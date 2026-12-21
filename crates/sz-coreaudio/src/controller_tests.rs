@@ -74,7 +74,7 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
 
     // Capture two distinct preset states: 20 kHz (open) vs 200 Hz (attenuates 4 kHz).
     assert!(live_arc.set_au_param(0, 20_000.0));
-    let Some(open_hex) = pool.capture_and_sync_state_hex(&primary, 0) else {
+    let Some(open_hex) = pool.capture_and_sync_state_hex(&primary, 0, &initial_slot) else {
         return;
     };
     let open_peak = measure_chain_peak(&mut chain, 4_000.0, 32);
@@ -84,7 +84,7 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
     );
 
     assert!(live_arc.set_au_param(0, 200.0));
-    let Some(filtered_hex) = pool.capture_and_sync_state_hex(&primary, 0) else {
+    let Some(filtered_hex) = pool.capture_and_sync_state_hex(&primary, 0, &initial_slot) else {
         return;
     };
     assert_ne!(open_hex, filtered_hex);
@@ -266,4 +266,61 @@ fn fallback_waits_for_stereo_without_a_device_list_event() -> Result<(), sz_mode
     ctrl.sleeping = true;
     assert!(!ctrl.retry_due(now + Duration::from_secs(3), |_| true));
     Ok(())
+}
+
+/// Loading a preset that also changes the device or buffer replaces the desired chain while the old
+/// plug-ins are still open, then captures live settings before reopening (D35).
+#[test]
+fn live_settings_are_never_captured_into_a_slot_they_do_not_belong_to() {
+    let Some(slot) = find_apple_lowpass_slot(None) else {
+        return;
+    };
+    let mut state = AppState::initial();
+    if let Some(out) = state.outputs.first_mut() {
+        out.chain.push(slot);
+    }
+    let data_dir = temp_data_dir("foreign-capture");
+    let mut ctrl = LiveController::new_with_data_dir(state, false, data_dir.clone());
+    let primary = ChainOwner::Output(OutputId::primary());
+    let _ = LiveController::compile_graph(&ctrl.state, &mut ctrl.plugins, SampleRate::HZ_48000);
+    let Some(live) = ctrl.plugins.get_live(&primary, 0) else {
+        return;
+    };
+    let first = |ctrl: &LiveController| {
+        ctrl.state
+            .outputs
+            .first()
+            .and_then(|o| o.chain.first())
+            .cloned()
+    };
+    assert!(live.set_au_param(0, 20_000.0));
+    ctrl.sync_live_plugin_states();
+    let preset = first(&ctrl);
+    assert!(live.set_au_param(0, 200.0));
+    ctrl.sync_live_plugin_states();
+    assert_ne!(
+        first(&ctrl),
+        preset,
+        "edits to the slot's own plug-in are captured"
+    );
+
+    let mut other = preset.clone();
+    if let Some(slot) = other.as_mut() {
+        slot.plugin_id = "au:other:plug:in".to_owned();
+        slot.state_b64 = None;
+    }
+    for wanted in [preset, other] {
+        if let Some(out) = ctrl.state.outputs.first_mut() {
+            out.chain = wanted.iter().cloned().collect();
+        }
+        ctrl.sync_live_plugin_states();
+        assert_eq!(first(&ctrl), wanted);
+        let saved = ctrl.snapshot_state_with_live_plugins();
+        assert_eq!(
+            saved.outputs.first().and_then(|o| o.chain.first()),
+            wanted.as_ref()
+        );
+    }
+    drop(ctrl);
+    let _ = std::fs::remove_dir_all(&data_dir);
 }

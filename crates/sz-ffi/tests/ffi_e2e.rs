@@ -214,7 +214,7 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
     //    drop the old PluginPool completely, and prove the 200 Hz lowpass curve survives restart!
     if let Some(slot) = state.outputs.first_mut().and_then(|o| o.chain.first_mut()) {
         slot.status = PluginSlotStatus::Healthy;
-        slot.state_b64 = pool.capture_state_hex(&ChainOwner::Output(OutputId::primary()), 0);
+        slot.state_b64 = pool.capture_state_hex(&ChainOwner::Output(OutputId::primary()), 0, slot);
         assert!(
             slot.state_b64.as_ref().is_some_and(|h| !h.is_empty()),
             "must capture non-empty hex state from live plug-in"

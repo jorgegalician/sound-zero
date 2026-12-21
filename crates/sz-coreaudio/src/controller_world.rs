@@ -26,7 +26,7 @@ impl LiveController {
     pub fn sync_live_plugin_states(&mut self) {
         for (owner, chain) in self.state.chains_mut() {
             for (idx, slot) in chain.iter_mut().enumerate() {
-                if let Some(hex) = self.plugins.capture_and_sync_state_hex(&owner, idx) {
+                if let Some(hex) = self.plugins.capture_and_sync_state_hex(&owner, idx, slot) {
                     slot.state_b64 = Some(hex);
                 }
             }
@@ -38,7 +38,7 @@ impl LiveController {
         let mut cloned = self.state.clone();
         for (owner, chain) in cloned.chains_mut() {
             for (idx, slot) in chain.iter_mut().enumerate() {
-                if let Some(hex) = self.plugins.capture_state_hex(&owner, idx) {
+                if let Some(hex) = self.plugins.capture_state_hex(&owner, idx, slot) {
                     slot.state_b64 = Some(hex);
                 }
             }

@@ -4,7 +4,9 @@
 use crate::command_events::{events_for, format_domain_error};
 use crate::schema::UiCommand;
 use crate::settings_file::persist_state;
+use sz_coreaudio::CoreAudioError;
 use sz_coreaudio::controller::LiveController;
+use sz_coreaudio::graph_compiler::format_controller_error;
 use sz_coreaudio::volume::VolumeScalar;
 use sz_model::reducer::{Effect, reduce};
 
@@ -73,27 +75,36 @@ pub(crate) fn apply_ui_command(ctrl: &mut LiveController, cmd: UiCommand) -> Res
         effects.extend(fx);
     }
     let Some(state) = state else { return Ok(()) };
+    let mut opened = Ok(());
     if effects == [Effect::RetrySelectedDevice] {
         // A saved preference can still be playing through its fallback.
         if ctrl.active_device_uid() != state.selected_device_uid.as_ref() {
-            ctrl.reconcile_now().map_err(|e| format!("{e:?}"))?;
+            opened = ctrl.reconcile_now().map(|_| ());
         }
     } else if claim_override.is_some()
         || effects
             .iter()
             .any(|e| !matches!(e, Effect::PersistState | Effect::UpdateRouteGains))
     {
-        ctrl.set_state(state, claim_override)
-            .map_err(|e| format!("{e:?}"))?;
+        opened = ctrl.set_state(state, claim_override);
     } else {
         // App levels, route gains, stars and presets: no graph rebuild.
         ctrl.set_state_without_rebuild(state);
     }
-    if slider_drag {
-        Ok(())
-    } else {
-        persist_state(ctrl.data_dir(), ctrl.state())
+    save_then_report(ctrl, slider_drag, opened)
+}
+
+/// The change is already in effect here, even when the output did not open: the app shows it and
+/// the controller keeps retrying it. So it is always saved, and only then is the failure reported.
+pub(crate) fn save_then_report(
+    ctrl: &LiveController,
+    slider_drag: bool,
+    opened: Result<(), CoreAudioError>,
+) -> Result<(), String> {
+    if !slider_drag {
+        persist_state(ctrl.data_dir(), ctrl.state())?;
     }
+    opened.map_err(|e| format_controller_error(&e))
 }
 
 /// The device whose volume the UI shows: the running one, else the selection.
