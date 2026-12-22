@@ -3,9 +3,29 @@ use super::{
     AudioSession, BufferFrames, CompiledGraph, CoreAudioError, DeviceUid, LiveController,
     SafetyOffsetFrames, SafetyOffsetTuner, SampleRate, hardware_input_pairs, health,
 };
+use crate::graph_compiler::compile_graph_transition;
 use sz_dsp::safety_for_rate;
+use sz_model::AppState;
 use sz_model::reducer::{Event, reduce};
 impl LiveController {
+    /// Rebuilds the graph from the desired state and hands it to the running session, if any.
+    /// Route gains ramp from those in `previous`.
+    pub(super) fn publish_graph(&mut self, previous: Option<&AppState>) {
+        let Some(sess) = &mut self.session else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let rate = SampleRate::clamp(sess.telemetry().sample_rate as u32);
+        let (graph, meters, routes) =
+            compile_graph_transition(previous, &self.state, &mut self.plugins, rate);
+        let (main, max) = self.plugins.path_latency(&self.state, self.health.channels);
+        self.health.main_latency = main;
+        sess.set_plugin_latency(max);
+        sess.publish_graph(graph);
+        self.meters = meters;
+        self.routes = routes;
+    }
+
     pub(super) fn open_device(
         &mut self,
         device_uid: &DeviceUid,

@@ -83,7 +83,7 @@ pub fn compile_graph_transition(
     pool: &mut PluginPool,
     rate: SampleRate,
 ) -> (CompiledGraph, Vec<NodeMeter>, Vec<RouteControl>) {
-    pool.clear_load_error();
+    pool.begin_build();
     let mut routes = Vec::new();
     let mut meters = Vec::with_capacity(state.inputs.len() + state.outputs.len());
     let mut owners = Vec::with_capacity(meters.capacity());

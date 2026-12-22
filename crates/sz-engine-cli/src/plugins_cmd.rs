@@ -11,6 +11,9 @@ use sz_host::{HostFormat, PluginDescriptor};
 use sz_model::{PluginFormat, PluginSlot, PluginSlotStatus};
 use sz_protocol::SampleRate;
 
+/// Time each bundle gets to answer when every installed one is listed.
+const SCAN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Discovers AU + VST3 effects matching optional case-insensitive `filter`.
 /// VST3 bundles are validated and scanned out-of-process via the unprivileged `sz-vst3-scanner`
 /// helper binary (never in-process under HAL-authorized `com.soundzero.cli`, Invariant I7 & I8).
@@ -49,7 +52,7 @@ pub(crate) fn discover_plugins(
                 let Ok(canonical) = validate_vst3_bundle_path(&bundle) else {
                     continue;
                 };
-                match probe_vst3_bundle_out_of_process(&helper, &canonical) {
+                match probe_vst3_bundle_out_of_process(&helper, &canonical, SCAN_LIMIT) {
                     Ok(descs) => {
                         for d in descs {
                             if matches_name(&d.name, &d.vendor, &d.bundle_path) {

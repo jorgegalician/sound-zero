@@ -156,22 +156,8 @@ impl LiveController {
             let log = self.reconcile_now()?;
             need_graph_publish = !log.iter().any(|entry| entry.starts_with("opened "));
         }
-        if need_graph_publish && let Some(ref mut sess) = self.session {
-            let t = sess.telemetry();
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let rate = SampleRate::clamp(t.sample_rate as u32);
-            let (graph, meters, routes) = crate::graph_compiler::compile_graph_transition(
-                Some(&prev_state),
-                &self.state,
-                &mut self.plugins,
-                rate,
-            );
-            let (main, max) = self.plugins.path_latency(&self.state, self.health.channels);
-            self.health.main_latency = main;
-            sess.set_plugin_latency(max);
-            sess.publish_graph(graph);
-            self.meters = meters;
-            self.routes = routes;
+        if need_graph_publish {
+            self.publish_graph(Some(&prev_state));
         }
         Ok(())
     }
@@ -316,6 +302,10 @@ impl LiveController {
             }
         } else if self.session.is_some() {
             self.last_error = None;
+        }
+
+        if self.plugins.take_late_scans() {
+            self.publish_graph(None);
         }
 
         self.health.record(&events_log);

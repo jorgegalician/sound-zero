@@ -1,6 +1,7 @@
 //! Live AU/VST3 instance pool and hex state serialization for `LiveController`.
 //! Thread: Main thread only.
 
+use crate::vst3_preflight::{SCAN_LIMIT, Vst3Preflight};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,7 +38,7 @@ impl LiveSlot {
 pub struct PluginPool {
     data_dir: PathBuf,
     live: HashMap<SlotKey, LiveSlot>,
-    verified_vst3: HashMap<String, Vec<PluginDescriptor>>,
+    preflight: Vst3Preflight,
     last_load_error: Option<String>,
 }
 
@@ -52,7 +53,7 @@ impl PluginPool {
         Self {
             data_dir,
             live: HashMap::new(),
-            verified_vst3: HashMap::new(),
+            preflight: Vst3Preflight::default(),
             last_load_error: None,
         }
     }
@@ -65,8 +66,15 @@ impl PluginPool {
         clear_active_plugins_sentinel(&self.data_dir);
     }
 
-    pub fn clear_load_error(&mut self) {
+    /// Call before building the chains of a graph; `retain_owners` ends the build.
+    pub fn begin_build(&mut self) {
         self.last_load_error = None;
+        self.preflight.begin_build();
+    }
+
+    /// Whether a slow VST3 scan has answered, so the graph should be rebuilt.
+    pub(crate) fn take_late_scans(&mut self) -> bool {
+        self.preflight.collect_late()
     }
 
     pub fn build_chain(
@@ -168,6 +176,7 @@ impl PluginPool {
     /// Sweeps plug-ins belonging to nodes that were removed from `AppState`, closing their
     /// editor windows before dropping their pool handles.
     pub fn retain_owners(&mut self, active: &[ChainOwner]) {
+        self.preflight.end_build();
         let stale_keys: Vec<SlotKey> = self
             .live
             .keys()
@@ -201,20 +210,16 @@ impl PluginPool {
         // Invariant I7 & I8: canonicalize/allowlist the VST3 bundle path and preflight-probe it
         // in the separate `sz-vst3-scanner` helper binary (never under `com.soundzero.app`).
         let canonical = validate_vst3_bundle_path(Path::new(&desc.bundle_path))?;
-        let bundle = canonical.to_string_lossy().into_owned();
-        let scanned = if let Some(cached) = self.verified_vst3.get(&bundle) {
-            cached.clone()
-        } else {
-            let helper = find_vst3_scanner_helper().ok_or_else(|| {
-                format!(
-                    "VST3 scanner helper not found while probing {}",
-                    slot.display_name
-                )
-            })?;
-            let found = probe_vst3_bundle_out_of_process(&helper, &canonical)?;
-            self.verified_vst3.insert(bundle, found.clone());
-            found
-        };
+        let helper = find_vst3_scanner_helper().ok_or_else(|| {
+            format!(
+                "VST3 scanner helper not found while probing {}",
+                slot.display_name
+            )
+        })?;
+        let bundle = canonical.clone();
+        let scanned = self.preflight.check(&canonical, move || {
+            probe_vst3_bundle_out_of_process(&helper, &bundle, SCAN_LIMIT)
+        })?;
         if desc.id.starts_with("vst3:auto:") {
             scanned
                 .into_iter()

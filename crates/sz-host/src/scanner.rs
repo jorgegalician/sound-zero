@@ -164,24 +164,21 @@ pub fn find_vst3_scanner_helper() -> Option<PathBuf> {
 pub fn probe_vst3_bundle_out_of_process(
     helper_exe: &Path,
     bundle_path: &Path,
+    limit: Duration,
 ) -> Result<Vec<PluginDescriptor>, String> {
     let Some(path_str) = bundle_path.to_str() else {
         return Err("invalid UTF-8 VST3 bundle path".to_owned());
     };
-    match run_isolated_child(
-        helper_exe,
-        &["--sz-scan-vst3", path_str],
-        Duration::from_secs(5),
-    ) {
+    match run_isolated_child(helper_exe, &["--sz-scan-vst3", path_str], limit) {
         OutOfProcessOutcome::Passed(stdout) => {
             serde_json::from_str::<Vec<PluginDescriptor>>(&stdout)
                 .map_err(|e| format!("invalid scanner child JSON: {e}"))
         }
-        OutOfProcessOutcome::TimedOut => {
-            Err(format!("VST3 scan timed out for {path_str} (blocked)"))
-        }
+        OutOfProcessOutcome::TimedOut => Err(format!(
+            "VST3 did not answer its safety check: {path_str}. Remove it and add it again to retry."
+        )),
         OutOfProcessOutcome::CrashedOrFailed { exit_code, .. } => Err(format!(
-            "VST3 crashed during isolated preflight (exit {exit_code:?}): {path_str}"
+            "VST3 crashed during its safety check (exit {exit_code:?}): {path_str}. Remove it and add it again to retry."
         )),
     }
 }

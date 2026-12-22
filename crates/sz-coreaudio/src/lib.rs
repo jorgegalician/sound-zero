@@ -11,6 +11,7 @@ pub mod handoff;
 pub mod plugin_pool;
 pub mod transport;
 pub mod volume;
+mod vst3_preflight;
 
 pub use crate::devices::{AudioDeviceInfo, device_list_generation, list_devices};
 use crate::handoff::TripleBuffer;
