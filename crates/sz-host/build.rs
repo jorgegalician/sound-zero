@@ -4,6 +4,8 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc/sz_crash_guard.c");
     println!("cargo:rerun-if-changed=csrc/sz_vst3_support.hpp");
     println!("cargo:rerun-if-changed=csrc/sz_vst3_param_edits.hpp");
+    println!("cargo:rerun-if-changed=csrc/sz_vst3_buses.hpp");
+    println!("cargo:rerun-if-changed=csrc/sz_vst3_state.hpp");
     println!("cargo:rerun-if-changed=csrc/sz_vst3_internal.hpp");
     println!("cargo:rerun-if-changed=csrc/sz_vst3_host.cpp");
     println!("cargo:rerun-if-changed=csrc/sz_vst3_params.cpp");

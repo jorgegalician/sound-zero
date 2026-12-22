@@ -9,13 +9,19 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace sz_vst3 {
+
+struct SzParamEdit {
+    Steinberg::Vst::ParamID id = 0;
+    Steinberg::Vst::ParamValue value = 0.0;
+};
 
 /* Newest unsent value of every edited parameter (D33). A slot is a mailbox, not a queue: editing a
  * parameter again replaces its value, so a burst of any size keeps the final value of each one.
  * Whatever does not fit in one block, or arrives while the slot is bypassed, waits for the next.
- * Threads: `edit` on the plug-in's UI thread; `drain` on Audio (no locks, no allocation). */
+ * Threads: `edit`, `pending` and `discard` on Main; `drain` on Audio (no locks, no allocation). */
 class SzParamEdits {
 public:
     static constexpr size_t kSpareSlots = 1024; /* parameters a plug-in adds after opening */
@@ -40,6 +46,23 @@ public:
         slots_[i].value.store(value, std::memory_order_relaxed);
         dirty_[i / 64].fetch_or(uint64_t{1} << (i % 64), std::memory_order_release);
         return true;
+    }
+
+    /* Edits the plug-in has not received yet (a bypassed plug-in receives none). Not consumed. */
+    std::vector<SzParamEdit> pending() {
+        std::lock_guard<std::mutex> lock(edit_mu_);
+        std::vector<SzParamEdit> out;
+        for (size_t i = 0; i < index_.size(); ++i) {
+            if (dirty_[i / 64].load(std::memory_order_acquire) & (uint64_t{1} << (i % 64)))
+                out.push_back({slots_[i].id, slots_[i].value.load(std::memory_order_relaxed)});
+        }
+        return out;
+    }
+
+    /* Drops them: a newly loaded state replaces everything edited before it. */
+    void discard() {
+        std::lock_guard<std::mutex> lock(edit_mu_);
+        for (size_t w = 0; w < words_; ++w) dirty_[w].store(0, std::memory_order_relaxed);
     }
 
     /* Moves pending edits into `out` until it is full. Resumes where it stopped, so a parameter

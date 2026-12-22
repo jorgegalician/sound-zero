@@ -66,6 +66,7 @@ for san in address,undefined thread; do
     /tmp/sound_zero_vst3_params
     rm -f /tmp/sound_zero_vst3_params
 done
+tools/verify/fake_vst3/run.sh
 python3 -B tools/verify/test_soak_counters.py
 python3 -B tools/verify/test_crackle.py
 clang -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

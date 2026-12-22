@@ -4,6 +4,7 @@
  */
 
 #include "sz_vst3_internal.hpp"
+#include "sz_vst3_state.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -21,36 +22,64 @@ extern "C" uint32_t sz_vst3_latency_frames(const sz_vst3_instance_t *inst) {
     return inst->latency_frames.load();
 }
 
+/* The bytes `source` writes, or none when it has no state. */
+template <typename Source>
+static std::vector<uint8_t> read_state(Source *source) {
+    auto *stream = new SzMemoryStream();
+    std::vector<uint8_t> bytes;
+    if (source->getState(stream) == kResultOk) bytes = std::move(stream->bytes);
+    stream->release();
+    return bytes;
+}
+
+template <typename Load>
+static bool load_state(const std::vector<uint8_t> &bytes, Load load) {
+    auto *stream = new SzMemoryStream();
+    stream->bytes = bytes;
+    const bool ok = load(stream) == kResultOk;
+    stream->release();
+    return ok;
+}
+
 extern "C" bool sz_vst3_get_state(sz_vst3_instance_t *inst, uint8_t **out_data, size_t *out_len) {
     if (!inst || !inst->component || !out_data || !out_len) return false;
-    auto *stream = new SzMemoryStream();
-    const bool ok = inst->component->getState(stream) == kResultOk && !stream->bytes.empty();
-    if (ok) {
-        auto *buf = static_cast<uint8_t *>(std::malloc(stream->bytes.size()));
-        if (buf) {
-            std::memcpy(buf, stream->bytes.data(), stream->bytes.size());
-            *out_data = buf;
-            *out_len = stream->bytes.size();
-            stream->release();
-            return true;
-        }
-    }
-    stream->release();
-    return false;
+    SzSavedState saved;
+    /* Before the component: an edit delivered in between is then saved twice, never lost. */
+    if (inst->param_edits) saved.edits = inst->param_edits->pending();
+    saved.component = read_state(inst->component);
+    if (saved.component.empty()) return false;
+    /* A plug-in that is its own controller has one `getState` for both. */
+    if (inst->controller && inst->controller_separate) saved.controller = read_state(inst->controller);
+
+    const std::vector<uint8_t> bytes = saved.encode();
+    auto *buf = static_cast<uint8_t *>(std::malloc(bytes.size()));
+    if (!buf) return false;
+    std::memcpy(buf, bytes.data(), bytes.size());
+    *out_data = buf;
+    *out_len = bytes.size();
+    return true;
 }
 
 extern "C" bool sz_vst3_set_state(sz_vst3_instance_t *inst, const uint8_t *data, size_t len) {
     if (!inst || !inst->component || !data || len == 0) return false;
-    auto *stream = new SzMemoryStream();
-    stream->bytes.assign(data, data + len);
-    const bool ok = inst->component->setState(stream) == kResultOk;
-    if (ok && inst->handler) inst->handler->latency_dirty.store(true);
-    if (ok && inst->controller) {
-        stream->pos = 0;
-        (void)inst->controller->setComponentState(stream);
+    SzSavedState saved;
+    if (!SzSavedState::decode(data, len, saved)) return false;
+    if (inst->param_edits) inst->param_edits->discard();
+    if (!load_state(saved.component, [&](IBStream *s) { return inst->component->setState(s); })) {
+        return false;
     }
-    stream->release();
-    return ok;
+    if (inst->handler) inst->handler->latency_dirty.store(true);
+    if (inst->controller) {
+        /* Order fixed by the VST3 SDK: the component's state, then the controller's own. */
+        (void)load_state(saved.component,
+                         [&](IBStream *s) { return inst->controller->setComponentState(s); });
+        if (inst->controller_separate && !saved.controller.empty()) {
+            (void)load_state(saved.controller,
+                             [&](IBStream *s) { return inst->controller->setState(s); });
+        }
+    }
+    for (const SzParamEdit &e : saved.edits) (void)sz_vst3_perform_edit(inst, e.id, e.value);
+    return true;
 }
 
 extern "C" uint32_t sz_vst3_param_count(const sz_vst3_instance_t *inst) {

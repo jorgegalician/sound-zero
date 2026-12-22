@@ -204,3 +204,43 @@ fn vst3_perform_edit_actually_modifies_audio_e2e() {
         }
     }
 }
+
+#[test]
+fn vst3_edit_made_while_bypassed_survives_a_reload_on_real_plugins() {
+    for path_str in [
+        "/Library/Audio/Plug-Ins/VST3/FabFilter Pro-Q 4.vst3",
+        "/Library/Audio/Plug-Ins/VST3/FabFilter Pro-Q 3.vst3",
+        "/Library/Audio/Plug-Ins/VST3/EQuilibrium.vst3",
+    ] {
+        let path = Path::new(path_str);
+        if !path.exists() {
+            continue;
+        }
+        let descs = scan_vst3_bundle_in_process(path);
+        let Some(desc) = descs.first() else { continue };
+        let Ok(plugin) = HostedPlugin::open(desc, SampleRate::HZ_48000, 4096) else {
+            continue;
+        };
+        let gain = plugin.vst3_params().into_iter().find(|(_, title)| {
+            let t = title.to_lowercase();
+            t == "output level" || t == "output gain" || t == "output" || t == "gain" || t == "trim"
+        });
+        let Some((id, title)) = gain else { continue };
+        // No audio block runs after the edit, exactly like a bypassed slot.
+        assert!(plugin.vst3_perform_edit(id, 0.0));
+        let saved = plugin.get_state_bytes();
+        drop(plugin);
+        let Some(saved) = saved else { continue };
+
+        let reopened = HostedPlugin::open(desc, SampleRate::HZ_48000, 4096);
+        let Ok(mut plugin) = reopened else { continue };
+        assert!(plugin.set_state_bytes(&saved), "{}: load", desc.name);
+        let blocks = (plugin.latency_frames() as usize).div_ceil(64) + 200;
+        let peak = measure_sine_peak(&mut plugin, 440.0, blocks);
+        assert!(
+            peak < 0.025,
+            "{}: {title}=0 was lost, peak {peak}",
+            desc.name
+        );
+    }
+}

@@ -2,6 +2,7 @@
 #define SOUND_ZERO_VST3_INTERNAL_HPP
 
 #include "sz_plugin_abi.h"
+#include "sz_vst3_buses.hpp"
 #include "sz_vst3_support.hpp"
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -28,8 +29,7 @@ struct sz_vst3_instance {
     uint32_t max_frames = 4096;
     mutable std::atomic<uint32_t> latency_frames{0};
     Steinberg::int64 sample_pos = 0;
-    float *out_l = nullptr;
-    float *out_r = nullptr;
+    sz_vst3::SzBuses buses;
     Steinberg::Vst::ProcessContext ctx{};
     std::unique_ptr<sz_vst3::SzParamEdits> param_edits;
     sz_vst3::SzParamChanges in_param_changes{};

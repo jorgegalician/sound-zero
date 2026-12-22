@@ -275,10 +275,10 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
 
     attach_controller_and_connections(inst);
 
-    SpeakerArrangement stereo = SpeakerArr::kStereo;
-    (void)inst->processor->setBusArrangements(&stereo, 1, &stereo, 1);
-    (void)inst->component->activateBus(kAudio, kInput, 0, true);
-    (void)inst->component->activateBus(kAudio, kOutput, 0, true);
+    if (!inst->buses.configure(inst->component, inst->processor, max_frames)) {
+        sz_vst3_close(inst);
+        return -9;
+    }
 
     ProcessSetup setup{};
     setup.processMode = kRealtime;
@@ -296,12 +296,6 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
     inst->component_active = true;
     (void)inst->processor->setProcessing(true);
 
-    inst->out_l = static_cast<float *>(std::calloc(max_frames, sizeof(float)));
-    inst->out_r = static_cast<float *>(std::calloc(max_frames, sizeof(float)));
-    if (!inst->out_l || !inst->out_r) {
-        sz_vst3_close(inst);
-        return -9;
-    }
     inst->latency_frames = inst->processor->getLatencySamples();
     inst->ctx.state = ProcessContext::kPlaying | ProcessContext::kTempoValid;
     inst->ctx.sampleRate = sample_rate;
@@ -313,26 +307,12 @@ extern "C" int32_t sz_vst3_open(const char *bundle_path, const char *tuid_hex, d
 
 extern "C" bool sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float *right,
                                    uint32_t frames) {
-    if (!inst || !inst->processor || !inst->out_l || !inst->out_r || !left || !right ||
-        frames == 0) {
-        return false;
-    }
+    if (!inst || !inst->processor || !left || !right || frames == 0) return false;
     const uint32_t n = frames <= inst->max_frames ? frames : inst->max_frames;
 
     inst->in_param_changes.clear();
     inst->out_param_changes.clear();
     if (inst->param_edits) inst->param_edits->drain(inst->in_param_changes);
-
-    float *in_ch[2] = {left, right};
-    float *out_ch[2] = {inst->out_l, inst->out_r};
-
-    AudioBusBuffers in_bus{};
-    in_bus.numChannels = 2;
-    in_bus.channelBuffers32 = in_ch;
-
-    AudioBusBuffers out_bus{};
-    out_bus.numChannels = 2;
-    out_bus.channelBuffers32 = out_ch;
 
     inst->ctx.projectTimeSamples = inst->sample_pos;
     inst->sample_pos += static_cast<int64>(n);
@@ -341,17 +321,15 @@ extern "C" bool sz_vst3_process_rt(sz_vst3_instance_t *inst, float *left, float 
     data.processMode = kRealtime;
     data.symbolicSampleSize = kSample32;
     data.numSamples = static_cast<int32>(n);
-    data.numInputs = 1;
-    data.numOutputs = 1;
-    data.inputs = &in_bus;
-    data.outputs = &out_bus;
+    inst->buses.begin(left, right, n, data);
     data.inputParameterChanges = &inst->in_param_changes;
     data.outputParameterChanges = &inst->out_param_changes;
     data.processContext = &inst->ctx;
 
-    if (inst->processor->process(data) == kResultOk && sz_valid_audio(inst->out_l, inst->out_r, n)) {
-        std::memcpy(left, inst->out_l, static_cast<size_t>(n) * sizeof(float));
-        std::memcpy(right, inst->out_r, static_cast<size_t>(n) * sizeof(float));
+    if (inst->processor->process(data) == kResultOk &&
+        sz_valid_audio(inst->buses.left(), inst->buses.right(), n)) {
+        std::memcpy(left, inst->buses.left(), static_cast<size_t>(n) * sizeof(float));
+        std::memcpy(right, inst->buses.right(), static_cast<size_t>(n) * sizeof(float));
         return true;
     }
     return false;
@@ -382,7 +360,5 @@ extern "C" void sz_vst3_close(sz_vst3_instance_t *inst) {
     }
     if (inst->factory) { inst->factory->release(); inst->factory = nullptr; }
     if (inst->bundle) { bundle_exit_release(inst->bundle); inst->bundle = nullptr; }
-    std::free(inst->out_l);
-    std::free(inst->out_r);
     delete inst;
 }
