@@ -102,6 +102,10 @@ impl Health {
         if t.applied_safety_frames != t.requested_safety_frames {
             return None;
         }
+        if !tuner.can_cover(shortfall) {
+            // The producer paused. No reserve worth having hides that, so learn nothing (D38).
+            return None;
+        }
         let before = tuner.current();
         if shortfall > 0 {
             self.pending_tightening = None;
@@ -225,7 +229,7 @@ mod tests {
     fn healthy_take_never_reconfigures_the_running_device() {
         let mut h = Health::default();
         let mut t = wired_stream();
-        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(96), 80);
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(96), 80, 352);
         let mut requests = Vec::new();
         for _ in 0..100 {
             if let Some(frames) = h.tune(&mut tuner, &t, 0, 100) {
@@ -244,7 +248,7 @@ mod tests {
     fn coalesce_earned_reductions_only_after_sustained_stop() {
         let mut h = Health::default();
         let mut t = wired_stream();
-        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(96), 80);
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(96), 80, 352);
         for _ in 0..40 {
             assert_eq!(h.tune(&mut tuner, &t, 0, 200), None);
         }
@@ -258,6 +262,42 @@ mod tests {
         h.stopped_since = Instant::now().checked_sub(Duration::from_secs(2));
         assert_eq!(h.tune(&mut tuner, &t, 0, 0), Some(80));
         assert_eq!(h.tune(&mut tuner, &t, 0, 0), None);
+    }
+
+    /// One pause of the producer used to add its whole length to the latency and save it (D38).
+    #[test]
+    fn a_paused_producer_teaches_nothing_and_real_lateness_stays_bounded() {
+        let mut t = wired_stream();
+        for (wireless, frames, pause) in [(0, 32, 480), (0, 64, 8192), (1, 480, 8192)] {
+            t.is_wireless = wireless;
+            t.buffer_frames = frames;
+            let (initial, min, max) = sz_dsp::compute_safety_floor(frames, wireless != 0);
+            let mut tuner = SafetyOffsetTuner::new(initial, min, max);
+            let mut h = Health::default();
+            for _ in 0..5 {
+                assert_eq!(h.tune(&mut tuner, &t, pause, 0), None);
+            }
+            assert_eq!(h.cooldown, 0);
+            for _ in 0..1_000 {
+                h.tune(&mut tuner, &t, 100, 0);
+            }
+            assert_eq!(tuner.current().frames(), max);
+        }
+    }
+
+    #[test]
+    fn a_pause_keeps_reductions_already_earned() {
+        let mut h = Health::default();
+        let mut t = wired_stream();
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(96), 80, 352);
+        for _ in 0..40 {
+            assert_eq!(h.tune(&mut tuner, &t, 0, 200), None);
+        }
+        assert_eq!(h.tune(&mut tuner, &t, 4_000, 0), None);
+        t.driver_io_running = 0;
+        assert_eq!(h.tune(&mut tuner, &t, 0, 0), None);
+        h.stopped_since = Instant::now().checked_sub(Duration::from_secs(2));
+        assert_eq!(h.tune(&mut tuner, &t, 0, 0), Some(80));
     }
 
     #[test]
@@ -297,7 +337,7 @@ mod tests {
             buffer_frames: 512,
             ..Default::default()
         };
-        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(1536), 1536);
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(1536), 1536, 3936);
         assert_eq!(h.tune(&mut tuner, &t, 512, 0), Some(2304));
         for n in [0, 100_000, 100_000] {
             assert_eq!(h.tune(&mut tuner, &t, 0, n), None);

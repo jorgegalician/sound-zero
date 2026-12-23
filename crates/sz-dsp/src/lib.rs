@@ -1,5 +1,5 @@
 //! Pure `#![no_std]` real-time audio math: lock-free ring indexing, latency/safety-offset
-//! budgeting, and peak/LUFS metering.
+//! budgeting, and peak metering.
 //! Thread: Audio (real-time safe — no allocations, no locks, no syscalls).
 
 #![no_std]
@@ -97,16 +97,18 @@ impl LatencyBreakdown {
     }
 }
 
-/// Computes `(initial_safety, min_safety_frames)` from the hardware's *actual* buffer size
-/// and whether the output transport is wireless (Bluetooth / `AirPlay`).
+/// Computes `(initial_safety, min_safety_frames, max_safety_frames)` from the hardware's *actual*
+/// buffer size and whether the output transport is wireless (Bluetooth / `AirPlay`).
 ///
 /// - Wired interfaces (USB/Thunderbolt/Built-in): tight low-latency floor (`buf + 16`, initial `buf + 32`)
 ///   preserving Invariant I4 (`<= 2.0 ms` at 64 frames / 48 kHz).
 /// - Wireless reserves 21.33 ms beyond the native block, scaled with sample rate.
+/// - Shortfalls may widen the reserve by four blocks, or by 5 ms (wired) / 50 ms (wireless) if that
+///   is more, and no further: a longer gap is a paused producer, not late timing (D38).
 pub const fn compute_safety_floor(
     actual_buffer_frames: u32,
     is_wireless: bool,
-) -> (SafetyOffsetFrames, u32) {
+) -> (SafetyOffsetFrames, u32, u32) {
     safety_for_rate(actual_buffer_frames, is_wireless, SampleRate::HZ_48000)
 }
 
@@ -114,20 +116,26 @@ pub const fn safety_for_rate(
     actual_buffer_frames: u32,
     is_wireless: bool,
     rate: SampleRate,
-) -> (SafetyOffsetFrames, u32) {
+) -> (SafetyOffsetFrames, u32, u32) {
     let reserve = (rate.hz() * 1024).div_ceil(48000);
     let min_raw = actual_buffer_frames.saturating_add(if is_wireless { reserve } else { 16 });
     let init_raw = actual_buffer_frames.saturating_add(if is_wireless { reserve } else { 32 });
     let min_clamped = SafetyOffsetFrames::clamp(min_raw).frames();
     let initial = SafetyOffsetFrames::clamp(init_raw);
-    (initial, min_clamped)
+    let blocks = actual_buffer_frames.saturating_mul(4);
+    let time = rate.hz() / if is_wireless { 20 } else { 200 };
+    let headroom = if blocks > time { blocks } else { time };
+    let max = SafetyOffsetFrames::clamp(init_raw.saturating_add(headroom)).frames();
+    (initial, min_clamped, max)
 }
 
-/// Adaptive safety-offset tuner: widens quickly on underrun, tightens slowly after stable epochs.
+/// Adaptive safety-offset tuner: widens quickly on underrun, tightens slowly after stable epochs,
+/// and never leaves `min_frames..=max_frames`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SafetyOffsetTuner {
     current: SafetyOffsetFrames,
     min_frames: u32,
+    max_frames: u32,
     stable_callbacks: u32,
 }
 
@@ -136,18 +144,37 @@ impl SafetyOffsetTuner {
     pub const STEP_DOWN_FRAMES: u32 = 4;
     pub const STABLE_CALLBACKS_BEFORE_TIGHTEN: u32 = 2_000;
 
-    pub const fn new(initial: SafetyOffsetFrames, min_frames: u32) -> Self {
-        let clamped_min = SafetyOffsetFrames::clamp(min_frames).frames();
-        let current = if initial.frames() < clamped_min {
-            SafetyOffsetFrames::clamp(clamped_min)
-        } else {
-            initial
-        };
-        Self {
-            current,
-            min_frames: clamped_min,
+    pub const fn new(initial: SafetyOffsetFrames, min_frames: u32, max_frames: u32) -> Self {
+        let min_frames = SafetyOffsetFrames::clamp(min_frames).frames();
+        let max_frames = SafetyOffsetFrames::clamp(max_frames).frames();
+        let mut tuner = Self {
+            current: initial,
+            min_frames,
+            max_frames: if max_frames < min_frames {
+                min_frames
+            } else {
+                max_frames
+            },
             stable_callbacks: 0,
-        }
+        };
+        tuner.current = tuner.bounded(initial.frames());
+        tuner
+    }
+
+    const fn bounded(&self, frames: u32) -> SafetyOffsetFrames {
+        SafetyOffsetFrames::clamp(if frames < self.min_frames {
+            self.min_frames
+        } else if frames > self.max_frames {
+            self.max_frames
+        } else {
+            frames
+        })
+    }
+
+    /// Whether a bigger reserve could have absorbed `shortfall`. A longer one means the producer
+    /// stopped for a while, which says nothing about this device's timing (D38).
+    pub const fn can_cover(&self, shortfall: u32) -> bool {
+        shortfall <= self.max_frames - self.min_frames
     }
 
     pub const fn current(&self) -> SafetyOffsetFrames {
@@ -160,8 +187,7 @@ impl SafetyOffsetTuner {
 
     pub const fn widen(&mut self, frames: u32) -> SafetyOffsetFrames {
         self.stable_callbacks = 0;
-        let next = self.current.frames().saturating_add(frames);
-        self.current = SafetyOffsetFrames::clamp(next);
+        self.current = self.bounded(self.current.frames().saturating_add(frames));
         self.current
     }
 
@@ -170,87 +196,39 @@ impl SafetyOffsetTuner {
         if self.stable_callbacks >= Self::STABLE_CALLBACKS_BEFORE_TIGHTEN {
             self.stable_callbacks = 0;
             let decreased = self.current.frames().saturating_sub(Self::STEP_DOWN_FRAMES);
-            let target = if decreased < self.min_frames {
-                self.min_frames
-            } else {
-                decreased
-            };
-            self.current = SafetyOffsetFrames::clamp(target);
+            self.current = self.bounded(decreased);
         }
         self.current
     }
 }
 
-/// Stereo peak & energy accumulator for real-time metering (no allocations, NaN-safe).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StereoMeterState {
-    peak_left: f32,
-    peak_right: f32,
-    mean_square_ema: f32,
-    ema_alpha: f32,
-}
+/// Loudest sample a meter accepts (+120 dBFS). Anything beyond is plug-in garbage.
+pub const MAX_METER_SAMPLE: f32 = 1.0e6;
 
-impl StereoMeterState {
-    /// Creates a meter tuned for short-term (~3 s) energy tracking at `sample_rate`.
-    pub fn new(sample_rate: SampleRate) -> Self {
-        // Approximate 3-second time constant alpha per sample: 1 / (3 * sr)
-        #[allow(clippy::cast_precision_loss)]
-        let alpha = 1.0_f32 / (3.0_f32 * (sample_rate.hz() as f32));
-        Self {
-            peak_left: 0.0,
-            peak_right: 0.0,
-            mean_square_ema: 0.0,
-            ema_alpha: alpha,
-        }
-    }
-
-    /// Loudest sample the meter accepts (+120 dBFS). Anything beyond is plug-in garbage; without
-    /// the clamp a finite 1e20 squares to `inf` and turns the mean square NaN for good (Kani find).
-    pub const MAX_SAMPLE: f32 = 1.0e6;
-
-    /// Processes a stereo audio block. Non-finite samples are sanitized to 0.0 and finite ones
-    /// clamped to `±MAX_SAMPLE`.
-    pub fn process_block(&mut self, left: &[f32], right: &[f32]) {
-        for (&l_raw, &r_raw) in left.iter().zip(right.iter()) {
-            let l = Self::sanitize(l_raw);
-            let r = Self::sanitize(r_raw);
-            let al = l.abs();
-            let ar = r.abs();
-            if al > self.peak_left {
-                self.peak_left = al;
-            }
-            if ar > self.peak_right {
-                self.peak_right = ar;
-            }
-            let power = f32::midpoint(l * l, r * r);
-            self.mean_square_ema += self.ema_alpha * (power - self.mean_square_ema);
-        }
-    }
-
-    const fn sanitize(x: f32) -> f32 {
-        if x.is_finite() {
-            x.clamp(-Self::MAX_SAMPLE, Self::MAX_SAMPLE)
+/// The largest absolute sample in `samples`, for real-time metering. Non-finite samples count as
+/// silence and finite ones are clamped to `MAX_METER_SAMPLE`.
+pub fn peak(samples: &[f32]) -> f32 {
+    let level = |x: f32| {
+        let a = x.abs();
+        // False for NaN too.
+        if a <= f32::MAX {
+            a.min(MAX_METER_SAMPLE)
         } else {
             0.0
         }
+    };
+    // Eight running peaks, so the compiler can compare eight samples at once.
+    let (chunks, rest) = samples.as_chunks::<8>();
+    let mut peaks = [0.0_f32; 8];
+    for chunk in chunks {
+        for (p, &x) in peaks.iter_mut().zip(chunk) {
+            *p = p.max(level(x));
+        }
     }
-
-    pub const fn peak_left(&self) -> f32 {
-        self.peak_left
-    }
-
-    pub const fn peak_right(&self) -> f32 {
-        self.peak_right
-    }
-
-    pub const fn mean_square(&self) -> f32 {
-        self.mean_square_ema
-    }
-
-    pub const fn reset_peaks(&mut self) {
-        self.peak_left = 0.0;
-        self.peak_right = 0.0;
-    }
+    rest.iter()
+        .map(|&x| level(x))
+        .chain(peaks)
+        .fold(0.0, f32::max)
 }
 
 #[cfg(kani)]

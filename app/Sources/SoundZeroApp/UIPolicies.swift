@@ -223,9 +223,38 @@ enum PanelGeometryPolicy {
     }
 }
 
-enum MenuBarMeterPolicy {
+/// What the menu-bar meter shows for each side: instant attack, 26 dB/s release, -60...0 dBFS, red
+/// for 1.5 s after a peak above 0 dBFS. It moves once per engine tick (20 Hz while sound plays): a
+/// falling bar covers a third of a point in that time, so drawing more often shows nothing new.
+struct MenuBarMeterPolicy {
+    static let height = 14
+    static let floorDb: Float = -60
+    static let releaseDbPerSec: Float = 26
+    static let clipHold: TimeInterval = 1.5
+
+    struct Bar: Equatable {
+        var points = 0
+        var clipped = false
+    }
+
+    private var levels: [Float] = [-120, -120]
+    private var clipUntil: [TimeInterval] = [0, 0]
+    private var last: TimeInterval = 0
+
     static func isOverFullScale(_ peakDbFS: Float) -> Bool {
         peakDbFS > 0
+    }
+
+    /// Takes the peaks since the previous call at `now` (monotonic seconds).
+    mutating func bars(peaks: [Float], now: TimeInterval) -> [Bar] {
+        let fall = Self.releaseDbPerSec * Float(max(0, now - last))
+        last = now
+        return (0..<2).map { i in
+            levels[i] = max(peaks[i], levels[i] - fall)
+            if Self.isOverFullScale(peaks[i]) { clipUntil[i] = now + Self.clipHold }
+            let fraction = max(0, min(1, (levels[i] - Self.floorDb) / -Self.floorDb))
+            return Bar(points: Int((fraction * Float(Self.height)).rounded()), clipped: clipUntil[i] > now)
+        }
     }
 }
 
@@ -247,7 +276,8 @@ enum TickPolicy {
     static let closedInterval: TimeInterval = 0.5
     static let appVolumeInterval: TimeInterval = 0.1
     static let boostDuration: TimeInterval = 3
-    static let meterHoldDuration: TimeInterval = 2
+    /// Long enough for the menu-bar bars to fall from above full scale to empty.
+    static let meterHoldDuration: TimeInterval = 3
     static let audibleDb: Float = -80
 
     static func interval(

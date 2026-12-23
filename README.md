@@ -35,9 +35,9 @@ sudo ./tools/uninstall.sh [--purge] # Removes app, driver, szctl link and receip
 ## Layout
 
 - `crates/sz-protocol` — `#![no_std]` `#![forbid(unsafe_code)]` shared ABI structs, refined newtypes, untrusted-input clamping.
-- `crates/sz-dsp` — `#![no_std]` `#![forbid(unsafe_code)]` lock-free ring index math, safety-offset latency tuner, peak & LUFS-S metering.
+- `crates/sz-dsp` — `#![no_std]` `#![forbid(unsafe_code)]` lock-free ring index math, safety-offset latency tuner, peak metering.
 - `crates/sz-model` — Pure state, commands, world events, deterministic reducer, reconciler diff, versioned state migrations.
-- `crates/sz-engine` — Real-time audio graph executor, immutable graph handoff, debug RT-allocation trap, lock-free diagnostic ring.
+- `crates/sz-engine` — Real-time audio graph executor, immutable graph handoff, on-request LUFS-S, debug RT-allocation trap, lock-free diagnostic ring.
 - `crates/sz-sim` — Seeded deterministic simulation testing (virtual clock, devices, faults, trace replay).
 - `crates/sz-ffi` — Narrow `extern "C"` bridge for SwiftUI + ABI layout checks.
 - `driver/` — Minimal C CoreAudio `AudioServerPlugIn` sharing `sz_shared_layout.h`.

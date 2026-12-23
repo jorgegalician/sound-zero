@@ -2,7 +2,6 @@
 //! fan-out isolation) and D22 (per-output stereo audition monitoring & mirror tap order).
 
 use std::sync::Arc;
-use sz_dsp::StereoMeterState;
 use sz_engine::meters::AtomicOutputMeter;
 use sz_engine::{
     CompiledGraph, CompiledInput, CompiledOutput, InputSource, LinearGainProcessor, OutputFeed,
@@ -10,12 +9,11 @@ use sz_engine::{
 };
 use sz_protocol::{ChannelPair, MonitorMode, RouteGain, SampleRate};
 
-fn sys_input(rate: SampleRate) -> CompiledInput {
+fn sys_input() -> CompiledInput {
     CompiledInput {
         source: InputSource::System,
         bypassed: false,
         chain: Vec::new(),
-        meter: StereoMeterState::new(rate),
         atomic_meter: None,
     }
 }
@@ -30,7 +28,7 @@ fn route_gain_minus_6db_smoothing_and_fan_out_isolation() {
         rate,
         64,
         false,
-        vec![sys_input(rate)],
+        vec![sys_input()],
         vec![
             // Main 1/2 starts at unity, then ramps to -6 dB.
             CompiledOutput {
@@ -39,7 +37,6 @@ fn route_gain_minus_6db_smoothing_and_fan_out_isolation() {
                 monitor_mode: MonitorMode::Stereo,
                 feed: OutputFeed::Inputs(vec![feed]),
                 chain: Vec::new(),
-                meter: StereoMeterState::new(rate),
                 atomic_meter: None,
             },
             // Analyzer 3/4 receives the same source at unity and must stay untouched.
@@ -49,7 +46,6 @@ fn route_gain_minus_6db_smoothing_and_fan_out_isolation() {
                 monitor_mode: MonitorMode::Stereo,
                 feed: OutputFeed::Inputs(vec![RouteFeed::unity(0)]),
                 chain: Vec::new(),
-                meter: StereoMeterState::new(rate),
                 atomic_meter: None,
             },
         ],
@@ -120,7 +116,7 @@ fn monitor_modes_match_dsp_equations_and_mirror_taps_pre_monitor() {
             rate,
             64,
             false,
-            vec![sys_input(rate)],
+            vec![sys_input()],
             vec![
                 CompiledOutput {
                     channels: ChannelPair::PAIR_1_2,
@@ -128,7 +124,6 @@ fn monitor_modes_match_dsp_equations_and_mirror_taps_pre_monitor() {
                     monitor_mode: mode,
                     feed: OutputFeed::Inputs(vec![RouteFeed::unity(0)]),
                     chain: Vec::new(),
-                    meter: StereoMeterState::new(rate),
                     atomic_meter: Some(Arc::clone(&main_meter)),
                 },
                 // Phones mirrors Main (stereo post-chain, PRE-Main-monitor!) and applies x0.5.
@@ -138,7 +133,6 @@ fn monitor_modes_match_dsp_equations_and_mirror_taps_pre_monitor() {
                     monitor_mode: MonitorMode::Stereo,
                     feed: OutputFeed::MirrorFirst,
                     chain: vec![Box::new(LinearGainProcessor { gain: 0.5 })],
-                    meter: StereoMeterState::new(rate),
                     atomic_meter: Some(Arc::clone(&phones_meter)),
                 },
             ],
@@ -175,14 +169,13 @@ fn monitor_modes_match_dsp_equations_and_mirror_taps_pre_monitor() {
         rate,
         64,
         true,
-        vec![sys_input(rate)],
+        vec![sys_input()],
         vec![CompiledOutput {
             channels: ChannelPair::PAIR_1_2,
             bypassed: false,
             monitor_mode: MonitorMode::Side,
             feed: OutputFeed::Inputs(vec![RouteFeed::unity(0)]),
             chain: vec![Box::new(LinearGainProcessor { gain: 0.1 })],
-            meter: StereoMeterState::new(rate),
             atomic_meter: None,
         }],
     );

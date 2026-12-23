@@ -3,23 +3,29 @@
 //!
 //! The UI polls at 20 Hz for meters. Device enumeration (dozens of `CoreAudio` property reads per
 //! device), the driver `stat()`, and the full `AppState` are only re-sent when they change:
-//! devices refresh on `CoreAudio` device-list notifications (plus a slow TTL for per-device
-//! property drift), and `state`/`devices` are omitted from UI ticks when unchanged.
+//! devices refresh on `CoreAudio` notifications about the list or a listed device (plus a slow
+//! backstop), and `state`/`devices` are omitted from UI ticks when unchanged.
 
 use serde::Serialize;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use sz_coreaudio::controller::LiveController;
 use sz_coreaudio::volume::{HardwareMute, HardwareVolume, VolumeScalar};
-use sz_coreaudio::{device_list_generation, list_devices};
+use sz_coreaudio::{device_info_generation, list_devices};
 use sz_engine::meters::linear_to_dbfs;
 use sz_model::AppState;
 
 pub(crate) const DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/SoundZero.driver";
 
-/// Re-enumerate at least this often to catch per-device changes (names, nominal rates) that the
-/// system-object notifications do not cover.
-const DEVICE_REFRESH_TTL: Duration = Duration::from_secs(5);
+/// Notifications refresh the device list. This only bounds how long a change that some device
+/// driver never announced can stay unseen, because a full enumeration holds Main for ~20 ms (D39).
+const DEVICE_REFRESH_TTL: Duration = Duration::from_secs(60);
+/// The driver bundle appears without a notification; checking for it is one `stat()`.
+const DRIVER_CHECK_TTL: Duration = Duration::from_secs(5);
+
+fn expired(since: Option<Instant>, ttl: Duration) -> bool {
+    since.is_none_or(|t| t.elapsed() >= ttl)
+}
 
 // A flat JSON wire DTO mirrored by Swift's `DeviceModel`: each bool is an independent device fact.
 #[allow(clippy::struct_excessive_bools)]
@@ -58,7 +64,8 @@ struct MeterDto {
     /// Per-side peaks for the UI's stereo meter (`peak_dbfs` is their max).
     peak_left_dbfs: f32,
     peak_right_dbfs: f32,
-    lufs_short: f32,
+    /// `null` until something has asked for loudness for three seconds (D40).
+    lufs_short: Option<f32>,
 }
 
 /// One app in the APPS row.
@@ -214,11 +221,12 @@ pub(crate) fn collect_device_dtos() -> Vec<DeviceDto> {
         .collect()
 }
 
-/// Device list + driver presence, refreshed only on `CoreAudio` notifications or TTL expiry.
+/// Device list + driver presence, refreshed on `CoreAudio` notifications or TTL expiry.
 #[derive(Debug, Default)]
 pub(crate) struct DeviceCache {
     generation: u64,
     fetched_at: Option<Instant>,
+    driver_checked_at: Option<Instant>,
     devices: Vec<DeviceDto>,
     driver_installed: bool,
     revision: u64,
@@ -226,21 +234,22 @@ pub(crate) struct DeviceCache {
 
 impl DeviceCache {
     fn refresh_if_stale(&mut self) {
-        let generation = device_list_generation();
-        let fresh = generation == self.generation
-            && self
-                .fetched_at
-                .is_some_and(|t| t.elapsed() < DEVICE_REFRESH_TTL);
-        if fresh {
-            return;
-        }
-        self.generation = generation;
-        self.fetched_at = Some(Instant::now());
-        let devices = collect_device_dtos();
-        let installed = is_driver_installed();
-        if devices != self.devices || installed != self.driver_installed || self.revision == 0 {
-            self.devices = devices;
+        let mut changed = self.revision == 0;
+        if expired(self.driver_checked_at, DRIVER_CHECK_TTL) {
+            self.driver_checked_at = Some(Instant::now());
+            let installed = is_driver_installed();
+            changed |= installed != self.driver_installed;
             self.driver_installed = installed;
+        }
+        let generation = device_info_generation();
+        if generation != self.generation || expired(self.fetched_at, DEVICE_REFRESH_TTL) {
+            self.generation = generation;
+            self.fetched_at = Some(Instant::now());
+            let devices = collect_device_dtos();
+            changed |= devices != self.devices;
+            self.devices = devices;
+        }
+        if changed {
             self.revision += 1;
         }
     }

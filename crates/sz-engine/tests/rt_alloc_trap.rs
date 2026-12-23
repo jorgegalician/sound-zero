@@ -5,7 +5,6 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::alloc::System;
 use std::sync::Arc;
-use sz_dsp::StereoMeterState;
 use sz_engine::diag::{DiagEvent, DiagKind, DiagRing};
 use sz_engine::meters::AtomicOutputMeter;
 use sz_engine::{
@@ -56,7 +55,6 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
                 source: InputSource::System,
                 bypassed: false,
                 chain: Vec::new(),
-                meter: StereoMeterState::new(rate),
                 atomic_meter: None,
             },
             // Hardware input 0 runs its own -6 dB chain before any output hears it.
@@ -64,7 +62,6 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
                 source: InputSource::Hardware(0),
                 bypassed: false,
                 chain: vec![Box::new(LinearGainProcessor { gain: 0.5 })],
-                meter: StereoMeterState::new(rate),
                 atomic_meter: Some(Arc::clone(&mic_meter)),
             },
         ],
@@ -76,7 +73,6 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
                 monitor_mode: MonitorMode::Stereo,
                 feed: OutputFeed::Inputs(vec![RouteFeed::unity(0), RouteFeed::unity(1)]),
                 chain: vec![Box::new(LinearGainProcessor { gain: 0.5 })],
-                meter: StereoMeterState::new(rate),
                 atomic_meter: Some(Arc::clone(&primary_meter)),
             },
             // Secondary analyzer 5/6: unprocessed System Audio copy.
@@ -86,7 +82,6 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
                 monitor_mode: MonitorMode::Stereo,
                 feed: OutputFeed::Inputs(vec![RouteFeed::unity(0)]),
                 chain: Vec::new(),
-                meter: StereoMeterState::new(rate),
                 atomic_meter: Some(Arc::clone(&secondary_meter)),
             },
             // Phones 3/4 mirror Main after Main's chain, then apply their own +6 dB.
@@ -96,7 +91,6 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
                 monitor_mode: MonitorMode::Stereo,
                 feed: OutputFeed::MirrorFirst,
                 chain: vec![Box::new(LinearGainProcessor { gain: 2.0 })],
-                meter: StereoMeterState::new(rate),
                 atomic_meter: Some(Arc::clone(&mirror_meter)),
             },
         ],
@@ -114,10 +108,14 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
     let mut ch4 = [0.0_f32; 64];
     let mut ch5 = [0.0_f32; 64];
 
+    primary_meter.want_loudness(true);
     ALLOC_COUNT.store(0, Ordering::SeqCst);
     TRAP_ACTIVE.store(true, Ordering::SeqCst);
 
-    for tick in 0..256_u64 {
+    // Three seconds, so LUFS-S completes a window on the measured path.
+    for tick in 0..2_250_u64 {
+        // Starting and stopping loudness must not allocate either.
+        mic_meter.want_loudness(tick.is_multiple_of(100));
         let mut outs: [&mut [f32]; 6] =
             [&mut ch0, &mut ch1, &mut ch2, &mut ch3, &mut ch4, &mut ch5];
         graph.process_block_rt(&sys_l, &sys_r, &[(&hw_l, &hw_r)], &mut outs);
@@ -150,6 +148,7 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
     let sm = secondary_meter.take_snapshot();
     assert!((pm.peak_left - 0.25).abs() < 1e-6);
     assert!((sm.peak_left - 0.4).abs() < 1e-6);
-    assert!(pm.lufs_short.is_finite() && pm.lufs_short > -120.0);
+    assert!(pm.lufs_short.is_some_and(|l| l.is_finite() && l > -120.0));
+    assert_eq!(sm.lufs_short, None, "nobody asked for this one");
     assert!(diag.pop().is_some());
 }

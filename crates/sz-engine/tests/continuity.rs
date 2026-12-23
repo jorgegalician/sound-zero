@@ -1,5 +1,4 @@
 //! Effective routing is chosen against the callback's actual output count.
-use sz_dsp::StereoMeterState;
 use sz_engine::{
     CompiledGraph, CompiledInput, CompiledOutput, InputSource, LinearGainProcessor, OutputFeed,
     RouteFeed,
@@ -13,7 +12,6 @@ fn stereo_fallback_preserves_main_and_restores_saved_routes() {
         source: InputSource::System,
         bypassed: false,
         chain: vec![],
-        meter: StereoMeterState::new(rate),
         atomic_meter: None,
     };
     let output = |channels, gain| CompiledOutput {
@@ -22,7 +20,6 @@ fn stereo_fallback_preserves_main_and_restores_saved_routes() {
         monitor_mode: MonitorMode::Stereo,
         feed: OutputFeed::Inputs(vec![RouteFeed::unity(0)]),
         chain: vec![Box::new(LinearGainProcessor { gain })],
-        meter: StereoMeterState::new(rate),
         atomic_meter: None,
     };
     let mut graph = CompiledGraph::new(

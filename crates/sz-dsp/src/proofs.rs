@@ -2,7 +2,8 @@
 //! Run with `cargo kani -p sz-dsp` (part of `./tools/gate.sh`).
 
 use crate::{
-    RingReadStatus, SafetyOffsetTuner, StereoMeterState, inspect_ring, ring_slot, safety_for_rate,
+    MAX_METER_SAMPLE, RingReadStatus, SafetyOffsetTuner, inspect_ring, peak, ring_slot,
+    safety_for_rate,
 };
 use sz_protocol::{MAX_SAFETY_OFFSET_FRAMES, RingCapacityFrames, SafetyOffsetFrames, SampleRate};
 
@@ -41,29 +42,31 @@ fn inspect_ring_is_total_and_consistent() {
     }
 }
 
-/// The safety floor is always a valid offset at or below the initial one, and covers the
+/// The safety floor, start and ceiling are valid offsets in that order, and the floor covers the
 /// device buffer whenever the buffer leaves room for it.
 #[kani::proof]
 fn safety_floor_is_valid() {
     let (buffer, wireless): (u32, bool) = (kani::any(), kani::any());
-    let (initial, floor) = safety_for_rate(buffer, wireless, SampleRate::clamp(kani::any()));
-    assert!(initial.frames() <= MAX_SAFETY_OFFSET_FRAMES && floor <= MAX_SAFETY_OFFSET_FRAMES);
-    assert!(floor <= initial.frames());
+    let (initial, floor, max) = safety_for_rate(buffer, wireless, SampleRate::clamp(kani::any()));
+    assert!(floor <= initial.frames() && initial.frames() <= max);
+    assert!(max <= MAX_SAFETY_OFFSET_FRAMES);
     if buffer <= sz_protocol::MAX_BUFFER_FRAMES {
         assert!(floor > buffer);
     }
 }
 
-/// Inductive tuner invariant: from any state with `min <= current <= MAX`, an underrun never
-/// lowers the offset and a clean callback never takes it below the floor or above MAX.
+/// Inductive tuner invariant: from any state with `min <= current <= max`, neither an underrun nor
+/// a clean callback takes the offset out of that range (D38).
 #[kani::proof]
 fn safety_tuner_keeps_its_floor() {
     let min: u32 = kani::any();
+    let max: u32 = kani::any();
     let current: u32 = kani::any();
-    kani::assume(min <= current && current <= MAX_SAFETY_OFFSET_FRAMES);
+    kani::assume(min <= current && current <= max && max <= MAX_SAFETY_OFFSET_FRAMES);
     let mut t = SafetyOffsetTuner {
         current: SafetyOffsetFrames::clamp(current),
         min_frames: min,
+        max_frames: max,
         stable_callbacks: kani::any(),
     };
     let after = if kani::any() {
@@ -71,32 +74,30 @@ fn safety_tuner_keeps_its_floor() {
     } else {
         t.on_clean_callback()
     };
-    assert!(after.frames() >= min && after.frames() <= MAX_SAFETY_OFFSET_FRAMES);
-    assert!(t.min_frames == min);
+    assert!(after.frames() >= min && after.frames() <= max);
+    assert!(t.min_frames == min && t.max_frames == max);
 }
 
-/// A new tuner always starts inside its own floor.
+/// A new tuner always starts inside its own range, whatever was saved.
 #[kani::proof]
-fn safety_tuner_starts_inside_its_floor() {
-    let t = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(kani::any()), kani::any());
-    assert!(t.current().frames() >= t.min_frames);
-    assert!(t.min_frames <= MAX_SAFETY_OFFSET_FRAMES);
+fn safety_tuner_starts_inside_its_range() {
+    let saved = SafetyOffsetFrames::clamp(kani::any());
+    let t = SafetyOffsetTuner::new(saved, kani::any(), kani::any());
+    assert!(t.min_frames <= t.current().frames() && t.current().frames() <= t.max_frames);
+    assert!(t.max_frames <= MAX_SAFETY_OFFSET_FRAMES);
 }
 
-/// Whatever a plug-in outputs (NaN, Inf, huge values), the meter's peaks and mean square stay
-/// finite and non-negative.
+/// Whatever a plug-in outputs (NaN, Inf, huge values), the metered peak is finite, non-negative and
+/// at least as large as every ordinary sample, in the eight-wide part of the loop and after it.
 #[kani::proof]
-#[kani::unwind(3)]
-fn meter_stays_finite_for_any_samples() {
-    let mut m = StereoMeterState::new(SampleRate::HZ_48000);
-    m.mean_square_ema = kani::any();
-    kani::assume(m.mean_square_ema.is_finite() && m.mean_square_ema >= 0.0);
-    let left: [f32; 2] = [kani::any(), kani::any()];
-    let right: [f32; 2] = [kani::any(), kani::any()];
-    m.process_block(&left, &right);
-    assert!(m.peak_left().is_finite() && m.peak_left() >= 0.0);
-    assert!(m.peak_right().is_finite() && m.peak_right() >= 0.0);
-    assert!(m.mean_square().is_finite() && m.mean_square() >= 0.0);
+#[kani::unwind(11)]
+fn peak_is_finite_and_covers_every_sample() {
+    let samples: [f32; 9] = kani::any();
+    let p = peak(&samples);
+    assert!(p >= 0.0 && p <= MAX_METER_SAMPLE);
+    let i: usize = kani::any();
+    kani::assume(i < 9 && samples[i].abs() <= MAX_METER_SAMPLE);
+    assert!(p >= samples[i].abs());
 }
 
 /// Monitoring modes never amplify above the input stereo peak and never produce non-finite output

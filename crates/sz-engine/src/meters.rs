@@ -3,8 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use core::sync::atomic::{AtomicU32, Ordering};
-use sz_dsp::StereoMeterState;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use sz_protocol::ChannelPair;
 
 /// Atomic snapshot slot for one output pair's real-time levels (no locks, no allocations).
@@ -13,7 +12,9 @@ pub struct AtomicOutputMeter {
     pub channels: ChannelPair,
     peak_left_bits: AtomicU32,
     peak_right_bits: AtomicU32,
-    mean_square_bits: AtomicU32,
+    /// NaN while there is no loudness to show.
+    weighted_power_bits: AtomicU32,
+    loudness_wanted: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,7 +23,8 @@ pub struct OutputMeterReading {
     pub peak_left: f32,
     pub peak_right: f32,
     pub peak_dbfs: f32,
-    pub lufs_short: f32,
+    /// `None` until loudness has been wanted for three seconds.
+    pub lufs_short: Option<f32>,
 }
 
 impl AtomicOutputMeter {
@@ -31,16 +33,29 @@ impl AtomicOutputMeter {
             channels,
             peak_left_bits: AtomicU32::new(0),
             peak_right_bits: AtomicU32::new(0),
-            mean_square_bits: AtomicU32::new(0),
+            weighted_power_bits: AtomicU32::new(f32::NAN.to_bits()),
+            loudness_wanted: AtomicBool::new(false),
         }
     }
 
+    /// Starts or stops measuring LUFS-S on the audio thread. It costs three times as much as the
+    /// rest of the graph, so it runs only while someone reads it (D40).
+    pub fn want_loudness(&self, wanted: bool) {
+        self.loudness_wanted.store(wanted, Ordering::Relaxed);
+    }
+
+    pub(crate) fn loudness_wanted(&self) -> bool {
+        self.loudness_wanted.load(Ordering::Relaxed)
+    }
+
     /// Updates peak (max-hold until UI reads) and short-term energy on the audio thread.
-    pub(crate) fn publish_rt(&self, state: &StereoMeterState, weighted_power: f32) {
-        raise_atomic_f32(&self.peak_left_bits, state.peak_left());
-        raise_atomic_f32(&self.peak_right_bits, state.peak_right());
-        self.mean_square_bits
-            .store(weighted_power.to_bits(), Ordering::Relaxed);
+    pub(crate) fn publish_rt(&self, left: f32, right: f32, weighted_power: Option<f32>) {
+        raise_atomic_f32(&self.peak_left_bits, left);
+        raise_atomic_f32(&self.peak_right_bits, right);
+        self.weighted_power_bits.store(
+            weighted_power.unwrap_or(f32::NAN).to_bits(),
+            Ordering::Relaxed,
+        );
     }
 
     /// Reads current peak & LUFS-S and clears the peak hold for the next UI frame.
@@ -58,15 +73,17 @@ impl AtomicOutputMeter {
     }
 
     fn build_reading(&self, peak_left: f32, peak_right: f32) -> OutputMeterReading {
-        let mean_sq = f32::from_bits(self.mean_square_bits.load(Ordering::Relaxed));
+        let power = f32::from_bits(self.weighted_power_bits.load(Ordering::Relaxed));
         let max_peak = peak_left.max(peak_right);
         let peak_dbfs = linear_to_dbfs(max_peak);
         // ITU-R BS.1770 LUFS offset (-0.691 dB from mean square power).
-        let lufs_short = if mean_sq > 1e-12 {
-            -0.691 + 10.0 * mean_sq.log10()
-        } else {
-            -120.0
-        };
+        let lufs_short = (!power.is_nan()).then(|| {
+            if power > 1e-12 {
+                -0.691 + 10.0 * power.log10()
+            } else {
+                -120.0
+            }
+        });
         OutputMeterReading {
             channels: self.channels,
             peak_left,

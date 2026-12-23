@@ -5,7 +5,6 @@
 use crate::CoreAudioError;
 use crate::plugin_pool::PluginPool;
 use std::sync::Arc;
-use sz_dsp::StereoMeterState;
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
 use sz_engine::{
     CompiledGraph, CompiledInput, CompiledOutput, InputSource, OutputFeed, RouteFeed, RouteTarget,
@@ -113,7 +112,6 @@ pub fn compile_graph_transition(
             source,
             bypassed: inp.bypassed,
             chain,
-            meter: StereoMeterState::new(rate),
             atomic_meter: meter_for(inp.id.as_str(), channels),
         });
     }
@@ -160,7 +158,6 @@ pub fn compile_graph_transition(
             monitor_mode: out.monitor_mode,
             feed,
             chain,
-            meter: StereoMeterState::new(rate),
             atomic_meter: meter_for(out.id.as_str(), out.channels),
         });
     }

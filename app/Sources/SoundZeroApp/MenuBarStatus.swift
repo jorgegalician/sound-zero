@@ -86,16 +86,13 @@ final class MenuBarStatus {
     }
 }
 
-/// Two 3 pt bars, -60…0 dBFS, instant attack and a 26 dB/s release like the panel's meters. A
-/// bar turns red for 1.5 s after a peak above 0 dBFS. Its display link runs only while a bar moves.
+/// Two 3 pt bars that show `MenuBarMeterPolicy`. Layers change only when a bar moves by a whole
+/// point or changes colour, because every commit wakes the window server (D39).
 final class MenuBarMeterView: NSView {
     static let barWidth: CGFloat = 3
     static let barGap: CGFloat = 1
     static let width: CGFloat = barWidth * 2 + barGap
-    static let height: CGFloat = 14
-    private static let floorDb: Float = -60
-    private static let releaseDbPerSec: Float = 26
-    private static let clipHold: CFTimeInterval = 1.5
+    static let height = CGFloat(MenuBarMeterPolicy.height)
 
     var dimmed = false {
         didSet { if dimmed != oldValue { applyColors() } }
@@ -103,11 +100,9 @@ final class MenuBarMeterView: NSView {
 
     private let tracks = [CALayer(), CALayer()]
     private let fills = [CALayer(), CALayer()]
-    private var levels: [Float] = [-120, -120]
-    private var targets: [Float] = [-120, -120]
-    private var clipUntil: [CFTimeInterval] = [0, 0]
-    private var link: CADisplayLink?
-    private var lastStep: CFTimeInterval = 0
+    private var policy = MenuBarMeterPolicy()
+    private var bars = [MenuBarMeterPolicy.Bar(), MenuBarMeterPolicy.Bar()]
+    private var fillColor = CGColor.clear
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -127,7 +122,12 @@ final class MenuBarMeterView: NSView {
 
     override func layout() {
         super.layout()
-        render()
+        withoutAnimation {
+            for i in 0..<2 {
+                let x = CGFloat(i) * (Self.barWidth + Self.barGap)
+                tracks[i].frame = CGRect(x: x, y: 0, width: Self.barWidth, height: bounds.height)
+            }
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -139,75 +139,35 @@ final class MenuBarMeterView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func ingest(left: Float, right: Float) {
-        targets = [left, right]
-        let now = CACurrentMediaTime()
-        for i in 0..<2 where MenuBarMeterPolicy.isOverFullScale(targets[i]) {
-            clipUntil[i] = now + Self.clipHold
-        }
-        // Instant attack here, so a rising level shows even before the link's next frame.
-        for i in 0..<2 where targets[i] > levels[i] {
-            levels[i] = targets[i]
-        }
-        render()
-        if isMoving { startLink() }
-    }
-
-    private var isMoving: Bool {
-        (0..<2).contains { levels[$0] > Self.floorDb || clipUntil[$0] > CACurrentMediaTime() }
-    }
-
-    private func startLink() {
-        guard link == nil, window != nil else { return }
-        let l = displayLink(target: self, selector: #selector(step(_:)))
-        l.add(to: .main, forMode: .common)
-        link = l
-        lastStep = 0
-    }
-
-    @objc private func step(_ link: CADisplayLink) {
-        let now = link.timestamp
-        let dt = Float(lastStep == 0 ? 1.0 / 60 : min(0.1, now - lastStep))
-        lastStep = now
-        for i in 0..<2 {
-            levels[i] = max(targets[i], levels[i] - Self.releaseDbPerSec * dt)
-        }
-        render()
-        if !isMoving {
-            link.invalidate()
-            self.link = nil
-        }
+        let next = policy.bars(peaks: [left, right], now: CACurrentMediaTime())
+        guard next != bars else { return }
+        bars = next
+        withoutAnimation { drawBars() }
     }
 
     private func applyColors() {
         var track = CGColor.clear
-        var fill = CGColor.clear
         effectiveAppearance.performAsCurrentDrawingAppearance {
             track = NSColor.labelColor.withAlphaComponent(0.18).cgColor
-            fill = NSColor.labelColor.withAlphaComponent(dimmed ? 0.45 : 0.9).cgColor
+            fillColor = NSColor.labelColor.withAlphaComponent(dimmed ? 0.45 : 0.9).cgColor
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for t in tracks { t.backgroundColor = track }
-        fillColor = fill
-        CATransaction.commit()
-        render()
+        withoutAnimation {
+            for t in tracks { t.backgroundColor = track }
+            drawBars()
+        }
     }
 
-    private var fillColor = CGColor.clear
+    private func drawBars() {
+        for i in 0..<2 {
+            fills[i].frame = CGRect(x: 0, y: 0, width: Self.barWidth, height: CGFloat(bars[i].points))
+            fills[i].backgroundColor = bars[i].clipped && !dimmed ? NSColor.systemRed.cgColor : fillColor
+        }
+    }
 
-    private func render() {
+    private func withoutAnimation(_ change: () -> Void) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let now = CACurrentMediaTime()
-        let h = bounds.height
-        for i in 0..<2 {
-            let x = CGFloat(i) * (Self.barWidth + Self.barGap)
-            tracks[i].frame = CGRect(x: x, y: 0, width: Self.barWidth, height: h)
-            let fraction = CGFloat(max(0, min(1, (levels[i] - Self.floorDb) / -Self.floorDb)))
-            fills[i].frame = CGRect(x: 0, y: 0, width: Self.barWidth, height: (fraction * h).rounded())
-            fills[i].backgroundColor = clipUntil[i] > now && !dimmed
-                ? NSColor.systemRed.cgColor : fillColor
-        }
+        change()
         CATransaction.commit()
     }
 }

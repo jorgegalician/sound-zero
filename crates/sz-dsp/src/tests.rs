@@ -2,36 +2,19 @@ use super::*;
 use proptest::prelude::*;
 use sz_protocol::BufferFrames;
 
-/// High-precision f64 reference implementation for differential testing (Layer 3).
-fn reference_meter_f64(left: &[f32], right: &[f32], sample_rate: SampleRate) -> (f64, f64, f64) {
-    let alpha = 1.0_f64 / (3.0_f64 * f64::from(sample_rate.hz()));
-    let mut pl = 0.0_f64;
-    let mut pr = 0.0_f64;
-    let mut ema = 0.0_f64;
-    for (&l_raw, &r_raw) in left.iter().zip(right.iter()) {
-        let max = f64::from(StereoMeterState::MAX_SAMPLE);
-        let l = if l_raw.is_finite() {
-            f64::from(l_raw).clamp(-max, max)
-        } else {
-            0.0
-        };
-        let r = if r_raw.is_finite() {
-            f64::from(r_raw).clamp(-max, max)
-        } else {
-            0.0
-        };
-        pl = pl.max(l.abs());
-        pr = pr.max(r.abs());
-        let power = f64::midpoint(l * l, r * r);
-        ema += alpha * (power - ema);
-    }
-    (pl, pr, ema)
+/// Plain f64 reference for the vectorised meter (Layer 3 differential test).
+fn reference_peak_f64(samples: &[f32]) -> f64 {
+    let max = f64::from(MAX_METER_SAMPLE);
+    samples
+        .iter()
+        .filter(|x| x.is_finite())
+        .fold(0.0, |p, &x| p.max(f64::from(x).abs().min(max)))
 }
 
 #[test]
 fn latency_at_64_frames_48khz_meets_i4_budget() {
     // Real reachable values: wired 64-frame floor (buf+16) and initial (buf+32) safety offsets.
-    let (initial, floor) = compute_safety_floor(BufferFrames::F64.frames(), false);
+    let (initial, floor, _) = compute_safety_floor(BufferFrames::F64.frames(), false);
     assert_eq!((initial.frames(), floor), (96, 80));
     for safety in [floor, initial.frames()] {
         let lb = LatencyBreakdown::new(SampleRate::HZ_48000, SafetyOffsetFrames::clamp(safety), 0);
@@ -79,26 +62,26 @@ fn ring_inspect_safety_tuner_and_meter_exact_boundaries() {
     );
 
     // SafetyOffsetTuner: step up on underrun, tighten only after STABLE_CALLBACKS_BEFORE_TIGHTEN
-    let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), 80);
+    let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), 80, 352);
     assert_eq!(tuner.on_underrun().frames(), 96);
     for _ in 0..(SafetyOffsetTuner::STABLE_CALLBACKS_BEFORE_TIGHTEN - 1) {
         assert_eq!(tuner.on_clean_callback().frames(), 96);
     }
     assert_eq!(tuner.on_clean_callback().frames(), 92);
     // Never drops below min_frames
-    let mut at_min = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(82), 80);
+    let mut at_min = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(82), 80, 352);
     for _ in 0..SafetyOffsetTuner::STABLE_CALLBACKS_BEFORE_TIGHTEN {
         let _ = at_min.on_clean_callback();
     }
     assert_eq!(at_min.current().frames(), 80);
 
     // Bluetooth / AirPods Pro (512-frame native buffer) must never get Babyface's 80-frame floor
-    let (wired_init, wired_min) = compute_safety_floor(64, false);
-    assert_eq!((wired_init.frames(), wired_min), (96, 80));
-    let (bt_init, bt_min) = compute_safety_floor(512, true);
-    assert_eq!((bt_init.frames(), bt_min), (1536, 1536));
+    let (wired_init, wired_min, wired_max) = compute_safety_floor(64, false);
+    assert_eq!((wired_init.frames(), wired_min, wired_max), (96, 80, 352));
+    let (bt_init, bt_min, bt_max) = compute_safety_floor(512, true);
+    assert_eq!((bt_init.frames(), bt_min, bt_max), (1536, 1536, 3936));
     // Even a stale learned 80-frame offset is clamped up to 1536 on wireless
-    let bt_tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), bt_min);
+    let bt_tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), bt_min, bt_max);
     assert_eq!(bt_tuner.current().frames(), 1536);
 
     for (hz, frames, expected) in [
@@ -106,28 +89,15 @@ fn ring_inspect_safety_tuner_and_meter_exact_boundaries() {
         (96_000, 1024, 3072),
         (192_000, 4096, 8192),
     ] {
-        let (initial, floor) = crate::safety_for_rate(frames, true, SampleRate::clamp(hz));
+        let (initial, floor, _) = crate::safety_for_rate(frames, true, SampleRate::clamp(hz));
         assert_eq!((initial.frames(), floor), (expected, expected));
     }
 
-    // StereoMeterState: reset_peaks clears peaks and silence decays EMA downward
-    let mut meter = StereoMeterState::new(SampleRate::HZ_48000);
-    meter.process_block(&[0.5; 64], &[0.25; 64]);
-    assert!((meter.peak_left() - 0.5).abs() < 1e-6);
-    assert!((meter.peak_right() - 0.25).abs() < 1e-6);
-    let ema_hot = meter.mean_square();
-    meter.reset_peaks();
-    assert_eq!(meter.peak_left(), 0.0);
-    assert_eq!(meter.peak_right(), 0.0);
-    meter.process_block(&[0.0; 256], &[0.0; 256]);
-    assert!(meter.mean_square() < ema_hot);
-
-    // Finite but absurd samples (a broken plug-in) never poison the mean square (Kani find).
-    let mut garbage = StereoMeterState::new(SampleRate::HZ_48000);
-    garbage.process_block(&[3.3e35, -1.5e38], &[f32::MAX, 1.0]);
-    garbage.process_block(&[1.0, 0.5], &[f32::MIN, 0.0]);
-    assert!(garbage.mean_square().is_finite());
-    assert_eq!(garbage.peak_left(), StereoMeterState::MAX_SAMPLE);
+    // Broken plug-in output never reaches the meter as NaN, infinity or an absurd level.
+    assert_eq!(peak(&[]), 0.0);
+    assert_eq!(peak(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]), 0.0);
+    assert_eq!(peak(&[f32::NAN, -0.5, 0.25]), 0.5);
+    assert_eq!(peak(&[3.3e35, 1.0]), MAX_METER_SAMPLE);
 }
 
 proptest! {
@@ -156,8 +126,10 @@ proptest! {
     fn safety_tuner_never_violates_bounds(
         events in proptest::collection::vec(any::<bool>(), 0..500),
         min_f in 0u32..128,
+        range in 0u32..512,
     ) {
-        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(min_f), min_f);
+        let max_f = min_f + range;
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(min_f), min_f, max_f);
         for underrun in events {
             let val = if underrun {
                 tuner.on_underrun()
@@ -165,35 +137,19 @@ proptest! {
                 tuner.on_clean_callback()
             };
             prop_assert!(val.frames() >= min_f);
-            prop_assert!(val.frames() <= sz_protocol::MAX_SAFETY_OFFSET_FRAMES);
+            prop_assert!(val.frames() <= max_f);
         }
     }
 
-    /// Differential test: f32 RT meter matches f64 reference within tolerance.
+    /// Every length, so both the eight-wide loop and its remainder are compared.
     #[test]
-    fn rt_meter_matches_f64_reference(
-        samples in proptest::collection::vec((-1.0_f32..=1.0_f32, -1.0_f32..=1.0_f32), 1..512),
+    fn peak_matches_the_f64_reference(
+        samples in proptest::collection::vec(
+            prop_oneof![4 => -1.0_f32..=1.0, 1 => any::<f32>()],
+            0..80,
+        ),
     ) {
-        let mut left = [0.0_f32; 512];
-        let mut right = [0.0_f32; 512];
-        let n = samples.len();
-        for (i, &(l, r)) in samples.iter().enumerate() {
-            if let Some(slot) = left.get_mut(i) {
-                *slot = l;
-            }
-            if let Some(slot) = right.get_mut(i) {
-                *slot = r;
-            }
-        }
-        let (Some(l_slice), Some(r_slice)) = (left.get(..n), right.get(..n)) else {
-            return Ok(());
-        };
-        let mut rt = StereoMeterState::new(SampleRate::HZ_48000);
-        rt.process_block(l_slice, r_slice);
-        let (ref_l, ref_r, ref_ema) = reference_meter_f64(l_slice, r_slice, SampleRate::HZ_48000);
-
-        prop_assert!((f64::from(rt.peak_left()) - ref_l).abs() < 1e-6);
-        prop_assert!((f64::from(rt.peak_right()) - ref_r).abs() < 1e-6);
-        prop_assert!((f64::from(rt.mean_square()) - ref_ema).abs() < 1e-5);
+        let difference = f64::from(peak(&samples)) - reference_peak_f64(&samples);
+        prop_assert!(difference.abs() < 1e-12);
     }
 }

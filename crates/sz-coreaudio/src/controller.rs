@@ -13,7 +13,7 @@ use crate::{
 };
 use health::Close;
 use std::time::{Duration, Instant};
-use sz_dsp::SafetyOffsetTuner;
+use sz_dsp::{SafetyOffsetTuner, compute_safety_floor};
 use sz_engine::CompiledGraph;
 use sz_model::reconciler::{ReconcileAction, reconcile};
 
@@ -55,6 +55,7 @@ pub struct LiveController {
     volume_settle: crate::volume::VolumeSettle,
     mute_settle: crate::volume::MuteSettle,
     apps: apps::AppTracker,
+    loudness_until: Option<Instant>,
 }
 
 impl LiveController {
@@ -67,8 +68,7 @@ impl LiveController {
         claim_output: bool,
         data_dir: std::path::PathBuf,
     ) -> Self {
-        let min_safety = state.buffer_frames.frames().saturating_add(16);
-        let initial = SafetyOffsetFrames::clamp(state.buffer_frames.frames().saturating_add(32));
+        let (initial, min, max) = compute_safety_floor(state.buffer_frames.frames(), false);
         Self {
             requested_buffer: state.buffer_frames,
             state,
@@ -79,7 +79,7 @@ impl LiveController {
             meters: Vec::new(),
             routes: Vec::new(),
             plugins: PluginPool::with_data_dir(data_dir),
-            tuner: SafetyOffsetTuner::new(initial, min_safety),
+            tuner: SafetyOffsetTuner::new(initial, min, max),
             last_callbacks: 0,
             health: health::Health::default(),
             incidents: incidents::IncidentHistory::default(),
@@ -90,6 +90,7 @@ impl LiveController {
             volume_settle: crate::volume::VolumeSettle::default(),
             mute_settle: crate::volume::MuteSettle::default(),
             apps: apps::AppTracker::default(),
+            loudness_until: None,
         }
     }
 
@@ -313,6 +314,10 @@ impl LiveController {
             events_log.push(format!("safety offset adjusted to {frames} frames"));
         }
         let telemetry = self.live_telemetry();
+        let loudness = self.loudness_until.is_some_and(|t| Instant::now() < t);
+        for m in &self.meters {
+            m.meter.want_loudness(loudness);
+        }
         let meters = self.meters.iter().map(NodeMeter::take).collect();
         let apps = self.sync_apps();
         ControllerSnapshot {

@@ -67,7 +67,7 @@ impl LiveController {
         // The device may grant another size. Remember what was asked; never write the granted
         // size into the user's preference, which must survive a fallback device (D33).
         self.requested_buffer = buffer_frames;
-        let (default_init, min_safety) =
+        let (default_init, min_safety, max_safety) =
             safety_for_rate(actual_t.buffer_frames, is_wireless, actual_sr);
         let usb = devices.iter().any(|d| {
             d.uid == device_uid.as_str() && d.transport == crate::transport::Transport::Usb
@@ -78,22 +78,15 @@ impl LiveController {
             actual_sr.hz(),
             actual_t.hardware_safety_frames,
         ));
-        let seeded = self
-            .state
-            .learned_safety_offsets
-            .get(&health::key(device_uid, &actual_t))
-            .or_else(|| {
-                (!is_wireless)
-                    .then(|| self.state.learned_safety_offsets.get(device_uid.as_str()))
-                    .flatten()
-                    .filter(|&&frames| frames >= min_safety && frames <= default_init.frames())
-            })
-            .copied()
-            .unwrap_or_else(|| default_init.frames())
-            .max(min_safety);
-        let initial_safety = SafetyOffsetFrames::clamp(seeded);
-        self.tuner = SafetyOffsetTuner::new(initial_safety, min_safety);
-        sess.set_requested_safety(initial_safety.frames());
+        let learned = &self.state.learned_safety_offsets;
+        let exact = learned.get(&health::key(device_uid, &actual_t)).copied();
+        let legacy = learned.get(device_uid.as_str()).copied();
+        let legacy = legacy.filter(|_| !is_wireless);
+        let steady = default_init.frames();
+        let seeded = saved_safety(exact, legacy, (min_safety, steady), max_safety)
+            .map_or(default_init, SafetyOffsetFrames::clamp);
+        self.tuner = SafetyOffsetTuner::new(seeded, min_safety, max_safety);
+        sess.set_requested_safety(self.tuner.current().frames());
         // Shortfalls seen while plug-ins loaded say nothing about this device's timing.
         let _ = sess.take_shortfall();
         let (main, max) = self.plugins.path_latency(&self.state, self.health.channels);
@@ -112,6 +105,20 @@ impl LiveController {
     }
 }
 
+/// The saved offset to start from, if one is usable. `legacy` values, saved before offsets were kept
+/// per rate and buffer, must lie between `min` and `steady`. A value above `max` came from a paused producer
+/// in a version before D38 and would add up to 170 ms, so it is ignored.
+fn saved_safety(
+    exact: Option<u32>,
+    legacy: Option<u32>,
+    (min, steady): (u32, u32),
+    max: u32,
+) -> Option<u32> {
+    exact
+        .filter(|&frames| frames <= max)
+        .or(legacy.filter(|frames| (min..=steady).contains(frames)))
+}
+
 /// At entry the output target is H + device safety frames ahead. Reading
 /// the whole block needs another H frames. A busy producer may use its
 /// entire cycle. Leave eight frames for dispatch jitter within the 2 ms budget.
@@ -128,6 +135,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_saved_pause_is_ignored_and_a_measured_offset_is_kept() {
+        // Values found on a real machine: a Babyface at 32 frames, built-in speakers at 32.
+        assert_eq!(saved_safety(Some(8128), Some(48), (96, 64), 304), None);
+        assert_eq!(saved_safety(Some(116), Some(48), (48, 64), 304), Some(116));
+        assert_eq!(saved_safety(Some(8128), Some(48), (48, 64), 304), Some(48));
+        assert_eq!(saved_safety(None, None, (48, 64), 304), None);
+    }
+
+    #[test]
     fn short_usb_quantum_covers_busy_writer_at_every_block_phase() {
         let floor = usb_reserve(true, 32, 48_000, 24);
         assert_eq!(floor, 96);
@@ -137,7 +153,7 @@ mod tests {
             let committed = start - i64::from(floor) + 8;
             assert!(committed <= -56);
         }
-        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(48), floor);
+        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(48), floor, 304);
         for _ in 0..SafetyOffsetTuner::STABLE_CALLBACKS_BEFORE_TIGHTEN {
             tuner.on_clean_callback();
         }

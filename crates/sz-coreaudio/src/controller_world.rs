@@ -3,6 +3,7 @@
 
 use super::{ControllerSnapshot, LiveController};
 use crate::AudioSession;
+use std::time::{Duration, Instant};
 use sz_model::reconciler::ObservedWorld;
 use sz_model::{AppState, ChainOwner, DeviceUid};
 use sz_protocol::{BufferFrames, SampleRate};
@@ -68,6 +69,12 @@ impl LiveController {
             .and_then(|c| c.get(slot_index))
             .map_or("Plug-in", |s| s.display_name.as_str());
         self.plugins.open_editor(owner, slot_index, title)
+    }
+
+    /// Keeps LUFS-S measured for the next ten seconds. Readings appear three seconds after the
+    /// first request; whoever wants a continuous figure asks again before the ten are over (D40).
+    pub fn request_loudness(&mut self) {
+        self.loudness_until = Some(Instant::now() + Duration::from_secs(10));
     }
 
     /// Non-destructive read-only snapshot for `control.sock` `status`/`diagnostics` (never

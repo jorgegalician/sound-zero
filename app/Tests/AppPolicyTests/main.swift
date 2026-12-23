@@ -14,6 +14,29 @@ func check(_ ok: Bool, _ what: String, line: Int = #line) {
 check(!MenuBarMeterPolicy.isOverFullScale(-0.1), "near-full-scale peaks stay neutral")
 check(!MenuBarMeterPolicy.isOverFullScale(0), "0 dBFS must not trigger or extend the red hold")
 check(MenuBarMeterPolicy.isOverFullScale(0.000001), "even a small peak above 0 dBFS triggers red")
+do {
+    typealias Bar = MenuBarMeterPolicy.Bar
+    var meter = MenuBarMeterPolicy()
+    let silent: [Float] = [-120, -120]
+    check(meter.bars(peaks: silent, now: 10) == [Bar(), Bar()], "silence shows empty bars")
+    check(meter.bars(peaks: [0, -30], now: 10.05) == [Bar(points: 14), Bar(points: 7)], "attack is instant")
+    var now = 10.05, changes = 0
+    var shown = [Bar(points: 14), Bar(points: 7)]
+    while now < 12.4 {
+        now += 0.05
+        let next = meter.bars(peaks: silent, now: now)
+        check(zip(next, shown).allSatisfy { $0.points <= $1.points && $1.points - $0.points <= 1 },
+              "a 20 Hz release never jumps by more than one point")
+        if next != shown { changes += 1 }
+        shown = next
+    }
+    check(shown == [Bar(), Bar()], "the bars empty before the fast tick ends")
+    check(changes <= 21, "a release redraws once per visible step, not once per frame")
+    let clip = meter.bars(peaks: [1, -120], now: 20)
+    check(clip == [Bar(points: 14, clipped: true), Bar()], "above full scale turns that bar red")
+    check(meter.bars(peaks: silent, now: 21.4)[0].clipped, "red holds for 1.5 s")
+    check(!meter.bars(peaks: silent, now: 21.6)[0].clipped, "then clears")
+}
 
 func item(_ name: String, _ vendor: String = "Vendor") -> PluginCatalogItem {
     PluginCatalogItem(id: name, name: name, vendor: vendor, format: "AudioUnit", bundle_path: "")
@@ -88,7 +111,7 @@ check(tiny.height == 200, "never smaller than the minimum height")
 check(TickPolicy.interval(panelVisible: false, now: t0, boostUntil: .distantPast, meterActive: true) == 0.05,
       "closed but metering → 20 Hz")
 let heard = TickPolicy.meterActiveUntil(previous: .distantPast, now: t0, mainPeakDb: -30)
-check(heard == t0.addingTimeInterval(2), "an audible Main peak holds the fast rate for 2 s")
+check(heard == t0.addingTimeInterval(3), "an audible Main peak holds the fast rate for 3 s")
 check(TickPolicy.meterActiveUntil(previous: heard, now: t0.addingTimeInterval(1), mainPeakDb: -120) == heard,
       "silence keeps the previous deadline")
 check(TickPolicy.meterActiveUntil(previous: .distantPast, now: t0, mainPeakDb: -80) == .distantPast,

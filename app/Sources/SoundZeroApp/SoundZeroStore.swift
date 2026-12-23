@@ -216,7 +216,7 @@ final class SoundZeroStore {
         }
     }
 
-    /// Apps playing into Sound Zero (driver IO running) or Main heard in the last 2 s keep the
+    /// Apps playing into Sound Zero (driver IO running) or Main heard in the last 3 s keep the
     /// closed tick at 20 Hz for the menu-bar meter; otherwise it idles at the closed rate.
     private func feedMenuBarMeter(_ payload: TickPayloadModel) {
         guard let onMainPeaks else { return }

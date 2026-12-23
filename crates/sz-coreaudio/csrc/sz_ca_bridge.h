@@ -297,6 +297,7 @@ bool sz_ca_session_apply_mute(sz_ca_session_t *session, uint32_t first_element,
 /* Public C ABI consumed by `crates/sz-coreaudio/src/lib.rs`. */
 uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count);
 uint64_t sz_ca_device_list_generation(void);
+uint64_t sz_ca_device_details_generation(void);
 bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_based_channel,
                             char *out_buf, uint32_t cap);
 int32_t sz_ca_probe_attach(uint32_t *out_owner_uid);
@@ -340,6 +341,10 @@ typedef struct sz_ca_app_identity {
     char name[128];
     char bundle_path[1024];
 } sz_ca_app_identity_t;
+
+/* Calls `changed` on a CoreAudio thread whenever a process starts or stops using audio. Main thread;
+ * one process-wide callback, never removed. */
+void sz_ca_watch_audio_processes(void (*changed)(void));
 
 /* Connected clients with their peaks since the previous call (peaks reset on read). */
 uint32_t sz_ca_session_take_clients(sz_ca_session_t *session, sz_ca_client_t *out, uint32_t max, bool peaks);

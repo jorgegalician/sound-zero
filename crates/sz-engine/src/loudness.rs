@@ -54,6 +54,8 @@ pub(super) struct Loudness {
     left: (Biquad, Biquad),
     right: (Biquad, Biquad),
     history: Vec<f32>,
+    /// How much of `history` this measurement has written; older entries are stale.
+    filled: usize,
     pos: usize,
     sum: f64,
     scale: f64,
@@ -66,38 +68,63 @@ impl Loudness {
             left: pair,
             right: pair,
             history: vec![0.0; 3 * rate.hz() as usize],
+            filled: 0,
             pos: 0,
             sum: 0.0,
             scale: 1.0 / (3.0 * hz),
         }
     }
+    /// Forgets the measurement without touching the history, so it is cheap on the audio thread.
+    pub(super) fn stop(&mut self) {
+        if self.filled == 0 {
+            return;
+        }
+        for (a, b) in [&mut self.left, &mut self.right] {
+            (a.z1, a.z2, b.z1, b.z2) = (0.0, 0.0, 0.0, 0.0);
+        }
+        (self.filled, self.pos, self.sum) = (0, 0, 0.0);
+    }
+
+    /// Mean power over the last three seconds, or `None` until three seconds have been measured.
     #[allow(clippy::cast_possible_truncation)]
-    pub(super) fn power(&mut self, left: &[f32], right: &[f32]) -> f32 {
+    pub(super) fn power(&mut self, left: &[f32], right: &[f32]) -> Option<f32> {
+        let window = self.history.len();
         for (&l, &r) in left.iter().zip(right) {
             let a = self.left.1.sample(self.left.0.sample(f64::from(l)));
             let b = self.right.1.sample(self.right.0.sample(f64::from(r)));
             let energy = (a * a + b * b) as f32;
             if let Some(old) = self.history.get_mut(self.pos) {
-                self.sum += f64::from(energy) - f64::from(*old);
+                if self.filled == window {
+                    self.sum -= f64::from(*old);
+                } else {
+                    self.filled += 1;
+                }
+                self.sum += f64::from(energy);
                 *old = energy;
             }
             self.pos += 1;
-            if self.pos == self.history.len() {
+            if self.pos == window {
                 self.pos = 0;
             }
         }
-        (self.sum.max(0.0) * self.scale) as f32
+        (self.filled == window).then(|| (self.sum.max(0.0) * self.scale) as f32)
     }
 }
 #[test]
 #[allow(clippy::cast_precision_loss)]
 fn reference_tone_and_expiry() {
-    let mut middle = Loudness::new(SampleRate::HZ_48000);
-    let wave: Vec<_> = (0..144_000)
+    let mut meter = Loudness::new(SampleRate::HZ_48000);
+    let wave: Vec<_> = (0..143_999)
         .map(|i| (std::f32::consts::TAU * (i % 48) as f32 / 48.0).sin() * 0.1)
         .collect();
-    let power = middle.power(&wave, &wave);
-    assert!((-0.691 + 10.0 * power.log10() + 20.0).abs() < 0.1);
+    assert_eq!(meter.power(&wave, &wave), None);
+    let full = meter.power(&[0.0], &[0.0]);
+    assert!(full.is_some_and(|p| (-0.691 + 10.0 * p.log10() + 20.0).abs() < 0.1));
     let zeros = vec![0.0; 150_000];
-    assert!(middle.power(&zeros, &zeros) < 1e-12);
+    assert!(meter.power(&zeros, &zeros).is_some_and(|p| p < 1e-12));
+    // Stopping leaves nothing behind for the next measurement.
+    meter.power(&wave, &wave);
+    meter.stop();
+    assert_eq!(meter.power(&[0.0], &[0.0]), None);
+    assert!(meter.power(&zeros, &zeros).is_some_and(|p| p < 1e-12));
 }

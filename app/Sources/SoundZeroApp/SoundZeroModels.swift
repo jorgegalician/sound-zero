@@ -135,7 +135,6 @@ struct MeterModel: Codable, Identifiable {
     let peak_dbfs: Float
     let peak_left_dbfs: Float
     let peak_right_dbfs: Float
-    let lufs_short: Float
 }
 
 /// One app playing through Sound Zero (or starred), keyed by bundle id.

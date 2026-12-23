@@ -256,6 +256,7 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
             break;
         }
         ticks += 1;
+        ctrl.request_loudness();
         let snap = ctrl.tick();
         for ev in &snap.recovery_events {
             println!("  [event] {ev}");
@@ -272,10 +273,11 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
                 .meters
                 .iter()
                 .map(|m| {
-                    format!(
-                        "{}={:.1}dB({:.1}LUFS)",
-                        m.node_id, m.reading.peak_dbfs, m.reading.lufs_short
-                    )
+                    let lufs = m
+                        .reading
+                        .lufs_short
+                        .map_or_else(|| "-".to_owned(), |l| format!("{l:.1}"));
+                    format!("{}={:.1}dB({lufs}LUFS)", m.node_id, m.reading.peak_dbfs)
                 })
                 .collect::<Vec<_>>()
                 .join(" ");

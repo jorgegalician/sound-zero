@@ -13,7 +13,7 @@ pub use mix::{RouteFeed, RouteTarget};
 
 use crate::meters::AtomicOutputMeter;
 use std::sync::Arc;
-use sz_dsp::{StereoMeterState, apply_monitor_mode, gain_ramp_step};
+use sz_dsp::{apply_monitor_mode, gain_ramp_step, peak};
 use sz_protocol::{ChannelPair, MonitorMode, SampleRate};
 
 /// Narrow real-time audio plug-in boundary (AU / VST3 adapters implement this behind C ABI).
@@ -58,7 +58,6 @@ pub struct CompiledInput {
     pub source: InputSource,
     pub bypassed: bool,
     pub chain: Vec<Box<dyn AudioProcessor>>,
-    pub meter: StereoMeterState,
     pub atomic_meter: Option<Arc<AtomicOutputMeter>>,
 }
 
@@ -89,7 +88,6 @@ pub struct CompiledOutput {
     pub monitor_mode: MonitorMode,
     pub feed: OutputFeed,
     pub chain: Vec<Box<dyn AudioProcessor>>,
-    pub meter: StereoMeterState,
     pub atomic_meter: Option<Arc<AtomicOutputMeter>>,
 }
 
@@ -101,7 +99,6 @@ impl core::fmt::Debug for CompiledOutput {
             .field("monitor_mode", &self.monitor_mode)
             .field("feed", &self.feed)
             .field("chain_len", &self.chain.len())
-            .field("meter", &self.meter)
             .field("has_atomic_meter", &self.atomic_meter.is_some())
             .finish()
     }
@@ -147,25 +144,29 @@ fn run_chain_and_sanitize(
             proc.process_rt(left, right);
         }
     }
-    for x in left.iter_mut().chain(right.iter_mut()) {
-        if !x.is_finite() || x.abs() > 64.0 {
-            *x = 0.0;
+    // One loop per side: the compiler can then clean several samples at once.
+    for side in [left, right] {
+        for x in side {
+            // False for NaN too.
+            *x = if x.abs() <= 64.0 { *x } else { 0.0 };
         }
     }
 }
 
 fn publish_meter(
-    meter: &mut StereoMeterState,
     loudness: &mut Loudness,
     atomic: Option<&Arc<AtomicOutputMeter>>,
     left: &[f32],
     right: &[f32],
 ) {
-    meter.reset_peaks();
-    meter.process_block(left, right);
-    if let Some(pub_meter) = atomic {
-        pub_meter.publish_rt(meter, loudness.power(left, right));
-    }
+    let Some(meter) = atomic else { return };
+    let power = if meter.loudness_wanted() {
+        loudness.power(left, right)
+    } else {
+        loudness.stop();
+        None
+    };
+    meter.publish_rt(peak(left), peak(right), power);
 }
 
 /// Pre-allocated, fixed-topology audio graph executed on the audio callback thread.
@@ -254,7 +255,7 @@ impl CompiledGraph {
                 r.fill(0.0);
             }
             run_chain_and_sanitize(&mut inp.chain, active && !inp.bypassed, l, r);
-            publish_meter(&mut inp.meter, level, inp.atomic_meter.as_ref(), l, r);
+            publish_meter(level, inp.atomic_meter.as_ref(), l, r);
         }
 
         let (Some(ml), Some(mr)) = (
@@ -303,7 +304,7 @@ impl CompiledGraph {
                 mr.copy_from_slice(sr);
             }
             apply_monitor_mode(out.monitor_mode, sl, sr);
-            publish_meter(&mut out.meter, level, out.atomic_meter.as_ref(), sl, sr);
+            publish_meter(level, out.atomic_meter.as_ref(), sl, sr);
 
             for (ch, src) in [(channels.left(), &*sl), (channels.right(), &*sr)] {
                 if let Some(dst) = device_out_channels.get_mut(usize::from(ch)) {

@@ -145,6 +145,7 @@ pub unsafe extern "C" fn sz_app_free(app: *mut SzApp) {
 
 /// Full snapshot for `control.sock` clients (`szctl status` / command replies).
 pub(crate) fn full_tick_json(a: &mut SzApp) -> Option<String> {
+    a.controller.request_loudness();
     build_tick_json(&mut a.controller, &mut a.ui_sync, a.quit_requested, false)
 }
 

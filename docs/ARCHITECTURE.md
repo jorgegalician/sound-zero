@@ -46,9 +46,9 @@ Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify
 | Layer / Module | Path | Language & Guarantees | Allowed Dependencies |
 |---|---|---|---|
 | **Protocol** | `crates/sz-protocol` | Rust `#![no_std]`, `#![forbid(unsafe_code)]`, `#[repr(C)]` ABI types, refined newtypes, clamping | none |
-| **DSP & Ring** | `crates/sz-dsp` | Rust `#![no_std]`, `#![forbid(unsafe_code)]`, lock-free ring index math, latency tuner, peak and energy | `sz-protocol` |
+| **DSP & Ring** | `crates/sz-dsp` | Rust `#![no_std]`, `#![forbid(unsafe_code)]`, lock-free ring index math, latency tuner, peak | `sz-protocol` |
 | **Model** | `crates/sz-model` | Rust `#![forbid(unsafe_code)]`, pure state, commands, world events, reducer, reconciler diff, schema migrations | `sz-protocol` |
-| **Engine** | `crates/sz-engine` | Rust RT graph executor, immutable graph swap, K-weighted three-second LUFS, `AudioProcessor` trait, debug RT-alloc trap, lock-free diagnostic ring | `sz-protocol`, `sz-dsp` |
+| **Engine** | `crates/sz-engine` | Rust RT graph executor, immutable graph swap, K-weighted three-second LUFS on request (D40), `AudioProcessor` trait, debug RT-alloc trap, lock-free diagnostic ring | `sz-protocol`, `sz-dsp` |
 | **Simulation** | `crates/sz-sim` | Deterministic simulation testing: virtual clock, virtual devices, fault injector, seeded PRNG, trace record/replay | `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine` |
 | **Plug-in Host** | `crates/sz-host` | Native macOS AU (`AudioToolbox`) + MIT Steinberg VST3 SDK 3.8+ behind narrow C ABI, plus separate `sz-vst3-scanner` helper (`com.soundzero.vst3-scanner`) | `sz-protocol`, `sz-engine` |
 | **CoreAudio Bridge** | `crates/sz-coreaudio` | Live `CoreAudio` `IOProc`, Mach IPC driver link, `LiveController`, `PluginPool`, volume-keys mirror | `sz-protocol`, `sz-dsp`, `sz-engine`, `sz-model`, `sz-host` |
@@ -85,7 +85,7 @@ Every guideline is implemented as runnable code in this repository from commit 1
 ### Layer 4 — Formal methods (proves behavior on all inputs)
 - **TLA+ (`formal/tla/DriverLifecycle.tla`)** model-checked by TLC to prove Invariant I1 (liveness & safety of attach, heartbeat expiry, crash hide, clean quit, and `coreaudiod` restart).
 - **SMT / Z3 (`formal/smt/verify_invariants.smt2`)** proving ring-buffer wraparound indexing, clamping safety, and the I4 latency bound over every reachable wired safety offset. The gate fails unless every `(check-sat)` prints `unsat`.
-- **Kani bounded model checking (`#[cfg(kani)] mod proofs`)** in `sz-protocol` (untrusted shared-block decoding is total and clamped for every bit pattern, visibility honours the I1 heartbeat deadlines, every refined type's clamp is valid, channel-pair overlap is symmetric) and `sz-dsp` (ring slot/inspection bounds without overflow, safety floor and tuner invariants, the meter stays finite for any sample). 12 harnesses, about 5 s, in the gate; `tools/setup.sh` installs Kani.
+- **Kani bounded model checking (`#[cfg(kani)] mod proofs`)** in `sz-protocol` (untrusted shared-block decoding is total and clamped for every bit pattern, visibility honours the I1 heartbeat deadlines, every refined type's clamp is valid, channel-pair overlap is symmetric) and `sz-dsp` (ring slot/inspection bounds without overflow, safety range and tuner invariants, the metered peak is finite and covers every sample). 12 harnesses, about 5 s, in the gate; `tools/setup.sh` installs Kani.
 
 ### Layer 5 — Runtime verification & deterministic simulation
 - **RT allocation trap** in `sz-engine` tests/debug builds: panics immediately if any heap allocation occurs inside an audio callback.

@@ -3,6 +3,7 @@
 //! to `sz_engine::CompiledGraph` via wait-free `TripleBuffer` handoff.
 //! Thread: Control/Main thread for API calls; `rt_process_trampoline` runs on Audio thread.
 
+mod client_gains;
 pub mod clients;
 pub mod controller;
 mod devices;
@@ -13,7 +14,7 @@ pub mod transport;
 pub mod volume;
 mod vst3_preflight;
 
-pub use crate::devices::{AudioDeviceInfo, device_list_generation, list_devices};
+pub use crate::devices::{AudioDeviceInfo, device_info_generation, list_devices};
 use crate::handoff::TripleBuffer;
 use core::ffi::{c_char, c_void};
 use core::slice;
@@ -226,7 +227,7 @@ unsafe extern "C" fn rt_process_trampoline(
 /// Cleanly stops `CoreAudio` IO, restores system output, and detaches from the driver on `Drop`.
 #[derive(Debug)]
 pub struct AudioSession {
-    gains: clients::GainWorker,
+    gains: client_gains::GainWorker,
     raw: *mut RawSession,
     /// Stable heap allocation read by the RT `IOProc`; dropped AFTER `sz_ca_session_stop`.
     graph_buf: Box<TripleBuffer<CompiledGraph>>,
@@ -266,7 +267,7 @@ impl AudioSession {
         Ok(Self {
             raw,
             graph_buf,
-            gains: clients::GainWorker::default(),
+            gains: client_gains::GainWorker::default(),
         })
     }
 

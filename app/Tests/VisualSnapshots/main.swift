@@ -86,12 +86,12 @@ enum VisualHarness {
 
     static func sampleMeters() -> [MeterModel] {
         [
-            MeterModel(id: "primary", peak_dbfs: -8.0, peak_left_dbfs: -8.0, peak_right_dbfs: -11.0, lufs_short: -14.0),
-            MeterModel(id: "out-phones", peak_dbfs: -8.0, peak_left_dbfs: -8.0, peak_right_dbfs: -11.0, lufs_short: -14.0),
-            MeterModel(id: "out-analyzer", peak_dbfs: -10.5, peak_left_dbfs: -10.5, peak_right_dbfs: -13.5, lufs_short: -16.0),
-            MeterModel(id: "in-mic", peak_dbfs: -16.5, peak_left_dbfs: -16.5, peak_right_dbfs: -19.5, lufs_short: -22.0),
-            MeterModel(id: "in-synth", peak_dbfs: -12.8, peak_left_dbfs: -12.8, peak_right_dbfs: -15.8, lufs_short: -18.0),
-            MeterModel(id: "system", peak_dbfs: -10.5, peak_left_dbfs: -10.5, peak_right_dbfs: -13.5, lufs_short: -16.0),
+            MeterModel(id: "primary", peak_dbfs: -8.0, peak_left_dbfs: -8.0, peak_right_dbfs: -11.0),
+            MeterModel(id: "out-phones", peak_dbfs: -8.0, peak_left_dbfs: -8.0, peak_right_dbfs: -11.0),
+            MeterModel(id: "out-analyzer", peak_dbfs: -10.5, peak_left_dbfs: -10.5, peak_right_dbfs: -13.5),
+            MeterModel(id: "in-mic", peak_dbfs: -16.5, peak_left_dbfs: -16.5, peak_right_dbfs: -19.5),
+            MeterModel(id: "in-synth", peak_dbfs: -12.8, peak_left_dbfs: -12.8, peak_right_dbfs: -15.8),
+            MeterModel(id: "system", peak_dbfs: -10.5, peak_left_dbfs: -10.5, peak_right_dbfs: -13.5),
         ]
     }
 
@@ -376,7 +376,9 @@ struct VisualSnapshotsMain {
         do {
             try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
             let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-            let scale = Int(NSScreen.main?.backingScaleFactor ?? 1)
+            // The captures are drawn at the origin of the primary screen, `screens.first`.
+            // `NSScreen.main` is the focused screen, so it changes as the user clicks between displays.
+            let scale = Int(NSScreen.screens.first?.backingScaleFactor ?? 1)
             try "macos\(major)-\(scale)x".write(
                 to: outDir.appendingPathComponent("environment.txt"), atomically: true, encoding: .utf8
             )

@@ -121,10 +121,10 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         title="Vertical stereo peak meters, peak hold, clip, bypass dimming, idle stop",
         fixture="asymmetric-stereo-peaks",
         ax_ids=("meter",),
-        expected="Accurate L/R peak & LUFS-S, finite on NaN/Inf, >0 dBFS clip rule, dimming on bypass, tick slows when panel hidden.",
+        expected="Accurate L/R peak, LUFS-S on request, finite on NaN/Inf, >0 dBFS clip rule, dimming on bypass, tick slows when panel hidden.",
         cli_commands=("status",),
         checks=(
-            ("dsp-meter-diff", ("cargo", "test", "-p", "sz-dsp", "rt_meter_matches_f64_reference")),
+            ("dsp-meter-diff", ("cargo", "test", "-p", "sz-dsp", "peak_matches_the_f64_reference")),
             ("engine-loudness", ("cargo", "test", "-p", "sz-engine", "--lib")),
             ("app-meter-tick-policy", ("./tools/verify/test_app_policies.sh",)),
         ),

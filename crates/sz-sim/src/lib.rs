@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn safety_tuner_recovers_from_burst_underruns_and_tightens_back() {
         let mut tuner =
-            sz_dsp::SafetyOffsetTuner::new(sz_protocol::SafetyOffsetFrames::clamp(96), 80);
+            sz_dsp::SafetyOffsetTuner::new(sz_protocol::SafetyOffsetFrames::clamp(96), 80, 352);
         let raised = tuner.on_underrun();
         assert_eq!(raised.frames(), 112);
         for _ in 0..8_500 {

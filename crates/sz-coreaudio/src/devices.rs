@@ -30,6 +30,7 @@ unsafe extern "C" {
     ) -> u32;
     fn sz_ca_list_devices(out_list: *mut RawDeviceInfo, max_count: u32) -> u32;
     fn sz_ca_device_list_generation() -> u64;
+    fn sz_ca_device_details_generation() -> u64;
     fn sz_ca_get_channel_name(
         device_id: u32,
         is_input: bool,
@@ -106,9 +107,15 @@ fn query_pair_names(device_id: u32, is_input: bool, channel_count: u32) -> Vec<S
 }
 
 /// Monotonic counter bumped by `CoreAudio` whenever the device list or default output changes.
-/// Callers cache `list_devices()` and re-enumerate only when this value moves.
-pub fn device_list_generation() -> u64 {
+pub(crate) fn device_list_generation() -> u64 {
     unsafe { sz_ca_device_list_generation() }
+}
+
+/// Moves whenever `list_devices()` may return something new: the list, the default output, or a
+/// listed device's name, rate, channels, channel names or headphone jack. Callers cache the list
+/// and re-enumerate when this changes.
+pub fn device_info_generation() -> u64 {
+    device_list_generation().wrapping_add(unsafe { sz_ca_device_details_generation() })
 }
 
 /// Lists all real macOS audio devices (excludes `Sound Zero`).

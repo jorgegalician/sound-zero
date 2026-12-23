@@ -51,16 +51,17 @@
 ; ---------------------------------------------------------------------------
 ; Proof 4: Latency budget & inductive safety-offset bounds (Invariant I4)
 ; Models `sz_dsp::compute_safety_floor` (wired) + `SafetyOffsetTuner` (`on_clean_callback`
-; tightens by 4 down to `floor`, `widen` adds any u32 deficit plus guard up to 8192) for ALL buffers in
+; tightens by 4 down to `floor`, `widen` adds any u32 deficit plus guard up to `ceiling`) for ALL buffers in
 ; [MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES] = [16, 4096]:
-;   floor = clamp(buf + 16), initial = clamp(buf + 32), clamp(x) = min(x, 8192).
+;   floor = clamp(buf + 16), initial = clamp(buf + 32), clamp(x) = min(x, 8192),
+;   ceiling = clamp(buf + 32 + max(4 * buf, rate / 200)) for ALL rates in [8, 192] kHz (D38).
 ;   USB 32-frame scheduling reserve can raise both to at most 96 at 48 kHz.
 ; 4a: the safety offset always covers the IO hop (floor > buf) and
-;     floor <= initial <= 8192.
-; 4b: the full reachable set [floor, 8192] is inductive under BOTH `tighten` (clean callback)
+;     floor <= initial <= ceiling <= 8192.
+; 4b: the full reachable set [floor, ceiling] is inductive under BOTH `tighten` (clean callback)
 ;     and `widen` (underrun), and steady-state [floor, initial] is closed under `tighten`.
 ; 4c: at buf = 64 / 48 kHz every steady-state s in [floor, initial] satisfies
-;     s * 1000 <= 2 * 48000 (<= 2.0 ms).
+;     s * 1000 <= 2 * 48000 (<= 2.0 ms), and no reachable s exceeds 352 frames (7.4 ms).
 ; ---------------------------------------------------------------------------
 (push)
 (declare-const buf (_ BitVec 64))
@@ -77,11 +78,18 @@
 (define-fun tighten ((x (_ BitVec 64))) (_ BitVec 64)
   (ite (bvult (bvsub x (_ bv4 64)) floor_so) floor_so
        (ite (bvult x (_ bv4 64)) floor_so (bvsub x (_ bv4 64)))))
+(declare-const rate (_ BitVec 64))
+(assert (and (bvuge rate (_ bv8000 64)) (bvule rate (_ bv192000 64))))
+(define-fun blocks () (_ BitVec 64) (bvmul (_ bv4 64) buf))
+(define-fun fivems () (_ BitVec 64) (bvudiv rate (_ bv200 64)))
+(define-fun ceil_so () (_ BitVec 64)
+  (reserved (bvadd buf (_ bv32 64) (ite (bvugt blocks fivems) blocks fivems))))
 (declare-const widening (_ BitVec 32))
 (define-fun widen ((x (_ BitVec 64))) (_ BitVec 64)
-  (clampso (bvadd x ((_ zero_extend 32) widening))))
+  (ite (bvugt (bvadd x ((_ zero_extend 32) widening)) ceil_so) ceil_so
+       (bvadd x ((_ zero_extend 32) widening))))
 (define-fun reachable ((x (_ BitVec 64))) Bool
-  (and (bvuge x floor_so) (bvule x (_ bv8192 64))))
+  (and (bvuge x floor_so) (bvule x ceil_so)))
 (define-fun steady ((x (_ BitVec 64))) Bool
   (and (bvuge x floor_so) (bvule x init_so)))
 (assert (bvuge buf (_ bv16 64)))
@@ -91,14 +99,16 @@
   ; 4a (only meaningful while buf + 16 fits under the 8192 clamp)
   (not (bvugt floor_so buf))
   (bvugt floor_so init_so)
-  (bvugt init_so (_ bv8192 64))
-  ; 4b: full reachable set [floor, 8192] is closed under tighten AND widen; steady is closed under tighten
+  (bvugt init_so ceil_so)
+  (bvugt ceil_so (_ bv8192 64))
+  ; 4b: full reachable set [floor, ceiling] is closed under tighten AND widen; steady is closed under tighten
   (not (reachable (tighten s)))
   (not (reachable (widen s)))
   (and (steady s) (not (steady (tighten s))))
   ; 4c: steady-state latency at buf = 64 / 48 kHz is <= 2.0 ms
   (and (bvule buf (_ bv64 64)) (steady s)
-       (bvugt (bvmul s (_ bv1000 64)) (bvmul (_ bv2 64) (_ bv48000 64))))))
+       (bvugt (bvmul s (_ bv1000 64)) (bvmul (_ bv2 64) (_ bv48000 64))))
+  (and (bvule buf (_ bv64 64)) (= rate (_ bv48000 64)) (bvugt s (_ bv352 64)))))
 (check-sat) ; expected: unsat
 (pop)
 

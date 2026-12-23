@@ -84,6 +84,52 @@ bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_base
     return ok && out_buf[0] != '\0';
 }
 
+/* Bumped when a listed device changes in a way the UI shows. Separate from the device-list
+ * generation, which resets the open-retry backoff: opening a device can change its rate. */
+static _Atomic(uint64_t) g_device_details_gen = 0;
+
+static OSStatus ca_device_details_listener(AudioObjectID obj, UInt32 n_addrs,
+                                           const AudioObjectPropertyAddress *addrs, void *ctx) {
+    (void)obj; (void)n_addrs; (void)addrs; (void)ctx;
+    atomic_fetch_add_explicit(&g_device_details_gen, 1u, memory_order_release);
+    return noErr;
+}
+
+uint64_t sz_ca_device_details_generation(void) {
+    return atomic_load_explicit(&g_device_details_gen, memory_order_acquire);
+}
+
+/* Watches every device in `ids` once. A device that left took its listeners with it. */
+static void watch_devices(const AudioObjectID *ids, uint32_t n) {
+    enum { MAX_WATCHED = 64 };
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static AudioObjectID watched[MAX_WATCHED];
+    static uint32_t watched_count = 0;
+    const AudioObjectPropertyAddress details[] = {
+        {kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+         kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeWildcard,
+         kAudioObjectPropertyElementMain},
+        {kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput,
+         kAudioObjectPropertyElementMain},
+        {kAudioObjectPropertyElementName, kAudioObjectPropertyScopeWildcard,
+         kAudioObjectPropertyElementWildcard},
+    };
+    if (n > MAX_WATCHED) n = MAX_WATCHED;
+    pthread_mutex_lock(&lock);
+    for (uint32_t i = 0; i < n; ++i) {
+        bool known = false;
+        for (uint32_t w = 0; w < watched_count; ++w) known = known || watched[w] == ids[i];
+        for (size_t p = 0; !known && p < sizeof(details) / sizeof(details[0]); ++p) {
+            (void)AudioObjectAddPropertyListener(ids[i], &details[p], ca_device_details_listener, NULL);
+        }
+    }
+    memcpy(watched, ids, n * sizeof(*ids));
+    watched_count = n;
+    pthread_mutex_unlock(&lock);
+}
+
 uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count) {
     AudioObjectPropertyAddress a = {
         kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
@@ -98,6 +144,7 @@ uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count) {
         free(ids);
         return 0;
     }
+    watch_devices(ids, sz / (uint32_t)sizeof(AudioObjectID)); /* before reading: miss no change */
     AudioObjectID def_out = kAudioObjectUnknown;
     sz_ca_get_prop(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice,
                    kAudioObjectPropertyScopeGlobal, &def_out, sizeof(def_out));

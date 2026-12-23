@@ -60,6 +60,28 @@ void sz_ca_session_set_client_gain(sz_ca_session_t *s, uint32_t slot, uint32_t g
                           memory_order_release);
 }
 
+static void (*g_processes_changed)(void) = NULL;
+
+static OSStatus ca_process_list_listener(AudioObjectID obj, UInt32 n_addrs,
+                                         const AudioObjectPropertyAddress *addrs, void *ctx) {
+    (void)obj; (void)n_addrs; (void)addrs; (void)ctx;
+    g_processes_changed();
+    return noErr;
+}
+
+static void install_process_list_listener(void) {
+    const AudioObjectPropertyAddress a = {kAudioHardwarePropertyProcessObjectList,
+                                          kAudioObjectPropertyScopeGlobal,
+                                          kAudioObjectPropertyElementMain};
+    (void)AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, ca_process_list_listener, NULL);
+}
+
+void sz_ca_watch_audio_processes(void (*changed)(void)) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    if (!g_processes_changed) g_processes_changed = changed;
+    pthread_once(&once, install_process_list_listener);
+}
+
 static void copy_cf(CFStringRef str, char *dst, uint32_t cap) {
     if (!str || !CFStringGetCString(str, dst, cap, kCFStringEncodingUTF8)) dst[0] = 0;
 }

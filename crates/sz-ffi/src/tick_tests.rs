@@ -113,7 +113,7 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
             peak_dbfs: -12.0,
             peak_left_dbfs: -12.0,
             peak_right_dbfs: -15.0,
-            lufs_short: -18.5,
+            lufs_short: None,
         }],
         apps: vec![AppDto {
             id: "com.apple.Music".to_owned(),
