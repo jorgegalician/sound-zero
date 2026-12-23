@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Common footer shared by Rack, Matrix, Manage presets, and Settings:
-/// `Preset <Name>[*] v` on the left, `Bypass all` / `Bypassed` on the right.
+/// Shared by Rack, Matrix, Manage presets and Settings.
 struct PresetFooter: View {
     let store: SoundZeroStore
     let ui: PanelState
@@ -63,7 +62,6 @@ struct PresetFooter: View {
     }
 }
 
-/// Compact menu anchored above the footer: Default, saved presets with checkmark, divider, Manage presets….
 struct PresetPickerMenu: View {
     let store: SoundZeroStore
     let ui: PanelState

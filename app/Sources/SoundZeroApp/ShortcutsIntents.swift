@@ -1,6 +1,5 @@
 import AppIntents
 
-/// Native macOS Shortcuts integration (`AppIntents`) for presets and bypass.
 struct ToggleSoundZeroBypassIntent: AppIntent {
     static let title: LocalizedStringResource = "Toggle Sound Zero Bypass"
     static let description = IntentDescription("Toggles global plug-in bypass in Sound Zero.")

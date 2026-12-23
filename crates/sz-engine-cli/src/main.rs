@@ -1,4 +1,4 @@
-//! Stage 3 command-line runner, plug-in scanner & probe for Sound Zero.
+//! Command-line runner, plug-in scanner and probe for Sound Zero.
 //! Thread: Main thread.
 
 #![forbid(unsafe_code)]

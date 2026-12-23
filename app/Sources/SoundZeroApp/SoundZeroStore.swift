@@ -300,7 +300,6 @@ final class SoundZeroStore {
         devices.filter { BluetoothAudioPolicy.selectableOutput($0, consentGranted: isConsentGranted) }
     }
 
-    /// Paired Bluetooth audio outputs not already mounted in CoreAudio.
     var connectableBluetoothDevices: [PairedBluetoothDevice] {
         BluetoothAudioPolicy.connectableDevices(
             paired: pairedBluetoothDevices,

@@ -61,7 +61,6 @@ impl SzApp {
         })
     }
 
-    /// Drains any pending `control.sock` requests on the caller thread.
     pub fn drain_control(&mut self) {
         drain_control_requests(self);
     }
@@ -251,8 +250,7 @@ pub unsafe extern "C" fn sz_app_list_plugins_json(filter: *const c_char) -> *mut
     CString::new(json).map_or(core::ptr::null_mut(), CString::into_raw)
 }
 
-/// Returns a pretty-printed JSON diagnostics report (telemetry, active graph, driver status,
-/// connected devices, safe-mode blocklist) for user export. Caller frees via `sz_string_free`.
+/// For user export. Caller frees via `sz_string_free`.
 ///
 /// # Safety
 /// `app` must be a valid non-null pointer from `sz_app_new`.
@@ -268,8 +266,6 @@ pub unsafe extern "C" fn sz_app_diagnostics_json(app: *mut SzApp) -> *mut c_char
     CString::new(json).map_or(core::ptr::null_mut(), CString::into_raw)
 }
 
-/// Frees a C string returned by `sz_app_tick_json` or `sz_app_list_plugins_json`.
-///
 /// # Safety
 /// `ptr` must be null or a pointer returned by `sz_app_*_json`.
 #[unsafe(no_mangle)]
@@ -277,6 +273,16 @@ pub unsafe extern "C" fn sz_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         let _ = unsafe { CString::from_raw(ptr) };
     }
+}
+
+/// Held by a test that starts a child process and by the test that needs `control.sock.lock`
+/// released at once: a child holds a copy of every open file until its program is loaded.
+#[cfg(test)]
+fn no_child_process_starting() -> std::sync::MutexGuard<'static, ()> {
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    STARTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -318,6 +324,7 @@ mod control_sock_tests {
 
     #[test]
     fn duplicate_launch_is_rejected_before_touching_state_or_sentinels() -> Result<(), String> {
+        let _alone = no_child_process_starting();
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_micros())

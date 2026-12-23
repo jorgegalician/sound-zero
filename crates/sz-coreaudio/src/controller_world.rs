@@ -34,7 +34,7 @@ impl LiveController {
         }
     }
 
-    /// Captures live AU/VST3 hex state blobs across all outputs so restarts restore exact settings.
+    /// Includes the plug-ins' live settings, so a restart restores them exactly.
     pub fn snapshot_state_with_live_plugins(&self) -> AppState {
         let mut cloned = self.state.clone();
         for (owner, chain) in cloned.chains_mut() {
@@ -61,7 +61,6 @@ impl LiveController {
         self.state = next;
     }
 
-    /// Opens the live native macOS editor window for a plug-in slot on the Main thread.
     pub fn open_plugin_editor(&self, owner: &ChainOwner, slot_index: usize) -> bool {
         let title = self
             .state

@@ -149,7 +149,7 @@ static void test_block_table_reclamation(void) {
     free(b2);
 }
 
-/* Finding: `was_slaved` must track the *emitted* mode, so a host_d range fallback followed by a
+/* `was_slaved` must track the *emitted* mode, so a host_d range fallback followed by a
  * genuinely slaved timestamp still bumps the seed (HAL must see every timeline discontinuity). */
 static void test_host_range_fallback_tracks_emitted_mode(void) {
     sz_shared_block_t *blk = calloc(1, sizeof(*blk));

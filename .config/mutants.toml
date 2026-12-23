@@ -4,6 +4,8 @@ examine_globs = [
     "crates/sz-dsp/src/**/*.rs",
     "crates/sz-model/src/**/*.rs",
 ]
+# Kani harnesses are not compiled by `cargo test`, so every mutant in them would count as missed.
+exclude_globs = ["crates/*/src/proofs.rs"]
 exclude_re = [
     "impl.*Debug",
     "fn default\\(",

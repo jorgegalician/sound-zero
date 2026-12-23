@@ -104,7 +104,6 @@ impl RouteGainDb {
         self.0
     }
 
-    /// Exact linear gain in `(0.0, 1.0]`.
     pub fn linear(self) -> f32 {
         let offset = i16::from(self.0) - i16::from(MIN_ROUTE_GAIN_DB);
         usize::try_from(offset)
@@ -128,13 +127,11 @@ impl From<RouteGainDb> for i8 {
     }
 }
 
-/// Per-connection route attenuation or mute (D21). Never amplifies; distinct from disconnected.
+/// Gain of a connected route (D21); a disconnected one has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteGain {
-    /// Connected route attenuated by integer dB in `[-60, 0]`.
     Db(RouteGainDb),
-    /// Connected route silenced to exact linear `0.0` (connection remains intact).
     Muted,
 }
 
@@ -163,7 +160,6 @@ impl RouteGain {
         }
     }
 
-    /// Exact linear multiplier in `[0.0, 1.0]`.
     pub fn linear(self) -> f32 {
         match self {
             Self::Db(d) => d.linear(),

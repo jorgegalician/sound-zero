@@ -6,7 +6,7 @@ Low-latency macOS system & hardware audio routing through AU and VST3 plug-in ch
 
 - [docs/SPEC.md](docs/SPEC.md) — Product scope, non-negotiable invariants (I1–I9), v1 boundaries, and side-by-side identifiers.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Crate DAG, 3-thread model, FFI contracts, and the 7-layer verification factory.
-- [Rack + Matrix · approved UI North Star](docs/UI-NORTH-STAR.md) — Start here for the next native UI implementation. Includes the [offline prototype](docs/rack-matrix.html), reference screens and acceptance checks.
+- [Rack + Matrix · approved UI North Star](docs/UI-NORTH-STAR.md) — The design the app implements (D23). Includes the [offline prototype](docs/rack-matrix.html), reference screens and acceptance checks.
 - [docs/DECISIONS.md](docs/DECISIONS.md) — Append-only architectural decision log.
 - [AGENTS.md](AGENTS.md) — Minimal agent rules (only what deterministic tools cannot decide).
 
@@ -29,20 +29,9 @@ sudo ./tools/uninstall.sh [--purge] # Removes app, driver, szctl link and receip
 
 ## CLI tools
 
-- **`szctl`** (`crates/sz-ctl`, linked at `/usr/local/bin/szctl` by the installer, staged at `/Users/Shared/SoundZero/szctl` by dev builds & bundled in `Sound Zero.app/Contents/MacOS/szctl`) — Zero-audio remote control CLI for the running `Sound Zero.app` over an owner-only (`0600`) Unix domain socket (`~/Library/Application Support/SoundZero/control.sock`). Supports `status [--json]`, `bypass`, `output-bypass`, `device`, `preset`, `diagnostics`, `quit`, and `restart`.
+- **`szctl`** (`crates/sz-ctl`, linked at `/usr/local/bin/szctl` by the installer, staged at `/Users/Shared/SoundZero/szctl` by dev builds & bundled in `Sound Zero.app/Contents/MacOS/szctl`) — Zero-audio remote control CLI for the running `Sound Zero.app` over an owner-only (`0600`) Unix domain socket (`~/Library/Application Support/SoundZero/control.sock`). `szctl --help` lists the commands.
 - **`sz-engine-cli`** (`crates/sz-engine-cli`) — Standalone headless CoreAudio engine and AU/VST3 plug-in probe harness (`devices`, `plugins`, `run`, `check`). Never used to control the GUI app.
 
 ## Layout
 
-- `crates/sz-protocol` — `#![no_std]` `#![forbid(unsafe_code)]` shared ABI structs, refined newtypes, untrusted-input clamping.
-- `crates/sz-dsp` — `#![no_std]` `#![forbid(unsafe_code)]` lock-free ring index math, safety-offset latency tuner, peak metering.
-- `crates/sz-model` — Pure state, commands, world events, deterministic reducer, reconciler diff, versioned state migrations.
-- `crates/sz-engine` — Real-time audio graph executor, immutable graph handoff, on-request LUFS-S, debug RT-allocation trap, lock-free diagnostic ring.
-- `crates/sz-sim` — Seeded deterministic simulation testing (virtual clock, devices, faults, trace replay).
-- `crates/sz-ffi` — Narrow `extern "C"` bridge for SwiftUI + ABI layout checks.
-- `driver/` — Minimal C CoreAudio `AudioServerPlugIn` sharing `sz_shared_layout.h`.
-- `host/` — Native macOS AU (`AudioToolbox`) + MIT Steinberg VST3 SDK 3.8+ plug-in host shim.
-- `app/` — Native macOS 15+ SwiftUI app & `AppIntents` (macOS Shortcuts).
-- `formal/` — TLA+ lifecycle model (`formal/tla/`) and Z3 SMT invariant proofs (`formal/smt/`).
-- `tools/` — Verification gate, boundary checker, and setup scripts.
-- `evals/` — Evaluation harness for validating agent rules & skills.
+`crates/` holds the Rust workspace, `driver/` the C HAL driver, `app/` the SwiftUI app, `formal/` the TLA+ and Z3 proofs, `tools/` the build, install and verification scripts, and `evals/` the agent rule checks. The [module table](docs/ARCHITECTURE.md#2-crate--module-dag-strict-downward-only-dependencies) says what each crate may depend on.

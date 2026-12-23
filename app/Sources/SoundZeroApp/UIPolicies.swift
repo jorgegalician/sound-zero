@@ -270,7 +270,6 @@ enum DropCounterPolicy {
     }
 }
 
-/// How often the store polls the engine.
 enum TickPolicy {
     static let visibleInterval: TimeInterval = 0.05
     static let closedInterval: TimeInterval = 0.5

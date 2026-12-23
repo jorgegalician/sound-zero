@@ -33,8 +33,7 @@ pub struct DiagEvent {
     pub value: u64,
 }
 
-/// Fixed-capacity lock-free ring for RT-to-main diagnostics.
-/// Never allocates, never blocks; drops newest event if full and increments `dropped_count`.
+/// Drops the newest event when full.
 #[derive(Debug)]
 pub struct DiagRing<const N: usize> {
     kinds: [AtomicU32; N],
@@ -61,7 +60,6 @@ impl<const N: usize> DiagRing<N> {
         }
     }
 
-    /// Real-time safe push (audio thread only). Never allocates or waits.
     pub fn push_rt(&self, event: DiagEvent) {
         let w = self.write_idx.load(Ordering::Relaxed);
         let r = self.read_idx.load(Ordering::Acquire);
@@ -78,7 +76,6 @@ impl<const N: usize> DiagRing<N> {
         }
     }
 
-    /// Main-thread pop.
     pub fn pop(&self) -> Option<DiagEvent> {
         let r = self.read_idx.load(Ordering::Relaxed);
         let w = self.write_idx.load(Ordering::Acquire);

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Matrix view: device & volume bar -> source × output gain grid -> shared gain strip -> Monitor bar.
 struct MatrixView: View {
     let store: SoundZeroStore
     let ui: PanelState
@@ -100,7 +99,6 @@ struct MatrixView: View {
         let cellWidth = (PopoverView.width - labelColWidth) / CGFloat(colCount)
 
         return VStack(spacing: 0) {
-            // Header row: corner + output columns
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Gain")
@@ -121,7 +119,6 @@ struct MatrixView: View {
             }
             .overlay(alignment: .bottom) { Hairline(color: Palette.hair2) }
 
-            // Source rows
             ForEach(inputs) { inp in
                 HStack(spacing: 0) {
                     sourceLabel(inp)

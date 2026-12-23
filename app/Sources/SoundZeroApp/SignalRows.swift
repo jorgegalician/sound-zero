@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Rack view: Outputs -> hardware Inputs (when device has inputs) -> System with app disclosure.
 struct RackView: View {
     let store: SoundZeroStore
     let ui: PanelState
@@ -151,7 +150,6 @@ struct RackRowShell<Control: View, Selector: View, Add: View, Drawer: View>: Vie
     }
 }
 
-/// Two-column labeled row inside a Rack drawer (`60 pt` label | flexible content).
 struct TrayRow<LabelContent: View, BodyContent: View>: View {
     var alignment: VerticalAlignment = .center
     @ViewBuilder let label: () -> LabelContent

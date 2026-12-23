@@ -45,7 +45,6 @@ struct ChainLabelColumn: View {
     }
 }
 
-/// Plug-in slots, inline ⌘K search, "+ Add plug-in ⌘K", and Remove output/input inside a Rack drawer.
 struct ChainWell: View {
     let store: SoundZeroStore
     let ui: PanelState
@@ -151,8 +150,7 @@ struct ChainWell: View {
     }
 }
 
-/// One plug-in slot row matching `main.png` and `rack.png`:
-/// `[⠿] [⏻] [Name] ... [AU|VST3] [↑] [↓] [×]` (drag handle and arrows hidden when single slot).
+/// The drag handle and arrows are hidden when the chain has a single slot.
 private struct SlotRow<G: Gesture>: View {
     let ownerId: String
     let index: Int

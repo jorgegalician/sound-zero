@@ -1,6 +1,6 @@
 //! Pure domain model for Sound Zero: state, commands, world events, reducer, reconciler,
 //! and schema-versioned state migrations.
-//! Thread: Main thread (pure functions — no I/O, no threads, no audio, no unsafe).
+//! Thread: Main thread (pure).
 
 #![forbid(unsafe_code)]
 
@@ -26,9 +26,7 @@ pub const MAX_HARDWARE_INPUTS: usize = 4;
 /// User consent to take over macOS system sound output (Invariant I5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConsentState {
-    /// App has never been granted permission to claim system output.
     Unclaimed,
-    /// User explicitly approved claiming system output.
     Granted,
 }
 
@@ -91,7 +89,6 @@ impl OutputId {
     }
 }
 
-/// Which node a plug-in chain belongs to: an output or an input.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChainOwner {
     Output(OutputId),
@@ -137,8 +134,9 @@ pub struct PluginSlot {
 pub enum InputKind {
     /// macOS system audio entering via `SoundZero.driver`.
     System,
-    /// Hardware input channels on the active audio interface (e.g. Babyface mic/line).
-    Hardware { channels: ChannelPair },
+    Hardware {
+        channels: ChannelPair,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,7 +187,7 @@ impl OutputNode {
     }
 }
 
-/// Complete, serializable desired state of Sound Zero (single source of truth).
+/// The desired state: single source of truth, persisted as is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppState {
     pub schema_version: u32,
@@ -218,7 +216,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Initial first-run state: `Unclaimed` (Invariant I5), System input -> Primary 1/2 output.
+    /// First run: `Unclaimed` (Invariant I5), System input to outputs 1/2.
     pub fn initial() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
@@ -256,7 +254,6 @@ impl AppState {
         }
     }
 
-    /// The plug-in chain owned by `owner`, if that node exists.
     pub fn chain(&self, owner: &ChainOwner) -> Option<&[PluginSlot]> {
         match owner {
             ChainOwner::Output(id) => self
@@ -272,7 +269,7 @@ impl AppState {
         }
     }
 
-    /// Every chain with its owner: inputs first, then outputs.
+    /// Inputs first, then outputs.
     pub fn chains_mut(&mut self) -> impl Iterator<Item = (ChainOwner, &mut Vec<PluginSlot>)> {
         self.inputs
             .iter_mut()
@@ -284,8 +281,7 @@ impl AppState {
             )
     }
 
-    /// Checks all structural invariants on `AppState`.
-    /// Every transition from `reducer::reduce` must preserve `validate().is_ok()`.
+    /// Every transition from `reducer::reduce` must keep this `Ok`.
     pub fn validate(&self) -> Result<(), DomainError> {
         if self.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(DomainError::UnsupportedSchema(self.schema_version));
@@ -298,8 +294,6 @@ impl AppState {
     }
 }
 
-/// Validates all routing, channel-overlap, and node-identity invariants on `(inputs, outputs)`.
-/// Shared by `AppState::validate` and `PresetConfig::validate`.
 pub(crate) fn validate_routing(
     inputs: &[InputNode],
     outputs: &[OutputNode],
@@ -318,7 +312,6 @@ pub(crate) fn validate_routing(
         ));
     }
 
-    // No overlapping output channel pairs on the interface.
     for (i, a) in outputs.iter().enumerate() {
         for b in outputs.iter().skip(i + 1) {
             if a.id == b.id {
@@ -346,7 +339,7 @@ pub(crate) fn validate_routing(
         }
     }
 
-    // Input IDs are unique, and never reuse an output ID (chains are addressed by either).
+    // An input ID never reuses an output ID either: chains are addressed by both.
     for (i, a) in inputs.iter().enumerate() {
         for b in inputs.iter().skip(i + 1) {
             if a.id == b.id {

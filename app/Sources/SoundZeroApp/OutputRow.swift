@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// One Output row in Rack: Main (with device selector & +) or a secondary output (with Mirror main & pair).
 struct OutputRow: View {
     let store: SoundZeroStore
     let ui: PanelState
@@ -305,7 +304,6 @@ struct OutputDeviceMenu: View {
     }
 }
 
-/// Simple wrapping layout for source chips inside Rack drawers.
 struct FlowWrap: Layout {
     var spacing: CGFloat = 6
 

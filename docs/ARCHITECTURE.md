@@ -63,20 +63,20 @@ Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify
 Every guideline is implemented as runnable code in this repository from commit 1:
 
 ### Layer 1 — Codebase shape (the right thing is the easy thing)
-- **Illegal states unrepresentable:** Refined newtypes (`SampleRate`, `BufferFrames`, `ChannelPair`, `GainDb`, `SafetyOffsetFrames`, `SlotIndex`, `ProtocolVersion`) reject invalid values at construction. `RoutingConfig` guarantees non-overlapping output channel pairs and valid input-to-output references by construction.
+- **Illegal states unrepresentable:** Refined newtypes (`SampleRate`, `BufferFrames`, `ChannelPair`, `RouteGainDb`, `SafetyOffsetFrames`, `RingCapacityFrames`) reject invalid values at construction. `AppState::validate` rejects overlapping output channel pairs and unknown input references, and every reducer transition must pass it.
 - **Compile-time RT safety:** `sz-protocol` and `sz-dsp` are `#![no_std]` with no `alloc` crate — heap allocation, mutexes, and blocking syscalls cannot even compile there.
 - **Deep modules & file ceilings:** Source files stay focused (soft ceiling 400 lines, enforced in `tools/verify/check_boundaries.py`).
 
 ### Layer 2 — Static analysis (catches problems before anything runs)
 - Workspace-wide `clippy` pedantic + `unwrap_used`/`expect_used`/`panic`/`indexing_slicing` denied in library crates.
-- `rustfmt --check` and `clang-format` for formatting determinism.
+- `rustfmt --check` for formatting determinism.
 - `deny.toml` (`cargo-deny`) for license, advisory, and banned-crate checks.
 - `tools/verify/check_boundaries.py` enforcing the crate DAG, `#![no_std]` headers, RT-banned APIs, C/Rust shared layout parity, and file size budgets.
-- Dead-code and unused-import compiler denials (`-D dead_code -D unused_imports`) + `cargo-machete` for unused dependencies.
+- Dead-code and unused-import compiler denials (`-D dead_code -D unused_imports`).
 
 ### Layer 3 — Testing (checks behavior on examples & generated inputs)
 - **Integration & end-to-end tests** over isolated trivial unit tests.
-- **Property-based testing (`proptest`)** on ring wraparound, clock drift/offset arithmetic, shared-memory clamping, and state-machine command sequences.
+- **Property-based testing (`proptest`)** on reducer command sequences, the app-list rule and metering. Ring, clock-tuner and shared-memory bounds are proved for every input in Layer 4 instead.
 - **Golden/snapshot testing (`insta`)** for state serialization and versioned migrations.
 - **Differential testing** comparing fast RT `f32` DSP/metering against high-precision `f64` reference implementations.
 - **Fuzzing (`driver/tests/fuzz_shared_block.c`)** of everything the driver decodes from the app-written shared block (Invariant I3): starts from a valid block so the clock-following path is reached, corrupts chosen fields with NaN/Inf/denormal/extreme or raw bits, and checks each reader's promise (clamped ranges, attenuate-only gain, pre-gain peaks, ring bounds, period-aligned and monotonic timestamps) under ASan + UBSan. The gate runs 20k seeded inputs and fails if the slaved/free-running and alive/dead paths were not all reached; `tools/fuzz-driver.sh [seconds]` runs long, coverage-guided with libFuzzer when Homebrew `llvm` is installed.
@@ -85,7 +85,7 @@ Every guideline is implemented as runnable code in this repository from commit 1
 ### Layer 4 — Formal methods (proves behavior on all inputs)
 - **TLA+ (`formal/tla/DriverLifecycle.tla`)** model-checked by TLC to prove Invariant I1 (liveness & safety of attach, heartbeat expiry, crash hide, clean quit, and `coreaudiod` restart).
 - **SMT / Z3 (`formal/smt/verify_invariants.smt2`)** proving ring-buffer wraparound indexing, clamping safety, and the I4 latency bound over every reachable wired safety offset. The gate fails unless every `(check-sat)` prints `unsat`.
-- **Kani bounded model checking (`#[cfg(kani)] mod proofs`)** in `sz-protocol` (untrusted shared-block decoding is total and clamped for every bit pattern, visibility honours the I1 heartbeat deadlines, every refined type's clamp is valid, channel-pair overlap is symmetric) and `sz-dsp` (ring slot/inspection bounds without overflow, safety range and tuner invariants, the metered peak is finite and covers every sample). 12 harnesses, about 5 s, in the gate; `tools/setup.sh` installs Kani.
+- **Kani bounded model checking (`#[cfg(kani)] mod proofs`)** in `sz-protocol` (untrusted shared-block decoding is total and clamped for every bit pattern, visibility honours the I1 heartbeat deadlines, every refined type's clamp is valid, channel-pair overlap is symmetric) and `sz-dsp` (ring slot/inspection bounds without overflow, safety range and tuner invariants, the metered peak is finite and covers every sample). 14 harnesses in the gate; `tools/setup.sh` installs Kani.
 
 ### Layer 5 — Runtime verification & deterministic simulation
 - **RT allocation trap** in `sz-engine` tests/debug builds: panics immediately if any heap allocation occurs inside an audio callback.

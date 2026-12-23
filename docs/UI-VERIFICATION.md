@@ -1,13 +1,8 @@
 # Rack + Matrix verification plan
 
-This is part of the [approved UI handoff](UI-NORTH-STAR.md). The map describes the target native app. The new tests and CLI capabilities below are work for the implementation agent. Build verification alongside each feature so a later agent can reproduce a failure without this conversation.
+How the [approved UI](UI-NORTH-STAR.md) is checked. `tools/verify/run_journeys.py` implements the feature map below, and the gate fails when the two disagree.
 
-## Where to start today
-
-- Read the [feature audit](design-audit.md) for existing behavior. Compare the [interactive reference](rack-matrix.html) and the [seven captures](ui-reference/) with the native build. Preserve the reference files.
-- The installed command is `szctl` ([CLI](../crates/sz-ctl/src/main.rs), [app controls](../crates/sz-ctl/src/apps_cmd.rs)). With a running app, `szctl status --json` and `szctl apps --json` are read-only starting points. Check the build and socket before exercising anything. A globally installed binary may belong to a different checkout.
-- [App policy checks](../tools/verify/test_app_policies.sh) run in [the gate](../tools/gate.sh). The [AX audit](../tools/verify/ax_audit.swift) uses the real menu bar and checks reachable controls, roles, names and slider values. It needs an unlocked Mac and Accessibility access. Expand it to assert which screens and controls were reached. A nonzero control count alone cannot detect a missing screen.
-- Review [live app](../tools/verify/verify_live_app.sh) and [app volume](../tools/verify/test_apps_live.sh) tests before reuse. Keep tests that affect routing, installed software, user presets or system audio isolated from everyday sessions. Default to disposable settings, deterministic devices, synthetic signals, a test plug-in and a dedicated socket. Fail closed if the target is ambiguous. Restore the initial state on success, failure and cancellation.
+Keep tests that affect routing, installed software, user presets or system audio away from everyday sessions: disposable settings, deterministic devices, synthetic signals and a dedicated socket. Fail closed if the target is ambiguous, and restore the initial state on success, failure and cancellation. A globally installed `szctl` may belong to a different checkout.
 
 ## Feature map
 
@@ -30,15 +25,6 @@ Start at the menu-bar item with a known fixture. Each ID identifies a repeatable
 | keys | Matrix → select output → ⌘K → search → arrows → Return. Repeat with Escape | Correct Rack drawer opens. Guard invalid selection. Escape closes innermost layer first. Test tab order, focus return and keyboard alternatives for drag. |
 | settings | Gear → Settings → return via Rack or Matrix | Buffer restrictions, login, driver status, consent, diagnostics, recovery, uninstall choices and quit remain reachable. No Done or I/O & FX shortcuts. Exercise destructive flows in isolation only. |
 | recovery | First run → decline or consent in fixture → unplug → sleep/wake → relaunch | No silent consent. Check safe fallback, restoration, migration of legacy routes to unity, saved state and actionable errors. Verify preset and bypass Shortcuts. |
-
-## Extend szctl for repeatable verification
-
-Keep the existing command name, scripts and owner-only socket compatible. Preserve the zero-audio CLI boundary. Implement queries and mutations through the same validated commands and published state used by the app. Keep UI navigation in the native accessibility runner. Do not expose a general test backdoor in the shipping app.
-
-1. Provide discoverable help and machine-readable capabilities, build identity and versioned JSON state. Include stable IDs, available pairs, volume capability, app levels, chains and slots, bypass scopes, presets, routes, gains, mute, mirror, listening modes, meters and errors. Distinguish unavailable, disconnected, muted and unity. Bound telemetry collection.
-2. Fill control gaps for the map. Support explicit set operations, enumeration and readback for each mutable audio feature, including individual connections and preset management. Preserve existing commands. Use stable IDs for ambiguous names. Reject invalid ranges, locked routes and stale targets with actionable errors, nonzero exits and no partial changes.
-3. Give agents a bounded way to wait for applied state or a revision, with timeout diagnostics. Exercise the actual CLI against a disposable control endpoint in tests. Cover compatibility, unavailable app, invalid data and permission failures. Document exact runnable commands, example JSON and cleanup for each journey once implemented.
-4. Provide one documented command to list journeys, run one by ID or run all safe journeys with a deterministic fixture. Emit structured per-ID results, expected and actual state, failed step, build, fixture, reproduction command and local artifact paths. Redact personal app/device data in shared reports. Have the gate detect missing, duplicate or unbound journeys. Update the map and command help with each UI change.
 
 ## What counts as evidence
 

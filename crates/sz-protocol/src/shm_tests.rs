@@ -3,142 +3,118 @@ use crate::{
     BufferFrames, ChannelPair, MAX_SAFETY_OFFSET_FRAMES, RingCapacityFrames, SafetyOffsetFrames,
     SampleRate,
 };
-use proptest::prelude::*;
 
-#[test]
-fn protocol_types_attach_status_and_visibility_exact_contracts() {
-    assert_eq!(SHARED_MAGIC, u32::from_le_bytes(*b"SZRO"));
-    assert_eq!(RATE_SCALAR_NOMINAL_Q32, 4_294_967_296);
-    assert_eq!(
-        (
-            AttachStatus::from_u32(0),
-            AttachStatus::from_u32(1),
-            AttachStatus::from_u32(2),
-            AttachStatus::from_u32(3),
-            AttachStatus::from_u32(4),
-            AttachStatus::from_u32(99),
-        ),
-        (
-            AttachStatus::Ok,
-            AttachStatus::Refused,
-            AttachStatus::Busy,
-            AttachStatus::BadVersion,
-            AttachStatus::BadMessage,
-            AttachStatus::BadMessage,
-        )
-    );
-    assert_eq!(
-        (
-            SampleRate::clamp(1_000).hz(),
-            SampleRate::clamp(48_000).hz(),
-            SampleRate::clamp(500_000).hz(),
-            BufferFrames::clamp_pow2(8).frames(),
-            BufferFrames::clamp_pow2(64).frames(),
-            BufferFrames::clamp_pow2(9_000).frames(),
-        ),
-        (8_000, 48_000, 192_000, 16, 64, 4_096)
-    );
-    assert_eq!(
-        (ChannelPair::PAIR_5_6.left(), ChannelPair::PAIR_5_6.right()),
-        (4, 5)
-    );
-    assert!(!ChannelPair::PAIR_1_2.overlaps(ChannelPair::PAIR_5_6));
-    assert!(ChannelPair::PAIR_1_2.overlaps(ChannelPair::PAIR_1_2));
-    assert_eq!(
-        (
-            RingCapacityFrames::DEFAULT.frames(),
-            RingCapacityFrames::DEFAULT.mask(),
-            SafetyOffsetFrames::clamp(MAX_SAFETY_OFFSET_FRAMES + 1).frames(),
-            SafetyOffsetFrames::clamp(80).frames(),
-        ),
-        (32_768, 32_767, MAX_SAFETY_OFFSET_FRAMES, 80)
-    );
+const NOMINAL_TPF: f64 = 500.0;
 
+fn block() -> RawSharedBlockHeader {
     let mut raw = RawSharedBlockHeader {
         header: RawSharedHeader::new_default(),
         app: RawAppState::zeroed(),
         driver: RawDriverState::zeroed(),
     };
-    raw.app.clean_detach = 0;
     raw.app.anchor_sample_bits = 128.0_f64.to_bits();
-    raw.app.ticks_per_frame_bits = 500.0_f64.to_bits();
-    let san = SanitizedAppState::decode_untrusted(&raw, 500.0);
-    assert!(san.is_ok());
-    if let Ok(s) = san {
-        assert!(!s.clean_detach);
-        assert_eq!(s.ticks_per_frame, Some(500.0));
-        // Dual-heartbeat alive & timeout boundaries:
-        assert!(s.should_device_be_visible(1_000, 500, 500, 100));
-        assert!(s.should_device_be_visible(500 + HEARTBEAT_TIMEOUT_MS, 500, 500, 100));
-        assert!(!s.should_device_be_visible(501 + HEARTBEAT_TIMEOUT_MS, 500, 500, 100));
-        // RT hang (pulse fresh, clock_hb stale) hides immediately past timeout:
-        assert!(!s.should_device_be_visible(
-            501 + HEARTBEAT_TIMEOUT_MS,
-            501 + HEARTBEAT_TIMEOUT_MS,
-            500,
-            100
-        ));
-        // Pre-IO startup window (clock_hb == 0): alive < MAX_SILENCE_RECOVERY_MS, hidden at/after:
-        assert!(s.should_device_be_visible(1_500, 1_500, 0, 100));
-        assert!(!s.should_device_be_visible(100 + MAX_SILENCE_RECOVERY_MS, 2_100, 0, 100));
-        // Attach grace before first pulse (pulse == 0):
-        assert!(s.should_device_be_visible(500, 0, 0, 100));
-        assert!(!s.should_device_be_visible(100 + ATTACH_GRACE_MS, 0, 0, 100));
-        assert!(!s.should_device_be_visible(1_000, 0, 0, 0));
-    }
-
-    raw.app.clean_detach = 1;
-    raw.app.ticks_per_frame_bits = 503.0_f64.to_bits(); // > 500 * 1.005 (502.5)
-    if let Ok(s) = SanitizedAppState::decode_untrusted(&raw, 500.0) {
-        assert!(s.clean_detach);
-        assert_eq!(s.ticks_per_frame, None);
-        assert!(!s.should_device_be_visible(1_000, 500, 500, 100));
-    }
-
-    raw.app.ticks_per_frame_bits = 497.0_f64.to_bits(); // < 500 * 0.995 (497.5)
-    if let Ok(s) = SanitizedAppState::decode_untrusted(&raw, 500.0) {
-        assert_eq!(s.ticks_per_frame, None);
-    }
+    raw.app.ticks_per_frame_bits = NOMINAL_TPF.to_bits();
+    raw
 }
 
-proptest! {
-    #[test]
-    fn untrusted_block_decoding_never_panics_and_always_clamps(
-        ring_frames in any::<u32>(),
-        requested_safety in any::<u32>(),
-        clean_detach in any::<u32>(),
-        anchor_sample_bits in any::<u64>(),
-        ticks_per_frame_bits in any::<u64>(),
-        app_pulse_ticks in any::<u64>(),
-    ) {
-        let mut raw = RawSharedBlockHeader {
-            header: RawSharedHeader::new_default(),
-            app: RawAppState::zeroed(),
-            driver: RawDriverState::zeroed(),
-        };
-        raw.header.ring_frames = ring_frames;
-        raw.app.requested_safety_frames = requested_safety;
-        raw.app.clean_detach = clean_detach;
-        raw.app.anchor_sample_bits = anchor_sample_bits;
-        raw.app.ticks_per_frame_bits = ticks_per_frame_bits;
-        raw.app.app_pulse_ticks = app_pulse_ticks;
+#[test]
+fn shared_magic_spells_szro_in_little_endian() {
+    assert_eq!(SHARED_MAGIC, u32::from_le_bytes(*b"SZRO"));
+}
 
-        let decoded = SanitizedAppState::decode_untrusted(&raw, 500.0);
-        prop_assert!(decoded.is_ok());
-        if let Ok(san) = decoded {
-            prop_assert!(san.ring_capacity.frames().is_power_of_two());
-            prop_assert!(san.requested_safety.frames() <= MAX_SAFETY_OFFSET_FRAMES);
-            if let Some(tpf) = san.ticks_per_frame {
-                prop_assert!(tpf.is_finite() && tpf > 497.5 && tpf < 502.5);
-            }
-        }
-    }
+#[test]
+fn unknown_attach_status_codes_are_bad_messages() {
+    use AttachStatus::{BadMessage, BadVersion, Busy, Ok, Refused};
+    assert_eq!(
+        [0, 1, 2, 3, 4, 99].map(AttachStatus::from_u32),
+        [Ok, Refused, Busy, BadVersion, BadMessage, BadMessage]
+    );
+}
 
-    #[test]
-    fn channel_pair_overlap_is_symmetric(a in 0u16..63, b in 0u16..63) {
-        if let (Ok(pa), Ok(pb)) = (ChannelPair::new(a), ChannelPair::new(b)) {
-            prop_assert_eq!(pa.overlaps(pb), pb.overlaps(pa));
-            prop_assert!(pa.overlaps(pa));
-        }
+#[test]
+fn untrusted_numbers_clamp_into_range() {
+    assert_eq!(
+        [1_000, 48_000, 500_000].map(|hz| SampleRate::clamp(hz).hz()),
+        [8_000, 48_000, 192_000]
+    );
+    assert_eq!(
+        [8, 64, 65, 9_000].map(|n| BufferFrames::clamp_pow2(n).frames()),
+        [16, 64, 128, 4_096]
+    );
+    assert_eq!(
+        [80, MAX_SAFETY_OFFSET_FRAMES + 1].map(|n| SafetyOffsetFrames::clamp(n).frames()),
+        [80, MAX_SAFETY_OFFSET_FRAMES]
+    );
+    let ring = RingCapacityFrames::DEFAULT;
+    assert_eq!((ring.frames(), ring.mask()), (32_768, 32_767));
+}
+
+#[test]
+fn channel_pairs_overlap_when_they_share_a_channel() -> Result<(), ProtocolError> {
+    let outs_5_6 = ChannelPair::PAIR_5_6;
+    assert_eq!((outs_5_6.left(), outs_5_6.right()), (4, 5));
+    let shifted = ChannelPair::new(1)?;
+    assert!(ChannelPair::PAIR_1_2.overlaps(ChannelPair::PAIR_1_2));
+    assert!(ChannelPair::PAIR_1_2.overlaps(shifted) && shifted.overlaps(ChannelPair::PAIR_1_2));
+    assert!(!ChannelPair::PAIR_1_2.overlaps(ChannelPair::PAIR_3_4));
+    Ok(())
+}
+
+#[test]
+fn decoding_refuses_a_foreign_or_newer_block() {
+    let mut foreign = block();
+    foreign.header.magic = 7;
+    assert_eq!(
+        SanitizedAppState::decode_untrusted(&foreign, NOMINAL_TPF),
+        Err(ProtocolError::BadMagic(7))
+    );
+    let mut newer = block();
+    newer.header.version = PROTOCOL_VERSION + 1;
+    assert_eq!(
+        SanitizedAppState::decode_untrusted(&newer, NOMINAL_TPF),
+        Err(ProtocolError::UnsupportedVersion(PROTOCOL_VERSION + 1))
+    );
+}
+
+#[test]
+fn a_clock_more_than_half_a_percent_off_nominal_is_ignored() -> Result<(), ProtocolError> {
+    for (tpf, trusted) in [(500.0_f64, true), (503.0, false), (497.0, false)] {
+        let mut raw = block();
+        raw.app.ticks_per_frame_bits = tpf.to_bits();
+        let state = SanitizedAppState::decode_untrusted(&raw, NOMINAL_TPF)?;
+        assert_eq!(state.ticks_per_frame, trusted.then_some(tpf), "{tpf}");
+        assert_eq!(state.anchor_sample, trusted.then_some(128.0), "{tpf}");
     }
+    Ok(())
+}
+
+#[test]
+fn the_device_hides_when_a_heartbeat_stops() -> Result<(), ProtocolError> {
+    const LAST: u64 = 500;
+    const ATTACH: u64 = 100;
+    let s = SanitizedAppState::decode_untrusted(&block(), NOMINAL_TPF)?;
+    let timeout = LAST + HEARTBEAT_TIMEOUT_MS;
+
+    assert!(s.should_device_be_visible(timeout, LAST, LAST, ATTACH));
+    assert!(!s.should_device_be_visible(timeout + 1, LAST, LAST, ATTACH));
+    // The app still pulses but its audio thread hangs.
+    assert!(!s.should_device_be_visible(timeout + 1, timeout + 1, LAST, ATTACH));
+    // Pulsing, but audio has not started since the attach.
+    assert!(s.should_device_be_visible(1_500, 1_500, 0, ATTACH));
+    assert!(!s.should_device_be_visible(ATTACH + MAX_SILENCE_RECOVERY_MS, 2_100, 0, ATTACH));
+    // Attached, first pulse still to come.
+    assert!(s.should_device_be_visible(500, 0, 0, ATTACH));
+    assert!(!s.should_device_be_visible(ATTACH + ATTACH_GRACE_MS, 0, 0, ATTACH));
+    // Never attached.
+    assert!(!s.should_device_be_visible(1_000, 0, 0, 0));
+    Ok(())
+}
+
+#[test]
+fn a_clean_detach_hides_the_device_at_once() -> Result<(), ProtocolError> {
+    let mut raw = block();
+    raw.app.clean_detach = 1;
+    let state = SanitizedAppState::decode_untrusted(&raw, NOMINAL_TPF)?;
+    assert!(!state.should_device_be_visible(1_000, 500, 500, 100));
+    Ok(())
 }

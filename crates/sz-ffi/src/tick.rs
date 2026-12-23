@@ -68,7 +68,6 @@ struct MeterDto {
     lufs_short: Option<f32>,
 }
 
-/// One app in the APPS row.
 #[derive(Serialize)]
 struct AppDto {
     /// Bundle id (`proc:<name>` outside an app bundle); the key for volume and star.
@@ -171,11 +170,9 @@ pub(crate) const CONTROL_PROTOCOL_VERSION: u32 = 2;
 /// `state` and `devices` are `None` when unchanged since the last UI tick (delta mode).
 #[derive(Serialize)]
 struct TickPayload<'a> {
-    /// Control protocol version for machine-readable clients (`szctl`).
     control_protocol_version: u32,
     /// Monotonically increasing state/device revision (used by `szctl wait --revision`).
     revision: u64,
-    /// App package version.
     app_version: &'static str,
     state: Option<&'a AppState>,
     active_device_uid: Option<String>,

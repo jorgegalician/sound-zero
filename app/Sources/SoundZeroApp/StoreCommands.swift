@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which node owns a plug-in chain (`sz_model::ChainOwner` on the wire).
+/// `sz_model::ChainOwner` on the wire.
 enum ChainRef: Equatable {
     case output(String)
     case input(String)
@@ -240,7 +240,7 @@ extension SoundZeroStore {
         })
     }
 
-    /// The active saved preset name, or `nil` when Default or Unsaved is active.
+    /// `nil` when Default or Unsaved is active.
     var currentPreset: String? {
         guard let state else { return nil }
         if selectedPreset == Self.defaultPresetSentinel { return nil }

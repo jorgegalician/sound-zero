@@ -42,8 +42,6 @@ impl<T> TripleBuffer<T> {
         }
     }
 
-    /// Publishes a new value from the Main thread. Drops any replaced old value on the Main thread.
-    ///
     /// # Safety
     /// Must only be called from a single producer thread (Main thread).
     pub unsafe fn publish(&self, value: T) {
@@ -61,9 +59,6 @@ impl<T> TripleBuffer<T> {
         }
     }
 
-    /// Runs `f` with mutable access to the latest published value on the Audio thread.
-    /// Wait-free, zero allocations, zero drops (Invariant I2).
-    ///
     /// # Safety
     /// Must only be called from a single consumer thread (Audio thread).
     pub unsafe fn with_current_rt<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
@@ -97,7 +92,6 @@ mod tests {
         let v1 = unsafe { buf.with_current_rt(|v| *v) };
         assert_eq!(v1, Some(30));
 
-        // Subsequent RT read without new publish keeps 30.
         let v2 = unsafe { buf.with_current_rt(|v| *v) };
         assert_eq!(v2, Some(30));
     }

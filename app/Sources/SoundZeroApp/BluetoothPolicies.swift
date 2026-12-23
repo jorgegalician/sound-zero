@@ -49,7 +49,7 @@ enum BluetoothAudioPolicy {
         0x0F, // Video Display and Loudspeaker
     ]
 
-    /// Normalizes a Bluetooth MAC address (`aa:bb:cc:dd:ee:ff` or `AA-BB-CC-DD-EE-FF`) to `AA-BB-CC-DD-EE-FF`.
+    /// Accepts `aa:bb:cc:dd:ee:ff` too; returns `AA-BB-CC-DD-EE-FF`.
     static func normalizeAddress(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
@@ -76,7 +76,6 @@ enum BluetoothAudioPolicy {
         return normalized
     }
 
-    /// Returns true if a paired Bluetooth device can act as an audio output (headphones, AirPods, speakers).
     static func isAudioOutput(majorClass: UInt32, minorClass: UInt32, hasA2DPSink: Bool) -> Bool {
         if hasA2DPSink { return true }
         return majorClass == majorClassAudio && outputMinorClasses.contains(minorClass)
@@ -117,7 +116,6 @@ enum BluetoothAudioPolicy {
             (consentGranted && device.transport == "bluetooth" && device.output_channels == 1)
     }
 
-    /// Returns the connected CoreAudio output device matching `address`, if mounted.
     static func matchingConnectedDevice(address: String, in outputDevices: [DeviceModel]) -> DeviceModel? {
         guard let target = normalizeAddress(address) else { return nil }
         return outputDevices.first {
@@ -125,7 +123,6 @@ enum BluetoothAudioPolicy {
         }
     }
 
-    /// Paired Bluetooth audio outputs not already mounted in CoreAudio's output list.
     static func connectableDevices(
         paired: [PairedBluetoothDevice],
         connected outputDevices: [DeviceModel]

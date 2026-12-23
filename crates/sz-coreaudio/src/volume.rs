@@ -123,7 +123,6 @@ pub fn probe_controls(
     (hv, hm)
 }
 
-/// Probes a device (from `list_devices`) for a volume the UI may drive.
 pub fn probe(device_id: u32, output_channels: u32) -> Option<HardwareVolume> {
     probe_controls(device_id, output_channels).0
 }
@@ -178,7 +177,6 @@ use std::time::{Duration, Instant};
 /// Short settle window after key/slider writes so async Bluetooth AVRCP readbacks don't bounce.
 pub(super) const VOLUME_SETTLE_WINDOW: Duration = Duration::from_millis(250);
 
-/// Tracks recent key/slider writes so async Bluetooth readback bounce is suppressed briefly.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct VolumeSettle {
     until: Option<Instant>,

@@ -118,7 +118,7 @@ pub fn device_info_generation() -> u64 {
     device_list_generation().wrapping_add(unsafe { sz_ca_device_details_generation() })
 }
 
-/// Lists all real macOS audio devices (excludes `Sound Zero`).
+/// Excludes `Sound Zero` itself.
 pub fn list_devices() -> Vec<AudioDeviceInfo> {
     const MAX_DEVICES: usize = 64;
     let mut raw: Vec<RawDeviceInfo> = (0..MAX_DEVICES)

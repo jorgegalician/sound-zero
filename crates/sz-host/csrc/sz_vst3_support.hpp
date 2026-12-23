@@ -1,10 +1,6 @@
 /*
- * Sound Zero — Spec-compliant MIT VST3 host support interfaces:
- *   - IAttributeList & IMessage (via IHostApplication::createInstance)
- *   - IBStream (in-memory state serialization)
- *   - Lock-free SPSC parameter-edit ring (Main/UI -> Audio thread, zero RT allocs)
- *   - Pre-allocated IParameterChanges / IParamValueQueue (ProcessData::inputParameterChanges)
- *   - IComponentHandler (connects IEditController UI edits to IAudioProcessor)
+ * Sound Zero — VST3 host-side interfaces a plug-in may ask for: messages, attributes and state
+ * streams.
  */
 
 #ifndef SOUND_ZERO_VST3_SUPPORT_HPP

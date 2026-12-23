@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Inline ⌘K plug-in search inside an open Rack drawer: type, ↑/↓, guarded Return, Escape.
 struct PluginSearch: View {
     let store: SoundZeroStore
     let ownerId: String

@@ -89,7 +89,6 @@ enum SZFont {
     }
 }
 
-/// Square icon button (pin, gear, +, chevron).
 struct SquareButtonStyle: ButtonStyle {
     var size: CGFloat = 28
     var radius: CGFloat = 6
@@ -131,7 +130,6 @@ struct SquareButtonStyle: ButtonStyle {
     }
 }
 
-/// Ghost outline button (Gain…, Disconnect, Duplicate, Delete, Export JSON…, Reinstall, Quit, Bypass all).
 struct GhostButtonStyle: ButtonStyle {
     var engagedRed = false
     var height: CGFloat = 30
@@ -173,7 +171,6 @@ struct GhostButtonStyle: ButtonStyle {
     }
 }
 
-/// Source route toggle chip (white fill + dark text when active, ghost border when off).
 struct ChipButtonStyle: ButtonStyle {
     let selected: Bool
 
@@ -208,7 +205,6 @@ struct ChipButtonStyle: ButtonStyle {
     }
 }
 
-/// Text-only action (`+ Add plug-in ⌘K`, `Remove output`, `Open settings`).
 struct LinkButtonStyle: ButtonStyle {
     var color: Color = Palette.tx2
     func makeBody(configuration: Configuration) -> some View {
@@ -220,7 +216,6 @@ struct LinkButtonStyle: ButtonStyle {
     }
 }
 
-/// Power glyph used on Bypass all, Chain bypass, and slot power toggles.
 struct PowerGlyph: Shape {
     func path(in rect: CGRect) -> Path {
         let s = rect.width / 24
@@ -244,7 +239,6 @@ struct PowerIcon: View {
     }
 }
 
-/// Hairline divider with an explicit colour (1 pt rules).
 struct Hairline: View {
     var color: Color = Palette.line
     var body: some View {

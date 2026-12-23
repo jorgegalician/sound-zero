@@ -9,11 +9,6 @@ use crate::{
 };
 use core::mem::{align_of, offset_of, size_of};
 
-/// Minimum/maximum allowed Q32.32 clock rate scalar (0.95x .. 1.05x).
-pub const RATE_SCALAR_NOMINAL_Q32: u64 = 1_u64 << 32;
-pub const RATE_SCALAR_MIN_Q32: u64 = 4_080_218_931; // floor(0.95 * 2^32)
-pub const RATE_SCALAR_MAX_Q32: u64 = 4_509_715_660; // floor(1.05 * 2^32)
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum AttachStatus {
@@ -36,8 +31,7 @@ impl AttachStatus {
     }
 }
 
-/// Cacheline-aligned header (128 bytes) written once by the app before Mach attach.
-/// Mirrors `struct sz_shared_header` in `driver/include/sz_shared_layout.h`.
+/// Written once by the app before the Mach attach.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawSharedHeader {
@@ -60,8 +54,7 @@ impl RawSharedHeader {
     }
 }
 
-/// Cacheline-aligned app-written state (128 bytes): seqlock clock model + heartbeat.
-/// Mirrors `struct sz_app_state` in `driver/include/sz_shared_layout.h`.
+/// App-written: seqlock clock model and heartbeats.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawAppState {
@@ -112,8 +105,7 @@ impl RawAppState {
     }
 }
 
-/// Cacheline-aligned driver-written state (128 bytes).
-/// Mirrors `struct sz_driver_state` in `driver/include/sz_shared_layout.h`.
+/// Driver-written.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawDriverState {
@@ -160,7 +152,7 @@ impl RawDriverState {
     }
 }
 
-/// Prefix of `sz_shared_block_t` immediately preceding `float ring[32768 * 2]`.
+/// Everything in `sz_shared_block_t` before the ring.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawSharedBlockHeader {
@@ -210,7 +202,6 @@ const fn within_window_ms(ts: u64, now_ms: u64, max_age_ms: u64, inclusive_age: 
 }
 
 impl SanitizedAppState {
-    /// Decodes an untrusted shared block prefix, clamping every field into safe bounds.
     /// Never panics on any bit pattern (Invariant I3).
     pub fn decode_untrusted(
         raw: &RawSharedBlockHeader,
@@ -249,9 +240,7 @@ impl SanitizedAppState {
         })
     }
 
-    /// Returns whether the virtual device should remain visible given `now_ms`, `pulse_ms`,
-    /// `clock_hb_ms`, and `attach_ms` (Invariant I1: mirrors `driver_clock.c::sz_app_is_alive`
-    /// including dual-heartbeat RT-hang detection, pre-IO window, attach grace, and forward skew).
+    /// Invariant I1; mirrors `driver_clock.c::sz_app_is_alive`.
     pub const fn should_device_be_visible(
         &self,
         now_ms: u64,

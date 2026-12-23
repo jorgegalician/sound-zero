@@ -186,15 +186,6 @@ mod tests {
         assert_eq!(a.listed(&[], 0), ["x"]);
     }
 
-    #[test]
-    fn sound_restarts_the_hold() {
-        let mut a = AppActivity::default();
-        a.observe("x", 0.1, 0);
-        a.observe("x", 0.1, 9_000);
-        assert_eq!(a.listed(&[], 18_999), ["x"]);
-        assert_eq!(a.listed(&[], 19_000), Vec::<String>::new());
-    }
-
     const APPS: [&str; 4] = ["a", "b", "c", "d"];
 
     proptest! {

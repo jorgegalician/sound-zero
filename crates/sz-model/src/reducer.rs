@@ -152,7 +152,7 @@ pub enum Effect {
     FallbackToDevice(DeviceUid),
 }
 
-/// Applies `event` to `state`, guaranteeing all `AppState::validate()` invariants hold.
+/// The returned state always passes `AppState::validate()`.
 #[allow(clippy::too_many_lines)]
 pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>), DomainError> {
     let mut next = state.clone();

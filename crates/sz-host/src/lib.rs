@@ -98,7 +98,6 @@ impl core::fmt::Debug for HostedPlugin {
 }
 
 impl HostedPlugin {
-    /// Instantiates and prepares an AU or VST3 effect for `sample_rate` and `max_frames`.
     pub fn open(
         desc: &PluginDescriptor,
         sample_rate: SampleRate,
@@ -215,7 +214,6 @@ impl HostedPlugin {
         }
     }
 
-    /// Sets an Audio Unit parameter on the global scope (Main thread).
     pub fn set_au_param(&self, param_id: u32, value: f32) -> bool {
         match self.handle {
             BackendHandle::Au(inst) => unsafe { sz_au_set_param(inst, param_id, value) },
@@ -223,7 +221,6 @@ impl HostedPlugin {
         }
     }
 
-    /// Lists `(param_id, title)` pairs exposed by a VST3 `IEditController`.
     pub fn vst3_params(&self) -> Vec<(u32, String)> {
         let BackendHandle::Vst3(inst) = self.handle else {
             return Vec::new();
@@ -240,8 +237,7 @@ impl HostedPlugin {
         out
     }
 
-    /// Drives a VST3 parameter edit through `IEditController` + `IComponentHandler::performEdit`
-    /// -> lock-free `IParameterChanges` ring -> `IAudioProcessor::process` (exact UI edit path).
+    /// Takes the same path as an edit in the plug-in's own window (`IComponentHandler::performEdit`).
     pub fn vst3_perform_edit(&self, param_id: u32, value_normalized: f64) -> bool {
         match self.handle {
             BackendHandle::Vst3(inst) => unsafe {
@@ -251,7 +247,6 @@ impl HostedPlugin {
         }
     }
 
-    /// Opens the plug-in's native macOS `NSWindow` editor on the Main thread.
     pub fn open_editor(&self, title: &str) -> bool {
         let Ok(c_title) = CString::new(title) else {
             return false;
@@ -262,7 +257,6 @@ impl HostedPlugin {
         }
     }
 
-    /// Closes the plug-in's editor window if open (Main thread).
     pub fn close_editor(&self) {
         match self.handle {
             BackendHandle::Au(inst) => unsafe { sz_au_close_editor(inst) },

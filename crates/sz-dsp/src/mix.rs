@@ -3,10 +3,8 @@
 
 use sz_protocol::{MonitorMode, SampleRate};
 
-/// Default smoothing duration in milliseconds for per-connection gain changes (~5 ms).
 pub const GAIN_RAMP_MS: u32 = 5;
 
-/// Computes the per-sample maximum gain step for a `GAIN_RAMP_MS` linear ramp from 0 to 1.
 pub fn gain_ramp_step(sample_rate: SampleRate) -> f32 {
     let samples = (u64::from(sample_rate.hz()) * u64::from(GAIN_RAMP_MS)) / 1_000;
     #[allow(clippy::cast_precision_loss)]
@@ -39,12 +37,7 @@ pub fn advance_gain(current: f32, target: f32, step: f32) -> f32 {
     }
 }
 
-/// Applies the approved stereo audition monitoring equations (D22) in-place to a stereo pair:
-/// - `Stereo`: `(l, r)`
-/// - `Mono`: `(0.5 * (l + r), 0.5 * (l + r))`
-/// - `Left`: `(l, l)`
-/// - `Right`: `(r, r)`
-/// - `Side`: `(0.5 * (l - r), 0.5 * (l - r))`
+/// The stereo audition equations (D22).
 #[inline]
 pub fn monitor_sample(mode: MonitorMode, l: f32, r: f32) -> (f32, f32) {
     match mode {
@@ -62,7 +55,6 @@ pub fn monitor_sample(mode: MonitorMode, l: f32, r: f32) -> (f32, f32) {
     }
 }
 
-/// Applies `mode` in-place across a stereo block (zero allocations, RT-safe).
 pub fn apply_monitor_mode(mode: MonitorMode, left: &mut [f32], right: &mut [f32]) {
     if mode == MonitorMode::Stereo {
         return;

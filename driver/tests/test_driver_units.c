@@ -73,7 +73,7 @@ static void test_clock_p0_p1_hardening(void) {
     const double tps = 24000000.0;
     sz_clock_state_t st = {.free_anchor_host = 1000000, .seed = 1};
 
-    /* P0.3: NaN rate must safely fall back to 48000 Hz without NaN sample_time. */
+    /* A NaN rate falls back to 48000 Hz without a NaN sample_time. */
     sz_zero_timestamp_t ts_nan = sz_clock_compute_zero_timestamp(NULL, &st, 2000000ull, NAN, 4096u, tps);
     assert(isfinite(ts_nan.sample_time) && !ts_nan.slaved);
     /* A NaN, tiny or huge timebase falls back to 1 GHz instead of overflowing a cast (fuzz find). */
@@ -84,7 +84,7 @@ static void test_clock_p0_p1_hardening(void) {
         assert(!sz_app_is_alive(blk, 3000000ull, 2000000ull, bad_tps[i]));
     }
 
-    /* P0.3: Huge out-of-range a_sample (> 4.5e15) must be rejected from slaving. */
+    /* An out-of-range a_sample (> 4.5e15) is rejected from slaving. */
     blk->app.anchor_seq = 2;
     blk->app.epoch = 1;
     blk->app.anchor_sample_bits = sz_f64_to_u64(1e20);
@@ -94,13 +94,13 @@ static void test_clock_p0_p1_hardening(void) {
     sz_zero_timestamp_t ts_oob = sz_clock_compute_zero_timestamp(blk, &st, 5050000ull, 48000.0, 4096u, tps);
     assert(!ts_oob.slaved);
 
-    /* P1.2: < 0.5% tolerance rejects 44.1 kHz anchor when virtual device is at 48 kHz. */
+    /* The 0.5% tolerance rejects a 44.1 kHz anchor when the virtual device is at 48 kHz. */
     blk->app.anchor_sample_bits = sz_f64_to_u64(8192.0);
     blk->app.ticks_per_frame_bits = sz_f64_to_u64(tps / 44100.0);
     sz_zero_timestamp_t ts_441 = sz_clock_compute_zero_timestamp(blk, &st, 5050000ull, 48000.0, 4096u, tps);
     assert(!ts_441.slaved);
 
-    /* P1.2: Pre-IO startup window: alive while within 2000 ms of attach, hidden at/past 2000 ms. */
+    /* Before IO starts: alive within 2000 ms of attach, hidden from 2000 ms on. */
     blk->app.clock_heartbeat_ticks = 0;
     blk->app.app_pulse_ticks = 2500000000ull; /* fresh pulse at t = 2.5 s */
     assert(sz_app_is_alive(blk, 2500000000ull, 1000000000ull, 1e9) == true);  /* +1.5 s < 2.0 s */
@@ -157,7 +157,7 @@ static void test_volume_and_props(void) {
     assert(sz_volume_set_prop(&scalar_addr, sizeof(half), &half) == kAudioHardwareIllegalOperationError);
     assert(sz_volume_set_prop(&scalar_addr, sizeof(half), NULL) == kAudioHardwareBadPropertySizeError);
 
-    /* P2.1: Flipping volume_settable false -> true while keeping scalar 1.0f MUST notify HAL
+    /* Flipping volume_settable false -> true while keeping scalar 1.0f MUST notify HAL
      * on the volume control (without emitting a spurious static ControlList change). */
     reset_notifications();
     blk->app.volume_scalar_bits = sz_volume_to_bits(1.0f);
@@ -175,7 +175,7 @@ static void test_volume_and_props(void) {
     assert(fabsf(sz_volume_from_bits(blk->driver.volume_scalar_bits) - 0.5f) < 1e-6f);
     assert(notified(SZ_OBJ_VOLUME, kAudioLevelControlPropertyScalarValue));
 
-    /* P2.1: ControlList returns 0 controls on Input scope, 2 (volume + mute) on Output/Global. */
+    /* No controls on Input scope, 2 (volume + mute) on Output/Global. */
     AudioObjectPropertyAddress cl_in = {
         kAudioObjectPropertyControlList, kAudioObjectPropertyScopeInput,
         kAudioObjectPropertyElementMain};
@@ -215,7 +215,6 @@ static void test_volume_and_props(void) {
     assert(blk->driver.mute_seq == 1u && blk->driver.mute_value == 0u);
     assert(notified(SZ_OBJ_MUTE, kAudioBooleanControlPropertyValue));
 
-    /* P1.2: Latency property reflects g_latency on Output scope, 0 on Input scope. */
     atomic_store(&g_latency, 512u);
     UInt32 lat = 0;
     sz = sizeof(lat);
@@ -226,7 +225,6 @@ static void test_volume_and_props(void) {
            kAudioHardwareNoError);
     assert(lat == 512u);
 
-    /* P0.3: Unknown AudioObjectID returns kAudioHardwareBadObjectError. */
     assert(sz_get_property(999, &lat_out, 0, NULL, (sz_prop_out_t){0, NULL, &sz}) ==
            kAudioHardwareBadObjectError);
 

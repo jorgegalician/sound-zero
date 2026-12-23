@@ -9,4 +9,4 @@ Each eval case in `cases/` defines:
 - Automated grading checks (gate pass + architectural/behavioral assertions)
 - An A/B comparison: **baseline** (no rule) vs **with rule**
 
-Run `./evals/run_evals.py --dry-run` to validate all case definitions.
+Run `./evals/run_evals.py` to check that every case has the required fields. It does not run the cases.

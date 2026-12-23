@@ -70,7 +70,6 @@ unsafe extern "C" {
     ) -> bool;
 }
 
-/// Current mute state of `device_id`.
 pub fn read_mute(device_id: u32, hm: HardwareMute) -> Option<bool> {
     let (first, count) = hm.elements();
     let mut muted = false;
@@ -183,7 +182,6 @@ pub fn sync_mute(
     now
 }
 
-/// Sets the hardware mute state of the device with `uid`.
 pub fn set_mute_for_uid(uid: &str, muted: bool) -> Result<(), String> {
     let (device_id, channels) = crate::devices::output_for_uid(uid)?;
     let (_, hm) = probe_controls(device_id, channels);

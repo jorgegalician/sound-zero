@@ -12,8 +12,8 @@ mod types;
 
 pub use mix::{MAX_ROUTE_GAIN_DB, MIN_ROUTE_GAIN_DB, MonitorMode, RouteGain, RouteGainDb};
 pub use shm::{
-    AttachStatus, RATE_SCALAR_MAX_Q32, RATE_SCALAR_MIN_Q32, RATE_SCALAR_NOMINAL_Q32, RawAppState,
-    RawDriverState, RawSharedBlockHeader, RawSharedHeader, SanitizedAppState,
+    AttachStatus, RawAppState, RawDriverState, RawSharedBlockHeader, RawSharedHeader,
+    SanitizedAppState,
 };
 pub use types::{
     BufferFrames, ChannelPair, ProtocolError, RingCapacityFrames, SafetyOffsetFrames, SampleRate,
@@ -37,7 +37,7 @@ pub const MAX_DEVICE_CHANNELS: u16 = 64;
 pub const MAX_SAFETY_OFFSET_FRAMES: u32 = 8_192;
 pub const DEFAULT_SAFETY_OFFSET_FRAMES: u32 = 96;
 
-/// Default lock-free SPSC ring capacity (power of two: 32,768 frames, ~682 ms at 48 kHz).
+/// ~682 ms at 48 kHz.
 pub const DEFAULT_RING_CAPACITY_FRAMES: u32 = 32_768;
 pub const RING_CHANNELS: u32 = 2;
 /// HAL client slots (per-app level and gain) after the ring (`SZ_MAX_CLIENTS`).

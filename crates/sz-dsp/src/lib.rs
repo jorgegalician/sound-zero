@@ -10,22 +10,16 @@ pub mod mix;
 pub use mix::{GAIN_RAMP_MS, advance_gain, apply_monitor_mode, gain_ramp_step, monitor_sample};
 use sz_protocol::{RingCapacityFrames, SafetyOffsetFrames, SampleRate};
 
-/// Maps a monotonic 64-bit sample position into a power-of-two ring buffer slot index.
 pub const fn ring_slot(sample_pos: u64, capacity: RingCapacityFrames) -> usize {
     #[allow(clippy::cast_possible_truncation)]
     let idx = (sample_pos & capacity.mask()) as usize;
     idx
 }
 
-/// Computes unread frames between producer (`write_pos`) and consumer (`read_pos`),
-/// handling monotonic wrapping and clamping overflow/underrun cleanly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingReadStatus {
-    /// `available` frames are ready to read safely (`available <= capacity`).
     Ready { available: u32 },
-    /// Producer has not caught up to `read_pos` (`missing` frames short).
     Underrun { missing: u64 },
-    /// Producer lapped the consumer (`dropped` frames overwritten).
     Overrun { dropped: u64 },
 }
 
@@ -89,7 +83,7 @@ impl LatencyBreakdown {
         (self.safety_offset_frames as u64) + (self.plugin_latency_frames as u64)
     }
 
-    /// Added latency in milliseconds (excluding external hardware DAC latency).
+    /// Excludes the interface's own converter latency.
     pub fn total_ms(&self) -> f64 {
         #[allow(clippy::cast_precision_loss)]
         let frames = self.total_frames() as f64;

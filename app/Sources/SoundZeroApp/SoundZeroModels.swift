@@ -129,7 +129,6 @@ struct DeviceModel: Codable, Identifiable, Hashable {
     }
 }
 
-/// Levels of one input or output node, keyed by the node's id.
 struct MeterModel: Codable, Identifiable {
     let id: String
     let peak_dbfs: Float

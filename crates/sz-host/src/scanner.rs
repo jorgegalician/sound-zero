@@ -42,7 +42,7 @@ pub enum OutOfProcessOutcome {
     TimedOut,
 }
 
-/// Lists all registered macOS Audio Unit effects (`aufx` / `aumf`).
+/// Effects only (`aufx` and `aumf`).
 pub fn list_au_plugins() -> Vec<PluginDescriptor> {
     let total = (unsafe { sz_au_count_plugins() } as usize).saturating_add(16);
     let mut raw: Vec<RawPluginDesc> = (0..total).map(|_| zero_raw_desc()).collect();
@@ -54,9 +54,7 @@ pub fn list_au_plugins() -> Vec<PluginDescriptor> {
         .collect()
 }
 
-/// Canonicalizes `bundle_path` and verifies it is a `.vst3` bundle inside the standard macOS
-/// system or user VST3 directories (`/Library/Audio/Plug-Ins/VST3` or
-/// `~/Library/Audio/Plug-Ins/VST3`).
+/// Resolves symlinks first, so a link inside a standard directory cannot point outside it.
 pub fn validate_vst3_bundle_path(bundle_path: &Path) -> Result<PathBuf, String> {
     let canonical = fs::canonicalize(bundle_path)
         .map_err(|_| "VST3 bundle path does not exist or cannot be resolved".to_owned())?;
@@ -79,7 +77,6 @@ pub fn validate_vst3_bundle_path(bundle_path: &Path) -> Result<PathBuf, String> 
     }
 }
 
-/// Discovers `.vst3` bundle paths in standard macOS directories.
 pub fn list_vst3_bundle_paths() -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from("/Library/Audio/Plug-Ins/VST3")];
     if let Ok(home) = env::var("HOME") {
@@ -107,10 +104,8 @@ fn collect_vst3_bundles(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Lists installed VST3 effects WITHOUT calling `dlopen` (zero crash risk, Invariant I7).
-/// Reads official Steinberg `Contents/Resources/moduleinfo.json` when present, otherwise
-/// derives metadata from the `.vst3` bundle name (exact class ID is resolved out-of-process
-/// on first load).
+/// Never calls `dlopen`, so a broken bundle cannot crash the caller (Invariant I7). Without a
+/// `moduleinfo.json` the name comes from the bundle, and the class ID is resolved on first load.
 pub fn list_vst3_plugins_safe() -> Vec<PluginDescriptor> {
     let mut out = Vec::new();
     for bundle in list_vst3_bundle_paths() {

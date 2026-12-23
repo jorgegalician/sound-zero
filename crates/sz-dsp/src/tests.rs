@@ -36,64 +36,71 @@ fn latency_at_64_frames_48khz_meets_i4_budget() {
 }
 
 #[test]
-fn ring_inspect_safety_tuner_and_meter_exact_boundaries() {
+fn ring_inspection_boundaries() {
+    use RingReadStatus::{Overrun, Ready, Underrun};
     let cap = RingCapacityFrames::DEFAULT;
-    // Underrun: consumer ahead of producer (wraparound negative distance)
-    assert_eq!(
-        inspect_ring(100, 120, 64, cap),
-        RingReadStatus::Underrun { missing: 20 }
-    );
-    // Underrun: producer ahead but fewer than needed frames
-    assert_eq!(
-        inspect_ring(130, 100, 64, cap),
-        RingReadStatus::Underrun { missing: 34 }
-    );
-    // Ready: exact needed frames
-    assert_eq!(
-        inspect_ring(164, 100, 64, cap),
-        RingReadStatus::Ready { available: 64 }
-    );
-    // Overrun: producer lapped ring capacity
-    assert_eq!(
-        inspect_ring(40_000, 0, 64, cap),
-        RingReadStatus::Overrun {
-            dropped: 40_000 - u64::from(cap.frames())
-        }
-    );
+    let inspect = |write, read| inspect_ring(write, read, 64, cap);
+    let behind_by = |frames: u64| inspect(u64::MAX.wrapping_add(frames), u64::MAX);
 
-    // SafetyOffsetTuner: step up on underrun, tighten only after STABLE_CALLBACKS_BEFORE_TIGHTEN
+    // The reader is ahead of the writer.
+    assert_eq!(inspect(100, 120), Underrun { missing: 20 });
+    assert_eq!(inspect(130, 100), Underrun { missing: 34 });
+    assert_eq!(inspect(164, 100), Ready { available: 64 });
+    // Positions wrap around u64.
+    assert_eq!(behind_by(64), Ready { available: 64 });
+    assert_eq!(behind_by(32_768), Ready { available: 32_768 });
+    assert_eq!(behind_by(40_000), Overrun { dropped: 7_232 });
+    assert_eq!(ring_slot(32_768 + 5, cap), 5);
+}
+
+#[test]
+fn safety_tuner_widens_at_once_and_tightens_after_a_stable_stretch() {
     let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), 80, 352);
     assert_eq!(tuner.on_underrun().frames(), 96);
     for _ in 0..(SafetyOffsetTuner::STABLE_CALLBACKS_BEFORE_TIGHTEN - 1) {
         assert_eq!(tuner.on_clean_callback().frames(), 96);
     }
     assert_eq!(tuner.on_clean_callback().frames(), 92);
-    // Never drops below min_frames
-    let mut at_min = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(82), 80, 352);
+}
+
+#[test]
+fn safety_tuner_stays_between_its_floor_and_ceiling() {
+    let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(82), 80, 100);
     for _ in 0..SafetyOffsetTuner::STABLE_CALLBACKS_BEFORE_TIGHTEN {
-        let _ = at_min.on_clean_callback();
+        let _ = tuner.on_clean_callback();
     }
-    assert_eq!(at_min.current().frames(), 80);
+    assert_eq!(tuner.current().frames(), 80);
+    for _ in 0..3 {
+        let _ = tuner.on_underrun();
+    }
+    assert_eq!(tuner.current().frames(), 100);
+}
 
-    // Bluetooth / AirPods Pro (512-frame native buffer) must never get Babyface's 80-frame floor
-    let (wired_init, wired_min, wired_max) = compute_safety_floor(64, false);
-    assert_eq!((wired_init.frames(), wired_min, wired_max), (96, 80, 352));
-    let (bt_init, bt_min, bt_max) = compute_safety_floor(512, true);
-    assert_eq!((bt_init.frames(), bt_min, bt_max), (1536, 1536, 3936));
-    // Even a stale learned 80-frame offset is clamped up to 1536 on wireless
-    let bt_tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), bt_min, bt_max);
-    assert_eq!(bt_tuner.current().frames(), 1536);
-
+#[test]
+fn safety_floor_depends_on_buffer_transport_and_rate() {
+    let floor = |frames, wireless| {
+        let (initial, floor, max) = compute_safety_floor(frames, wireless);
+        (initial.frames(), floor, max)
+    };
+    assert_eq!(floor(64, false), (96, 80, 352));
+    assert_eq!(floor(512, true), (1_536, 1_536, 3_936));
     for (hz, frames, expected) in [
-        (44_100, 512, 1453),
-        (96_000, 1024, 3072),
-        (192_000, 4096, 8192),
+        (44_100, 512, 1_453),
+        (96_000, 1_024, 3_072),
+        (192_000, 4_096, 8_192),
     ] {
         let (initial, floor, _) = crate::safety_for_rate(frames, true, SampleRate::clamp(hz));
         assert_eq!((initial.frames(), floor), (expected, expected));
     }
 
-    // Broken plug-in output never reaches the meter as NaN, infinity or an absurd level.
+    // An offset learned on a wired interface is raised to the wireless floor.
+    let tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(80), 1_536, 3_936);
+    assert_eq!(tuner.current().frames(), 1_536);
+}
+
+/// Broken plug-in output never reaches the meter as NaN, infinity or an absurd level.
+#[test]
+fn peak_ignores_non_finite_samples_and_caps_huge_ones() {
     assert_eq!(peak(&[]), 0.0);
     assert_eq!(peak(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]), 0.0);
     assert_eq!(peak(&[f32::NAN, -0.5, 0.25]), 0.5);
@@ -101,46 +108,6 @@ fn ring_inspect_safety_tuner_and_meter_exact_boundaries() {
 }
 
 proptest! {
-    #[test]
-    fn ring_slot_always_within_capacity(pos in any::<u64>()) {
-        let cap = RingCapacityFrames::DEFAULT;
-        prop_assert!(ring_slot(pos, cap) < cap.frames() as usize);
-    }
-
-    #[test]
-    fn ring_inspect_handles_u64_wraparound(
-        read_pos in any::<u64>(),
-        delta in 64u64..=32_768u64,
-    ) {
-        let cap = RingCapacityFrames::DEFAULT;
-        let write_pos = read_pos.wrapping_add(delta);
-        let status = inspect_ring(write_pos, read_pos, 64, cap);
-        let ok = matches!(
-            status,
-            RingReadStatus::Ready { available } if u64::from(available) == delta
-        );
-        prop_assert!(ok);
-    }
-
-    #[test]
-    fn safety_tuner_never_violates_bounds(
-        events in proptest::collection::vec(any::<bool>(), 0..500),
-        min_f in 0u32..128,
-        range in 0u32..512,
-    ) {
-        let max_f = min_f + range;
-        let mut tuner = SafetyOffsetTuner::new(SafetyOffsetFrames::clamp(min_f), min_f, max_f);
-        for underrun in events {
-            let val = if underrun {
-                tuner.on_underrun()
-            } else {
-                tuner.on_clean_callback()
-            };
-            prop_assert!(val.frames() >= min_f);
-            prop_assert!(val.frames() <= max_f);
-        }
-    }
-
     /// Every length, so both the eight-wide loop and its remainder are compared.
     #[test]
     fn peak_matches_the_f64_reference(

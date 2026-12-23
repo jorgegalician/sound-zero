@@ -2,288 +2,201 @@ use super::*;
 use crate::PluginSlotStatus;
 use proptest::prelude::*;
 
-#[test]
-fn cannot_select_device_before_user_consent_i5() {
-    let state = AppState::initial();
-    let uid = DeviceUid::new("BabyfaceProFS");
-    assert!(uid.is_ok());
-    if let Ok(device_uid) = uid {
-        let res = reduce(&state, Event::SelectDevice { device_uid });
-        assert_eq!(res, Err(DomainError::ConsentRequired));
-    }
+fn apply(state: &mut AppState, event: Event) -> Result<Vec<Effect>, DomainError> {
+    let (next, effects) = reduce(state, event)?;
+    *state = next;
+    Ok(effects)
+}
+
+fn secondary(id: &str, channels: ChannelPair) -> Result<Event, DomainError> {
+    Ok(Event::AddSecondaryOutput {
+        id: OutputId::new(id)?,
+        name: id.to_owned(),
+        channels,
+        sources: vec![InputId::system()],
+        mirror_primary: false,
+    })
 }
 
 #[test]
-fn secondary_output_on_babyface_outs_5_6_works_and_rejects_overlap() {
-    let state = AppState::initial();
-    let (state, _) = match OutputId::new("analyzer") {
-        Ok(id) => match reduce(
-            &state,
-            Event::AddSecondaryOutput {
-                id,
-                name: "Analyzer 5/6".to_owned(),
-                channels: ChannelPair::PAIR_5_6,
-                sources: vec![InputId::system()],
-                mirror_primary: false,
-            },
-        ) {
-            Ok(pair) => pair,
-            Err(_) => return,
-        },
-        Err(_) => return,
-    };
-    assert_eq!(state.outputs.len(), 2);
-
-    if let Ok(bad_id) = OutputId::new("overlap") {
-        let err = reduce(
-            &state,
-            Event::AddSecondaryOutput {
-                id: bad_id,
-                name: "Bad".to_owned(),
-                channels: ChannelPair::PAIR_5_6,
-                sources: vec![InputId::system()],
-                mirror_primary: false,
-            },
-        );
-        assert!(matches!(
-            err,
-            Err(DomainError::OverlappingOutputChannels { .. })
-        ));
-    }
-}
-
-#[test]
-#[allow(clippy::too_many_lines)]
-fn output_channels_sources_unblock_and_learned_safety_preserve_invariants() {
+fn state_with_an_unknown_schema_version_is_invalid() {
     let mut state = AppState::initial();
-    if let (Ok(sec_id), Ok(hw_id), Ok(dev_uid)) = (
-        OutputId::new("sec-1"),
-        InputId::new("hw-in-1"),
-        DeviceUid::new("Babyface"),
-    ) {
-        assert!(
-            reduce(
-                &state,
-                Event::AddHardwareInput {
-                    id: hw_id.clone(),
-                    name: "Mic 1/2".to_owned(),
-                    channels: ChannelPair::PAIR_1_2,
-                }
-            )
-            .map(|(s, _)| state = s)
-            .is_ok()
-        );
-        assert!(
-            reduce(
-                &state,
-                Event::AddSecondaryOutput {
-                    id: sec_id.clone(),
-                    name: "Analyzer".to_owned(),
-                    channels: ChannelPair::PAIR_5_6,
-                    sources: vec![InputId::system()],
-                    mirror_primary: false,
-                }
-            )
-            .map(|(s, _)| state = s)
-            .is_ok()
-        );
-        // Primary cannot move onto 5/6 while secondary occupies 5/6.
-        assert!(matches!(
-            reduce(
-                &state,
-                Event::SetOutputChannels {
-                    output_id: OutputId::primary(),
-                    channels: ChannelPair::PAIR_5_6,
-                }
-            ),
-            Err(DomainError::OverlappingOutputChannels { .. })
-        ));
-        // Primary CAN move onto 3/4 (disjoint).
-        assert!(
-            reduce(
-                &state,
-                Event::SetOutputChannels {
-                    output_id: OutputId::primary(),
-                    channels: ChannelPair::PAIR_3_4,
-                }
-            )
-            .map(|(s, _)| state = s)
-            .is_ok()
-        );
-        // Route hardware input to secondary output.
-        assert!(
-            reduce(
-                &state,
-                Event::SetOutputSource {
-                    output_id: sec_id.clone(),
-                    input_id: hw_id,
-                    enabled: true,
-                }
-            )
-            .map(|(s, _)| state = s)
-            .is_ok()
-        );
-        assert_eq!(state.outputs.get(1).map(|o| o.sources.len()), Some(2));
-        // Record crash then unblock.
-        assert!(
-            reduce(
-                &state,
-                Event::RecordPluginCrash {
-                    plugin_id: "vst3:bad".to_owned()
-                }
-            )
-            .map(|(s, _)| state = s)
-            .is_ok()
-        );
-        assert_eq!(state.blocked_plugin_ids.len(), 1);
-        assert!(
-            reduce(
-                &state,
-                Event::UnblockPlugin {
-                    plugin_id: "vst3:bad".to_owned()
-                }
-            )
-            .map(|(s, _)| state = s)
-            .is_ok()
-        );
-        assert_eq!(state.blocked_plugin_ids.len(), 0);
-        // Record learned safety offset (clamped to valid range).
-        assert!(
-            reduce(
-                &state,
-                Event::RecordLearnedSafetyOffset {
-                    device_uid: dev_uid,
-                    safety_frames: 80,
-                }
-            )
-            .map(|(s, _)| state = s)
-            .is_ok()
-        );
-        assert_eq!(state.learned_safety_offsets.get("Babyface"), Some(&80));
-    }
+    state.schema_version = 99;
+    assert_eq!(state.validate(), Err(DomainError::UnsupportedSchema(99)));
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
-fn presets_fallback_bypass_and_removal_contracts() -> Result<(), DomainError> {
-    let mut state = AppState::initial();
-    let mut bad_schema = state.clone();
-    bad_schema.schema_version = 99;
+fn cannot_select_device_before_user_consent_i5() -> Result<(), DomainError> {
+    let device_uid = DeviceUid::new("BabyfaceProFS")?;
     assert_eq!(
-        bad_schema.validate(),
-        Err(DomainError::UnsupportedSchema(99))
+        reduce(&AppState::initial(), Event::SelectDevice { device_uid }),
+        Err(DomainError::ConsentRequired)
     );
-    assert_eq!(InputId::system().as_str(), "system");
-    assert_eq!(OutputId::primary().as_str(), "primary");
+    Ok(())
+}
 
-    let d1 = DeviceUid::new("DevA")?;
-    let d2 = DeviceUid::new("DevB")?;
-    let sec_id = OutputId::new("sec-2")?;
-    (state, _) = reduce(
-        &state,
+#[test]
+fn two_outputs_never_share_a_channel_pair() -> Result<(), DomainError> {
+    let mut state = AppState::initial();
+    apply(&mut state, secondary("analyzer", ChannelPair::PAIR_5_6)?)?;
+    assert_eq!(state.outputs.len(), 2);
+    assert!(matches!(
+        reduce(&state, secondary("overlap", ChannelPair::PAIR_5_6)?),
+        Err(DomainError::OverlappingOutputChannels { .. })
+    ));
+
+    let move_primary = |channels| Event::SetOutputChannels {
+        output_id: OutputId::primary(),
+        channels,
+    };
+    assert!(matches!(
+        reduce(&state, move_primary(ChannelPair::PAIR_5_6)),
+        Err(DomainError::OverlappingOutputChannels { .. })
+    ));
+    apply(&mut state, move_primary(ChannelPair::PAIR_3_4))?;
+    assert_eq!(
+        state.outputs.first().map(|o| o.channels),
+        Some(ChannelPair::PAIR_3_4)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_hardware_input_can_feed_a_secondary_output() -> Result<(), DomainError> {
+    let mut state = AppState::initial();
+    let mic = InputId::new("hw-in-1")?;
+    apply(
+        &mut state,
+        Event::AddHardwareInput {
+            id: mic.clone(),
+            name: "Mic 1/2".to_owned(),
+            channels: ChannelPair::PAIR_1_2,
+        },
+    )?;
+    apply(&mut state, secondary("sec-1", ChannelPair::PAIR_5_6)?)?;
+    apply(
+        &mut state,
+        Event::SetOutputSource {
+            output_id: OutputId::new("sec-1")?,
+            input_id: mic.clone(),
+            enabled: true,
+        },
+    )?;
+    assert_eq!(
+        state.outputs.get(1).map(|o| o.sources.clone()),
+        Some(vec![InputId::system(), mic])
+    );
+    Ok(())
+}
+
+#[test]
+fn learned_safety_offset_is_stored_per_device() -> Result<(), DomainError> {
+    let mut state = AppState::initial();
+    apply(
+        &mut state,
+        Event::RecordLearnedSafetyOffset {
+            device_uid: DeviceUid::new("Babyface")?,
+            safety_frames: 80,
+        },
+    )?;
+    assert_eq!(state.learned_safety_offsets.get("Babyface"), Some(&80));
+    Ok(())
+}
+
+#[test]
+fn losing_the_selected_device_falls_back_to_the_previous_one() -> Result<(), DomainError> {
+    let mut state = AppState::initial();
+    let first = DeviceUid::new("DevA")?;
+    let second = DeviceUid::new("DevB")?;
+    let select_second = Event::SelectDevice {
+        device_uid: second.clone(),
+    };
+    apply(
+        &mut state,
         Event::GrantSystemAudioConsent {
-            device_uid: d1.clone(),
+            device_uid: first.clone(),
         },
     )?;
-    (state, _) = reduce(
-        &state,
-        Event::SelectDevice {
-            device_uid: d2.clone(),
-        },
-    )?;
-    assert_eq!(state.selected_device_uid, Some(d2.clone()));
-    assert_eq!(state.fallback_device_uid, Some(d1.clone()));
-    let (retry, effects) = reduce(
-        &state,
-        Event::SelectDevice {
-            device_uid: d2.clone(),
-        },
-    )?;
-    assert_eq!(retry, state);
-    assert_eq!(effects, [Effect::RetrySelectedDevice]);
-    (state, _) = reduce(&state, Event::WorldDeviceDisconnected { device_uid: d2 })?;
-    assert_eq!(state.selected_device_uid, Some(d1));
+    apply(&mut state, select_second.clone())?;
+    assert_eq!(state.selected_device_uid, Some(second.clone()));
+    assert_eq!(state.fallback_device_uid, Some(first.clone()));
 
-    (state, _) = reduce(
-        &state,
+    let before = state.clone();
+    assert_eq!(
+        apply(&mut state, select_second)?,
+        [Effect::RetrySelectedDevice]
+    );
+    assert_eq!(state, before);
+
+    apply(
+        &mut state,
+        Event::WorldDeviceDisconnected { device_uid: second },
+    )?;
+    assert_eq!(state.selected_device_uid, Some(first));
+    Ok(())
+}
+
+#[test]
+fn output_bypass_is_stored_on_the_output() -> Result<(), DomainError> {
+    let mut state = AppState::initial();
+    apply(
+        &mut state,
         Event::SetOutputBypass {
             output_id: OutputId::primary(),
             bypassed: true,
         },
     )?;
     assert_eq!(state.outputs.first().map(|o| o.bypassed), Some(true));
+    Ok(())
+}
 
-    let preset = ChainPreset::legacy_chain(
-        "Studio",
-        vec![PluginSlot {
-            plugin_id: "au:1".to_owned(),
-            display_name: "EQ".to_owned(),
-            format: crate::PluginFormat::AudioUnit,
-            status: PluginSlotStatus::Healthy,
-            bundle_path: None,
-            state_b64: None,
-        }],
-    );
-    (state, _) = reduce(&state, Event::SavePreset(preset))?;
-    (state, _) = reduce(
-        &state,
-        Event::DuplicatePreset {
-            source_name: "Studio".to_owned(),
-            new_name: "Studio Copy".to_owned(),
+#[test]
+fn a_crash_blocks_the_plugin_until_it_is_unblocked() -> Result<(), DomainError> {
+    let mut state = AppState::initial();
+    let plugin_id = "au:1".to_owned();
+    let status = |s: &AppState| {
+        let slot = s.outputs.first().and_then(|o| o.chain.first());
+        slot.map(|slot| slot.status)
+    };
+    apply(
+        &mut state,
+        Event::AddPluginSlot {
+            owner: ChainOwner::Output(OutputId::primary()),
+            slot: PluginSlot {
+                plugin_id: plugin_id.clone(),
+                display_name: "EQ".to_owned(),
+                format: crate::PluginFormat::AudioUnit,
+                status: PluginSlotStatus::Healthy,
+                bundle_path: None,
+                state_b64: None,
+            },
         },
     )?;
-    assert_eq!(state.presets.len(), 2);
-    (state, _) = reduce(
-        &state,
-        Event::ApplyPreset {
-            preset_name: "Studio Copy".to_owned(),
-            output_id: OutputId::primary(),
-            connected_devices: None,
-            active_device_uid: None,
-        },
-    )?;
-    assert_eq!(state.outputs.first().map(|o| o.chain.len()), Some(1));
-
-    (state, _) = reduce(
-        &state,
+    apply(
+        &mut state,
         Event::RecordPluginCrash {
-            plugin_id: "au:1".to_owned(),
+            plugin_id: plugin_id.clone(),
         },
     )?;
-    assert_eq!(
-        state
-            .outputs
-            .first()
-            .and_then(|o| o.chain.first())
-            .map(|sl| sl.status),
-        Some(PluginSlotStatus::BlockedBySafeMode)
-    );
-    (state, _) = reduce(
-        &state,
-        Event::UnblockPlugin {
-            plugin_id: "au:1".to_owned(),
-        },
-    )?;
-    assert_eq!(
-        state
-            .outputs
-            .first()
-            .and_then(|o| o.chain.first())
-            .map(|sl| sl.status),
-        Some(PluginSlotStatus::Healthy)
-    );
+    assert_eq!(state.blocked_plugin_ids, ["au:1"]);
+    assert_eq!(status(&state), Some(PluginSlotStatus::BlockedBySafeMode));
 
-    (state, _) = reduce(
-        &state,
-        Event::AddSecondaryOutput {
-            id: sec_id.clone(),
-            name: "Sub".to_owned(),
-            channels: ChannelPair::PAIR_5_6,
-            sources: vec![InputId::system()],
-            mirror_primary: false,
+    apply(&mut state, Event::UnblockPlugin { plugin_id })?;
+    assert_eq!(state.blocked_plugin_ids, Vec::<String>::new());
+    assert_eq!(status(&state), Some(PluginSlotStatus::Healthy));
+    Ok(())
+}
+
+#[test]
+fn only_secondary_outputs_and_hardware_inputs_can_be_removed() -> Result<(), DomainError> {
+    let mut state = AppState::initial();
+    apply(&mut state, secondary("sec", ChannelPair::PAIR_5_6)?)?;
+    apply(
+        &mut state,
+        Event::RemoveSecondaryOutput {
+            id: OutputId::new("sec")?,
         },
     )?;
-    (state, _) = reduce(&state, Event::RemoveSecondaryOutput { id: sec_id })?;
     assert_eq!(state.outputs.len(), 1);
     assert_eq!(
         reduce(

@@ -5,7 +5,6 @@ use super::LiveController;
 use crate::volume::{self, HardwareMute, HardwareVolume, VolumeScalar};
 
 impl LiveController {
-    /// Configures hardware volume & mute elements on the active session for immediate listener forwarding.
     pub(super) fn configure_session_volume(
         &mut self,
         devices: &[crate::AudioDeviceInfo],

@@ -30,7 +30,6 @@ final class PanelState {
     var selectedSourceId: String = "system"
     /// Node whose inline plug-in search (`⌘K`) is open, if any.
     var searchNodeId: String? = nil
-    /// Whether the footer's compact preset picker menu is open.
     var presetPickerOpen = false
     /// Preserved across repeated in-place preset recalls inside Manage presets.
     var presetDraftName = ""

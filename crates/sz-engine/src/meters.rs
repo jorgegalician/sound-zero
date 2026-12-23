@@ -6,7 +6,6 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use sz_protocol::ChannelPair;
 
-/// Atomic snapshot slot for one output pair's real-time levels (no locks, no allocations).
 #[derive(Debug)]
 pub struct AtomicOutputMeter {
     pub channels: ChannelPair,
@@ -48,7 +47,6 @@ impl AtomicOutputMeter {
         self.loudness_wanted.load(Ordering::Relaxed)
     }
 
-    /// Updates peak (max-hold until UI reads) and short-term energy on the audio thread.
     pub(crate) fn publish_rt(&self, left: f32, right: f32, weighted_power: Option<f32>) {
         raise_atomic_f32(&self.peak_left_bits, left);
         raise_atomic_f32(&self.peak_right_bits, right);
@@ -58,14 +56,13 @@ impl AtomicOutputMeter {
         );
     }
 
-    /// Reads current peak & LUFS-S and clears the peak hold for the next UI frame.
     pub fn take_snapshot(&self) -> OutputMeterReading {
         let peak_left = f32::from_bits(self.peak_left_bits.swap(0, Ordering::Relaxed));
         let peak_right = f32::from_bits(self.peak_right_bits.swap(0, Ordering::Relaxed));
         self.build_reading(peak_left, peak_right)
     }
 
-    /// Reads current peak & LUFS-S without clearing the peak hold (for read-only IPC snapshots).
+    /// Leaves the peak hold in place, so read-only IPC never steals a peak from the UI.
     pub fn peek_snapshot(&self) -> OutputMeterReading {
         let peak_left = f32::from_bits(self.peak_left_bits.load(Ordering::Relaxed));
         let peak_right = f32::from_bits(self.peak_right_bits.load(Ordering::Relaxed));

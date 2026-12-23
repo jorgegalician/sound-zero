@@ -7,7 +7,6 @@ use crate::{
     PluginSlotStatus, PresetData,
 };
 
-/// The plug-in chain of an input or output, or an error naming the missing node.
 pub(crate) fn chain_mut<'a>(
     next: &'a mut AppState,
     owner: &ChainOwner,

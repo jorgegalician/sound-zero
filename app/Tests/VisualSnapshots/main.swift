@@ -205,38 +205,32 @@ enum VisualHarness {
     }
 
     static func specs() -> [CaptureSpec] {
-        // 1. rack
         let rackUi = PanelState()
         rackUi.view = .rack
         rackUi.openNodeId = "out-phones"
         rackUi.appsExpanded = true
 
-        // 2. matrix
         let matrixUi = PanelState()
         matrixUi.view = .matrix
         matrixUi.selectedOutputId = "primary"
         matrixUi.selectedSourceId = "in-synth"
 
-        // 3. main
         let mainUi = PanelState()
         mainUi.view = .rack
         mainUi.openNodeId = "primary"
         mainUi.appsExpanded = true
 
-        // 4. speakers
         let speakersUi = PanelState()
         speakersUi.view = .rack
         speakersUi.openNodeId = nil
         speakersUi.appsExpanded = true
 
-        // 5. picker
         let pickerUi = PanelState()
         pickerUi.view = .rack
         pickerUi.openNodeId = "out-phones"
         pickerUi.appsExpanded = true
         pickerUi.presetPickerOpen = true
 
-        // 6. presets
         let presetsUi = PanelState()
         presetsUi.page = .presets
         let presetsState = AppStateModel(
@@ -263,11 +257,9 @@ enum VisualHarness {
             favorite_apps: nil
         )
 
-        // 7. settings
         let settingsUi = PanelState()
         settingsUi.page = .settings
 
-        // 8. edge case: long names + 4 inputs + 4 outputs
         let longState = AppStateModel(
             schema_version: 1,
             consent: "Granted",
@@ -300,7 +292,6 @@ enum VisualHarness {
         longUi.selectedOutputId = "primary"
         longUi.selectedSourceId = "in-1"
 
-        // 9. edge case: constrained height (scrolling container)
         let shortUi = PanelState()
         shortUi.view = .rack
         shortUi.openNodeId = "primary"

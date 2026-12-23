@@ -25,7 +25,6 @@ impl RouteTarget {
     }
 }
 
-/// One connected input feeding an output with smoothed per-connection attenuation (D21).
 #[derive(Debug)]
 pub struct RouteFeed {
     pub input_index: usize,

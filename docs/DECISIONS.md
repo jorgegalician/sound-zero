@@ -248,3 +248,9 @@ configuration request when learned or measured settings differed.
 - **Decision:** `.github/workflows/ci.yml` is removed. `./tools/gate.sh`, run on the developer's Mac before every push, is the only check.
 - **Why:** The owner asked for it. The workflow ran the same script, and GitHub had stopped starting its jobs because of the account's billing limit, so a red mark on `main` said nothing about the code.
 - **Trade-off:** Nothing checks a push whose author skipped the gate, and nothing builds on a clean machine. The local gate also reads the saved copy of the RustSec advisories; `CI=true ./tools/gate.sh` downloads the current ones.
+
+## D42. A bound that Kani proves is not also sampled, and a named check must run a test
+- **Status:** Accepted (2026-12-23)
+- **Decision:** The random tests in `sz-protocol` and `sz-dsp` that sampled a property Kani proves for every input are gone; a few exact examples stay next to the code. `run_journeys.py --check-map` fails when a journey's `cargo test` filter matches no test. `cargo-mutants` skips `proofs.rs`, which `cargo test` does not compile.
+- **Why:** `cargo test` succeeds when a filter matches nothing, so the damaged-settings check of the `recovery` journey had been passing without running a test since that test was renamed. It is like a smoke alarm that shows a green light because its battery compartment is empty.
+- **Trade-off:** Plain `cargo test` no longer samples those bounds, so breaking one may show up only at the Kani step of the gate.

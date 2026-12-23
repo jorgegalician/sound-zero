@@ -21,7 +21,6 @@ pub trait AudioProcessor: Send {
     /// Processes `left` and `right` in-place. Must never allocate, lock, or block (Invariant I2).
     fn process_rt(&mut self, left: &mut [f32], right: &mut [f32]);
 
-    /// Reported processing latency in frames.
     fn latency_frames(&self) -> u32 {
         0
     }
@@ -81,7 +80,6 @@ pub enum OutputFeed {
     MirrorFirst,
 }
 
-/// One compiled output branch (Primary or Secondary output pair on the active interface).
 pub struct CompiledOutput {
     pub channels: ChannelPair,
     pub bypassed: bool,
@@ -169,9 +167,8 @@ fn publish_meter(
     meter.publish_rt(peak(left), peak(right), power);
 }
 
-/// Pre-allocated, fixed-topology audio graph executed on the audio callback thread.
-/// All scratch buffers are allocated on the Main thread when building the graph so
-/// `process_block_rt` performs **zero** heap allocations (proven by `rt_alloc_trap` tests).
+/// `new` allocates every buffer on the Main thread, so `process_block_rt` never allocates
+/// (proven by the `rt_alloc_trap` tests).
 #[derive(Debug)]
 pub struct CompiledGraph {
     pub sample_rate: SampleRate,
@@ -211,13 +208,8 @@ impl CompiledGraph {
         }
     }
 
-    /// Real-time audio callback step.
-    /// 1. Each input captures its source (system loopback or a hardware pair) and runs its own
-    ///    chain unless bypassed. 2. Each output sums its inputs (or copies the first output's
-    ///    post-chain signal when mirroring), runs its chain unless bypassed, and writes its pair
-    ///    in `device_out_channels`. Every node publishes its meter.
-    ///
-    /// ZERO heap allocations, ZERO locks, ZERO syscalls (Invariant I2).
+    /// Inputs run before outputs, and the first output before the outputs that mirror it.
+    /// Never allocates, locks or makes a syscall (Invariant I2).
     pub fn process_block_rt(
         &mut self,
         system_left: &[f32],

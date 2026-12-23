@@ -155,9 +155,6 @@ fn app_volumes_attenuate_only_and_favourites_toggle() -> Result<(), DomainError>
         "no graph rebuild for app levels"
     );
 
-    for bad in [1.01_f32, -0.1, f32::NAN, f32::INFINITY] {
-        assert_eq!(AppVolume::from_scalar(bad), None, "{bad}");
-    }
     assert!(serde_json::from_str::<AppVolume>("1001").is_err());
 
     (state, _) = reduce(

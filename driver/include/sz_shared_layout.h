@@ -40,7 +40,7 @@
 #define SZ_MAX_SILENCE_RECOVERY_MS 2000ull
 #define SZ_ATTACH_GRACE_MS 1000ull
 
-/* Cacheline-aligned header (128 bytes) written once by app before Mach attach. */
+/* Written once by the app before the Mach attach. */
 typedef struct sz_shared_header {
     uint32_t magic;
     uint32_t version;
@@ -49,7 +49,7 @@ typedef struct sz_shared_header {
     uint8_t _pad[112];
 } sz_shared_header_t;
 
-/* Cacheline-aligned app-written state (128 bytes): seqlock clock model + heartbeat. */
+/* App-written: seqlock clock model and heartbeats. */
 typedef struct sz_app_state {
     uint32_t anchor_seq; /* odd while app is updating anchor fields */
     uint32_t epoch;
@@ -76,7 +76,7 @@ typedef struct sz_app_state {
     uint8_t _pad[32];
 } sz_app_state_t;
 
-/* Cacheline-aligned driver-written state (128 bytes). */
+/* Driver-written. */
 typedef struct sz_driver_state {
     int64_t write_end; /* first unwritten monotonic sample index */
     uint64_t sample_rate_bits; /* IEEE-754 double bit pattern */

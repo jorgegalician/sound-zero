@@ -72,7 +72,6 @@ fn route_gain_minus_6db_smoothing_and_fan_out_isolation() {
         max_step < 0.01,
         "expected smoothed transition, saw step {max_step}"
     );
-    // Settled amplitude ratio is near 0.5012 (-6 dB).
     let ratio = l1[63] / 0.8;
     assert!(
         (ratio - 0.501_187_2).abs() < 1e-4,
@@ -151,7 +150,6 @@ fn monitor_modes_match_dsp_equations_and_mirror_taps_pre_monitor() {
             l1[0],
             r1[0]
         );
-        // Main's meter reflects the auditioned mode.
         let mm = main_meter.take_snapshot();
         assert!((mm.peak_left - want_l).abs() < 1e-6 && (mm.peak_right - want_r).abs() < 1e-6);
 

@@ -6,17 +6,21 @@ use sz_host::scanner::list_au_plugins;
 use sz_model::{AppState, ChainOwner, OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
 use sz_protocol::SampleRate;
 
-fn find_apple_lowpass_slot(state_b64: Option<String>) -> Option<PluginSlot> {
+type TestResult = Result<(), &'static str>;
+
+/// Every macOS installation has this Audio Unit.
+fn apple_lowpass_slot() -> Result<PluginSlot, &'static str> {
     let desc = list_au_plugins()
         .into_iter()
-        .find(|p| p.vendor == "Apple" && p.name.to_lowercase().contains("lowpass"))?;
-    Some(PluginSlot {
+        .find(|p| p.vendor == "Apple" && p.name.to_lowercase().contains("lowpass"))
+        .ok_or("Apple's AULowpass is missing")?;
+    Ok(PluginSlot {
         plugin_id: desc.id,
         display_name: desc.name,
         format: PluginFormat::AudioUnit,
         status: PluginSlotStatus::Healthy,
         bundle_path: None,
-        state_b64,
+        state_b64: None,
     })
 }
 
@@ -53,10 +57,8 @@ fn temp_data_dir(tag: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
-    let Some(initial_slot) = find_apple_lowpass_slot(None) else {
-        return;
-    };
+fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() -> TestResult {
+    let initial_slot = apple_lowpass_slot()?;
     let primary = ChainOwner::Output(OutputId::primary());
     let data_dir = temp_data_dir("preset-recall");
     let mut pool = PluginPool::with_data_dir(data_dir.clone());
@@ -68,15 +70,13 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
         SampleRate::HZ_48000,
     );
     assert_eq!(chain.len(), 1);
-    let Some(live_arc) = pool.get_live(&primary, 0) else {
-        return;
-    };
+    let live_arc = pool.get_live(&primary, 0).ok_or("no live plug-in")?;
 
     // Capture two distinct preset states: 20 kHz (open) vs 200 Hz (attenuates 4 kHz).
     assert!(live_arc.set_au_param(0, 20_000.0));
-    let Some(open_hex) = pool.capture_and_sync_state_hex(&primary, 0, &initial_slot) else {
-        return;
-    };
+    let open_hex = pool
+        .capture_and_sync_state_hex(&primary, 0, &initial_slot)
+        .ok_or("no plug-in state")?;
     let open_peak = measure_chain_peak(&mut chain, 4_000.0, 32);
     assert!(
         open_peak > 0.08,
@@ -84,9 +84,9 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
     );
 
     assert!(live_arc.set_au_param(0, 200.0));
-    let Some(filtered_hex) = pool.capture_and_sync_state_hex(&primary, 0, &initial_slot) else {
-        return;
-    };
+    let filtered_hex = pool
+        .capture_and_sync_state_hex(&primary, 0, &initial_slot)
+        .ok_or("no plug-in state")?;
     assert_ne!(open_hex, filtered_hex);
 
     // Recall 20 kHz preset on the already-loaded slot: must swap in a fresh configured instance
@@ -99,9 +99,7 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
         &[],
         SampleRate::HZ_48000,
     );
-    let Some(recalled_arc) = pool.get_live(&primary, 0) else {
-        return;
-    };
+    let recalled_arc = pool.get_live(&primary, 0).ok_or("no live plug-in")?;
     assert!(
         !Arc::ptr_eq(&live_arc, &recalled_arc),
         "preset recall must swap in a fresh configured instance so RT process_rt never races setState"
@@ -114,9 +112,7 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
 
     // Rebuilding with unchanged state reuses the live instance so open editors stay alive.
     let _chain_same = pool.build_chain(&primary, &[open_slot], &[], SampleRate::HZ_48000);
-    let Some(reused_same_arc) = pool.get_live(&primary, 0) else {
-        return;
-    };
+    let reused_same_arc = pool.get_live(&primary, 0).ok_or("no live plug-in")?;
     assert!(
         Arc::ptr_eq(&recalled_arc, &reused_same_arc),
         "unchanged slot must reuse live plugin instance so open editors stay alive"
@@ -126,9 +122,7 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
     let mut filtered_slot = initial_slot;
     filtered_slot.state_b64 = Some(filtered_hex);
     let mut chain_cut = pool.build_chain(&primary, &[filtered_slot], &[], SampleRate::HZ_48000);
-    let Some(recalled_arc_2) = pool.get_live(&primary, 0) else {
-        return;
-    };
+    let recalled_arc_2 = pool.get_live(&primary, 0).ok_or("no live plug-in")?;
     assert!(!Arc::ptr_eq(&recalled_arc, &recalled_arc_2));
     let recalled_cut = measure_chain_peak(&mut chain_cut, 4_000.0, 64);
     assert!(
@@ -137,13 +131,12 @@ fn preset_recall_swaps_in_fresh_configured_instance_and_applies_state() {
     );
     drop(pool);
     let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
 }
 
 #[test]
-fn sleep_preserves_unsaved_live_plugin_edits_across_pool_reload() {
-    let Some(slot) = find_apple_lowpass_slot(None) else {
-        return;
-    };
+fn sleep_preserves_unsaved_live_plugin_edits_across_pool_reload() -> TestResult {
+    let slot = apple_lowpass_slot()?;
     let mut state = AppState::initial();
     if let Some(primary_out) = state.outputs.first_mut() {
         primary_out.chain.push(slot);
@@ -154,9 +147,10 @@ fn sleep_preserves_unsaved_live_plugin_edits_across_pool_reload() {
 
     // Load the plugin into the controller's live pool, then simulate an unsaved live edit (200 Hz).
     let _ = LiveController::compile_graph(&ctrl.state, &mut ctrl.plugins, SampleRate::HZ_48000);
-    let Some(live) = ctrl.plugins.get_live(&primary, 0) else {
-        return;
-    };
+    let live = ctrl
+        .plugins
+        .get_live(&primary, 0)
+        .ok_or("no live plug-in")?;
     assert!(live.set_au_param(0, 200.0));
 
     // Sleep must sync live edits into `ctrl.state` before any subsequent wake/reconcile clears `plugins`.
@@ -190,17 +184,14 @@ fn sleep_preserves_unsaved_live_plugin_edits_across_pool_reload() {
     );
     drop(ctrl);
     let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
 }
 
 #[test]
-fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency() {
-    let Some(slot) = find_apple_lowpass_slot(None) else {
-        return;
-    };
+fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency() -> TestResult {
+    let slot = apple_lowpass_slot()?;
     let mut state = AppState::initial();
-    let Some(sec_id) = OutputId::new("secondary-test").ok() else {
-        return;
-    };
+    let sec_id = OutputId::new("secondary-test").map_err(|_| "bad id")?;
     let sec_owner = ChainOwner::Output(sec_id.clone());
     let primary_owner = ChainOwner::Output(OutputId::primary());
     if let Some(primary) = state.outputs.first_mut() {
@@ -242,6 +233,7 @@ fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency(
 
     drop(pool);
     let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
 }
 
 #[test]
@@ -271,10 +263,8 @@ fn fallback_waits_for_stereo_without_a_device_list_event() -> Result<(), sz_mode
 /// Loading a preset that also changes the device or buffer replaces the desired chain while the old
 /// plug-ins are still open, then captures live settings before reopening (D35).
 #[test]
-fn live_settings_are_never_captured_into_a_slot_they_do_not_belong_to() {
-    let Some(slot) = find_apple_lowpass_slot(None) else {
-        return;
-    };
+fn live_settings_are_never_captured_into_a_slot_they_do_not_belong_to() -> TestResult {
+    let slot = apple_lowpass_slot()?;
     let mut state = AppState::initial();
     if let Some(out) = state.outputs.first_mut() {
         out.chain.push(slot);
@@ -283,9 +273,10 @@ fn live_settings_are_never_captured_into_a_slot_they_do_not_belong_to() {
     let mut ctrl = LiveController::new_with_data_dir(state, false, data_dir.clone());
     let primary = ChainOwner::Output(OutputId::primary());
     let _ = LiveController::compile_graph(&ctrl.state, &mut ctrl.plugins, SampleRate::HZ_48000);
-    let Some(live) = ctrl.plugins.get_live(&primary, 0) else {
-        return;
-    };
+    let live = ctrl
+        .plugins
+        .get_live(&primary, 0)
+        .ok_or("no live plug-in")?;
     let first = |ctrl: &LiveController| {
         ctrl.state
             .outputs
@@ -323,4 +314,5 @@ fn live_settings_are_never_captured_into_a_slot_they_do_not_belong_to() {
     }
     drop(ctrl);
     let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
 }

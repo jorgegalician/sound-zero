@@ -107,7 +107,7 @@ let tiny = PanelGeometryPolicy.frame(statusItem: item, screen: CGRect(x: 0, y: 1
                                      width: 620)
 check(tiny.height == 200, "never smaller than the minimum height")
 
-// Menu-bar meter: full rate while apps play into Sound Zero or Main was heard in the last 2 s.
+// Menu-bar meter: full rate while apps play into Sound Zero, and for 3 s after Main was heard.
 check(TickPolicy.interval(panelVisible: false, now: t0, boostUntil: .distantPast, meterActive: true) == 0.05,
       "closed but metering → 20 Hz")
 let heard = TickPolicy.meterActiveUntil(previous: .distantPast, now: t0, mainPeakDb: -30)

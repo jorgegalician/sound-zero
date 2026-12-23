@@ -1,17 +1,12 @@
 # Sound Zero · Rack + Matrix
 
-**Owner-approved design · 13 December 2026 · Awaiting native implementation**
+**Owner-approved design · 13 December 2026 · Implemented in the native app ([D23](DECISIONS.md))**
 
-Start here for the next macOS UI task. The baseline is the native app at `a40df69`. This handoff records the approved experience. It does not change runtime behavior, audio contracts or the v1 specification.
+This records the approved experience, so a UI change can be compared against it. [SPEC](SPEC.md) and [DECISIONS](DECISIONS.md) govern audio behavior.
 
-## Pick up the work
+Open [rack-matrix.html](rack-matrix.html) in a browser for the interaction, and use the PNGs below for the visual comparison. Only the dark Sound Zero panel is product UI. The instructions, demo selector, reset and comment tools, sample devices, app list and meter values belong to the prototype.
 
-> Implement the approved Rack + Matrix design in the native Sound Zero app. Read AGENTS.md and docs/UI-NORTH-STAR.md first. Open docs/rack-matrix.html and compare against docs/ui-reference/. Preserve the feature inventory in docs/design-audit.md. Read docs/UI-VERIFICATION.md and implement its feature journeys, expanded szctl coverage and regression tests alongside the UI. Follow the scope and decision guidance below. Implement and test the actual controls and audio behavior. Keep the approved reference intact.
-
-1. Open [rack-matrix.html](rack-matrix.html) locally in a browser. From the project root on macOS, run `open docs/rack-matrix.html`. No server, network, packages, prior conversation or saved pins are needed. Both [typefaces and licenses](../app/Resources/Fonts/) ship in the checkout.
-2. Use the HTML for interaction, the PNGs for visual comparison and this document for intent. Only the dark Sound Zero panel is product UI. Exclude the instructions, demo selector, reset and comment tools, feedback storage, review history and browser-specific layout. The sample devices, app list, slot catalog, meter values and opened drawers illustrate particular states.
-3. Read [AGENTS.md](../AGENTS.md), [SPEC](SPEC.md), [ARCHITECTURE](ARCHITECTURE.md) and [DECISIONS](DECISIONS.md), especially D10–D14, D16, D18 and D19. The existing native behavior governs anything the simulation omits. Keep [the feature audit](design-audit.md) as a regression checklist. Its older layout descriptions are historical.
-4. The [five alternatives](design-review.html) and [previous UI direction](UI-DIRECTION.md) are retained for context. Patch, Scenes, a separate Monitor page, a separate I/O & FX screen, a light theme and a new workspace window are outside the chosen design.
+Patch, Scenes, a separate Monitor page, a separate I/O & FX screen, a light theme and a new workspace window are outside the chosen design. The [alternatives](design-review.html) and the [feature audit](design-audit.md) that led here are historical.
 
 ## Visual reference
 
@@ -56,16 +51,6 @@ Other local captures show [Main with two plug-ins](ui-reference/main.png), [devi
 - Default is a protected empty Main chain, available even with no saved presets. Clear Main’s chain bypass when empty. Preserve routing, per-route gains, other chains, device, app levels, monitoring and saved presets. Keep existing user data safe if a legacy preset happens to be named Default.
 - Manage presets provides save changes, save as, duplicate and delete. Retain the modified marker, real plug-in state capture on save, and native preset and global bypass Shortcuts. A Main chain preset does not recall a routing scene.
 - The gear preserves buffer and safety information, login launch, driver install/reinstall and status, diagnostics export, blocked plug-ins, uninstall with optional data removal, and quit. Preserve native error and consent flows, including restoration of system output.
-
-## Implementation map for the next task
-
-The following is a suggested sequence. The design is approved. The audio implementation and file format still need engineering decisions.
-
-1. **Native shell and controls.** Start in [SoundZeroApp](../app/Sources/SoundZeroApp/). Read `PopoverView.swift`, `PanelController.swift`, `SignalRows.swift`, `OutputRow.swift`, `InputRows.swift`, `Controls.swift`, `ChainWell.swift`, `PluginSearch.swift`, `PresetFooter.swift` and `SettingsSection.swift`. Reuse the current SwiftUI, meter layers, pinning and lifecycle. Keep transient navigation in panel state and audio state in the existing store and reducer. Preserve accessibility, keyboard focus, reduced motion and current idle cost.
-2. **Shared routing.** Trace `StoreCommands.swift`, `SoundZeroModels.swift` and `SoundZeroStore.swift` through [FFI](../crates/sz-ffi/src/) schema, command events and tick snapshots into [sz-model](../crates/sz-model/src/) and its reducer. Use stable input and output identities. Reuse SetOutputSource and SetOutputMirror. Existing OutputNode.sources is a list of input IDs. A checked route alone cannot encode attenuation. Ensure Default clears Main through the real command path.
-3. **Per-connection gain.** Specify validated gain, mute, disconnect, mirroring, persistence and migration. Old connected routes must load at unity. Removing nodes must clean up gains. Follow the [graph compiler](../crates/sz-coreaudio/src/graph_compiler.rs) to [OutputFeed and the engine](../crates/sz-engine/src/lib.rs). Apply the gain to each processed source’s contribution before summing into its destination. Preserve independent fan-out, post-chain mirrors, real-time guarantees and the single hardware clock. Test smoothing and rapid changes. Keep device volume and per-app attenuation separate.
-4. **Monitoring scope.** SPEC §3 explicitly defers alternate listening modes in v1. The HTML illustrates their UI with simulated levels. Before adding audio semantics, reconcile scope in SPEC and DECISIONS, including mono/side normalization, where monitoring sits relative to mirror and meter taps, and persistence. Document decisions on per-route attenuation too. Follow AGENTS for non-obvious changes. Keep existing product boundaries intact. Never ship pretend controls or copy the example meter math into DSP.
-5. **Verification.** Follow the [feature map and verification plan](UI-VERIFICATION.md) for agent navigation, CLI coverage, audio assertions and visual regression checks. Add behavior tests at the lowest appropriate layer. Run `./tools/gate.sh` with no skipped checks. Use [the native accessibility audit](../tools/verify/ax_audit.swift) on an unlocked test Mac with the matching build. Compare the native panel with the captures and disclose hardware checks that could not run. Installing, restarting or replacing the owner’s daily audio setup is separate from this design handoff.
 
 ## Acceptance walkthrough
 

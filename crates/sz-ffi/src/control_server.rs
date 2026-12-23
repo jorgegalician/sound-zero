@@ -248,7 +248,7 @@ impl ControlServer {
         self.rx.try_recv().ok()
     }
 
-    /// Drains all pending requests using `handler`, returning how many were handled.
+    /// Returns how many requests were handled.
     pub fn drain_with<F: FnMut(&str) -> String>(&self, mut handler: F) -> usize {
         let mut count = 0;
         while let Some(req) = self.try_recv() {

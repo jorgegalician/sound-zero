@@ -14,9 +14,8 @@ use sz_protocol::SampleRate;
 /// Time each bundle gets to answer when every installed one is listed.
 const SCAN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Discovers AU + VST3 effects matching optional case-insensitive `filter`.
-/// VST3 bundles are validated and scanned out-of-process via the unprivileged `sz-vst3-scanner`
-/// helper binary (never in-process under HAL-authorized `com.soundzero.cli`, Invariant I7 & I8).
+/// VST3 bundles load only in the unprivileged `sz-vst3-scanner` helper, never in this
+/// HAL-authorized process (Invariants I7 and I8).
 pub(crate) fn discover_plugins(
     filter: Option<&str>,
     format: Option<HostFormat>,

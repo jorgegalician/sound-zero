@@ -19,7 +19,6 @@ pub enum ProtocolError {
     RouteGainOutOfRange(i8),
 }
 
-/// Validated sample rate in Hz (`8_000..=192_000`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
 pub struct SampleRate(u32);
@@ -66,7 +65,6 @@ impl From<SampleRate> for u32 {
     }
 }
 
-/// Validated power-of-two audio buffer size in frames (`16..=4096`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
 pub struct BufferFrames(u32);
@@ -84,7 +82,7 @@ impl BufferFrames {
         }
     }
 
-    /// Clamps any untrusted frame count into a valid power of two in `[16, 4096]`.
+    /// Rounds up to a power of two for untrusted counts.
     pub const fn clamp_pow2(frames: u32) -> Self {
         if frames <= MIN_BUFFER_FRAMES {
             Self(MIN_BUFFER_FRAMES)
@@ -164,7 +162,6 @@ impl From<ChannelPair> for u16 {
     }
 }
 
-/// Validated ring capacity (power of two in `[256, 65536]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RingCapacityFrames(u32);
 
@@ -188,7 +185,6 @@ impl RingCapacityFrames {
     }
 }
 
-/// Validated safety offset in frames (`0..=8192`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
 pub struct SafetyOffsetFrames(u32);

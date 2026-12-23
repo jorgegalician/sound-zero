@@ -78,6 +78,8 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
     use std::process::Command;
     use sz_model::AppState;
 
+    let _alone = crate::no_child_process_starting();
+
     let mut state = AppState::initial();
     if let Some(input) = state.inputs.first_mut() {
         input.bypassed = true;

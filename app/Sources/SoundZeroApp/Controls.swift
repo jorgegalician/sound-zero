@@ -151,7 +151,6 @@ struct RouteGainSlider: View {
     }
 }
 
-/// Shared segmented pill bar for per-output listening modes (`Stereo | Mono | Left | Right | Side`).
 struct MonitorModeBar: View {
     let outputId: String
     let outputName: String
@@ -190,7 +189,6 @@ struct MonitorModeBar: View {
     }
 }
 
-/// Dropdown chrome matching `rack-matrix.html` `<select>` controls (`#212121`, `#393939` border).
 struct DropdownLabel: View {
     let text: String
     var width: CGFloat? = RowMetrics.deviceWidth
@@ -223,7 +221,6 @@ extension View {
     }
 }
 
-/// Square checkbox (`Mirror main`, `Launch at login`).
 struct CheckBox: View {
     let title: String
     let isOn: Bool

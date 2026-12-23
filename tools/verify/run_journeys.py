@@ -210,7 +210,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         cli_commands=("preset",),
         checks=(
             ("app-preset-validation", ("./tools/verify/test_app_policies.sh",)),
-            ("szctl-preset-crud", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_cli")),
+            ("szctl-preset-crud", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_presets")),
             ("ui-cli-bidirectional", ("./tools/verify/test_ui_cli_bidirectional.sh",)),
             ("visual-presets", ("./tools/verify/test_ui_visual.sh",)),
         ),
@@ -252,7 +252,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         checks=(
             ("dst-simulation", ("cargo", "test", "-p", "sz-sim")),
             ("model-migration-and-reconciler", ("cargo", "test", "-p", "sz-model")),
-            ("ffi-corrupt-settings-guard", ("cargo", "test", "-p", "sz-ffi", "--lib", "schema::rejects_future_and_damaged_settings")),
+            ("ffi-corrupt-settings-guard", ("cargo", "test", "-p", "sz-ffi", "--lib", "settings_file::tests")),
             ("szctl-wait-and-errors", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_cli")),
         ),
         artifacts=("crates/sz-model/src/snapshots/sz_model__storage__tests__initial_state_v1.snap",),
@@ -328,12 +328,19 @@ def check_map() -> int:
                 if f"  {cmd}" not in help_out:
                     errors.append(f"Journey '{j.id}' CLI command '{cmd}' missing from `szctl --help`")
 
+    # `cargo test` succeeds when its filter matches nothing, so a renamed test would pass unnoticed.
+    cargo_tests = {cmd: j.id for j in JOURNEYS for _, cmd in j.checks if cmd[:2] == ("cargo", "test")}
+    for cmd, journey_id in cargo_tests.items():
+        listed = subprocess.run((*cmd, "--", "--list"), cwd=ROOT, capture_output=True, text=True, check=False)
+        if listed.returncode != 0 or not re.search(r": test$", listed.stdout, re.MULTILINE):
+            errors.append(f"Journey '{journey_id}' runs no tests: {' '.join(cmd)}")
+
     if errors:
         print("JOURNEY MAP CHECK FAILED:", file=sys.stderr)
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 1
-    print(f"Journey map check passed: all {len(JOURNEYS)} journeys synced with docs, AX IDs, visual baselines, and szctl help.")
+    print(f"Journey map check passed: all {len(JOURNEYS)} journeys synced with docs, AX IDs, visual baselines, szctl help, and existing tests.")
     return 0
 
 

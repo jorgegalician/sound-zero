@@ -1,14 +1,8 @@
 /*
  * Sound Zero — Narrow per-plug-in RT crash attribution (Invariant I7).
  *
- * The audio thread stores a pointer to the currently executing plug-in's immutable
- * ID string via a single wait-free atomic store (`sz_crash_guard_set_rt_plugin`) and
- * clears it immediately on return. Only if a fatal crash signal (`SIGSEGV`, `SIGBUS`,
- * `SIGILL`, `SIGFPE`, `SIGABRT`) fires while inside a plug-in's `process_rt` does the
- * async-signal-safe handler write that single plug-in ID to `loading_plugin.txt`.
- *
- * Ordinary unclean exits (`kill -9`, Force Quit, power loss, host panic outside a
- * plug-in) never write the sentinel and never blocklist healthy plug-ins.
+ * The behaviour is described in `src/safe_mode.rs`. Everything the signal handler calls must be
+ * async-signal-safe.
  */
 
 #include "sz_plugin_abi.h"

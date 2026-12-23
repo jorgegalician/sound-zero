@@ -49,7 +49,7 @@ fn a_favourite_keeps_its_preselected_volume_when_playback_starts() {
 }
 
 #[test]
-fn apps_merge_clients_and_show_only_playing_or_starred() {
+fn apps_merge_clients_and_show_only_playing_or_starred() -> Result<(), String> {
     let mut state = AppState::initial();
     state.favorite_apps.push("us.zoom.xos".to_owned());
     state.app_volumes.insert(
@@ -69,8 +69,8 @@ fn apps_merge_clients_and_show_only_playing_or_starred() {
         ["Safari", "zoom.us"],
         "silent, unstarred Notes is hidden"
     );
-    let (Some(safari), Some(zoom)) = (levels.first(), levels.get(1)) else {
-        return;
+    let [safari, zoom] = levels.as_slice() else {
+        return Err(format!("{levels:?}"));
     };
     assert!(
         (safari.peak_left - 0.15).abs() < 1e-6,
@@ -78,6 +78,7 @@ fn apps_merge_clients_and_show_only_playing_or_starred() {
     );
     assert!(safari.playing && (safari.volume - 0.5).abs() < 1e-6);
     assert!(!zoom.playing && zoom.favorite);
+    Ok(())
 }
 
 #[test]
@@ -187,7 +188,7 @@ fn a_muted_app_keeps_its_slider_and_reads_as_muted() {
 }
 
 #[test]
-fn a_read_between_ticks_shows_volume_mute_and_star_changes_made_since() {
+fn a_read_between_ticks_shows_volume_mute_and_star_changes_made_since() -> Result<(), String> {
     let mut state = AppState::initial();
     state.favorite_apps.push("us.zoom.xos".to_owned());
     let mut t = AppTracker::default();
@@ -212,8 +213,8 @@ fn a_read_between_ticks_shows_volume_mute_and_star_changes_made_since() {
         ["Music", "Safari"],
         "Zoom unlisted, Music listed"
     );
-    let (Some(music), Some(safari)) = (rows.first(), rows.get(1)) else {
-        return;
+    let [music, safari] = rows.as_slice() else {
+        return Err(format!("{rows:?}"));
     };
     assert!(music.favorite && !music.playing);
     assert!(safari.muted && safari.playing && (safari.volume - 0.3).abs() < 1e-6);
@@ -221,6 +222,7 @@ fn a_read_between_ticks_shows_volume_mute_and_star_changes_made_since() {
         (safari.peak_left - 0.3).abs() < 1e-6,
         "peaks are the last tick's"
     );
+    Ok(())
 }
 
 #[test]

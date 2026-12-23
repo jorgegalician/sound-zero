@@ -31,7 +31,6 @@ pub struct ControllerSnapshot {
     pub apps: Vec<apps::AppLevel>,
 }
 
-/// Single-writer controller reconciling desired `AppState` against live macOS `CoreAudio`.
 #[derive(Debug)]
 pub struct LiveController {
     state: AppState,
@@ -125,8 +124,7 @@ impl LiveController {
         let _ = self.reconcile_now();
     }
 
-    /// Replaces desired `AppState` and either hot-swaps the RT `CompiledGraph` wait-free
-    /// (preserving open AU/VST3 editor windows!) or reconciles hardware when device/buffer/inputs changed.
+    /// A graph change is swapped in while audio plays, so open plug-in editor windows survive it.
     /// `next` is kept even when this fails: it is what the user wants, and `tick` keeps retrying.
     pub fn set_state(
         &mut self,
@@ -163,7 +161,6 @@ impl LiveController {
         Ok(())
     }
 
-    /// Compiles desired `AppState` into an immutable RT `CompiledGraph` + atomic meter handles.
     pub fn compile_graph(
         state: &AppState,
         pool: &mut PluginPool,
@@ -172,7 +169,6 @@ impl LiveController {
         crate::graph_compiler::compile_graph(state, pool, rate)
     }
 
-    /// Starts or reconciles the live session once against current hardware.
     pub fn reconcile_now(&mut self) -> Result<Vec<String>, CoreAudioError> {
         self.last_reconcile_attempt = Some(Instant::now());
         let mut log = Vec::new();

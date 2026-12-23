@@ -24,7 +24,6 @@ const TRANSPORT_VIRTUAL: u32 = fourcc(*b"virt");
 /// `kIOAudioOutputPortSubTypeHeadphones`: the built-in output's headphone jack is in use.
 pub(crate) const DATA_SOURCE_HEADPHONES: u32 = fourcc(*b"hdpn");
 
-/// A device's transport, named for the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     BuiltIn,

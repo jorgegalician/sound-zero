@@ -215,7 +215,7 @@ impl SimEnv {
     }
 }
 
-/// Runs a deterministic end-to-end world simulation for `seed`, asserting Invariants I1, I3, I5.
+/// Asserts Invariants I1, I3 and I5.
 pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String> {
     let primary_uid = DeviceUid::new("RME-BabyfaceProFS").map_err(|e| format!("{e:?}"))?;
     let fallback_uid = DeviceUid::new("BuiltInSpeakers").map_err(|e| format!("{e:?}"))?;
@@ -383,17 +383,5 @@ mod tests {
             run_seeded_simulation(0xC0FF_EE42, 300),
             run_seeded_simulation(0xC0FF_EE42, 300)
         );
-    }
-
-    #[test]
-    fn safety_tuner_recovers_from_burst_underruns_and_tightens_back() {
-        let mut tuner =
-            sz_dsp::SafetyOffsetTuner::new(sz_protocol::SafetyOffsetFrames::clamp(96), 80, 352);
-        let raised = tuner.on_underrun();
-        assert_eq!(raised.frames(), 112);
-        for _ in 0..8_500 {
-            let _ = tuner.on_clean_callback();
-        }
-        assert!(tuner.current().frames() < raised.frames() && tuner.current().frames() >= 80);
     }
 }

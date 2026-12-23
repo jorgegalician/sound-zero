@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The 620 pt Rack + Matrix menu-bar panel.
 struct PopoverView: View {
     static let width: CGFloat = 620
     let store: SoundZeroStore
@@ -117,7 +116,6 @@ struct PopoverView: View {
     }
 }
 
-/// Pin · wordmark + status · Rack|Matrix segmented switch · gear.
 private struct HeaderView: View {
     let store: SoundZeroStore
     let ui: PanelState

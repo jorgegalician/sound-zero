@@ -261,7 +261,6 @@ struct AppsRow: View {
     }
 }
 
-/// App row: vertical mini meter · real app icon · name · horizontal slider · star.
 private struct AppLine: View {
     let store: SoundZeroStore
     let app: AppRowModel

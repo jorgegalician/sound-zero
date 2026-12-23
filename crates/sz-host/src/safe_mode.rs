@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 const SENTINEL_NAME: &str = "loading_plugin.txt";
 const LEGACY_ACTIVE_CHAIN_SENTINEL: &str = "active_plugins.txt";
 
-/// Checks for a leftover crash sentinel from a previous crashed launch and removes it.
 pub fn take_crashed_plugin_id(data_dir: &Path) -> Option<String> {
     let sentinel = data_dir.join(SENTINEL_NAME);
     let content = fs::read_to_string(&sentinel).ok()?;
@@ -36,8 +35,6 @@ pub fn clear_active_plugins_sentinel(data_dir: &Path) {
     let _ = fs::remove_file(data_dir.join(LEGACY_ACTIVE_CHAIN_SENTINEL));
 }
 
-/// Installs the narrow per-plug-in RT crash handler writing `<data_dir>/loading_plugin.txt`
-/// only when a fatal signal fires while a plug-in's `process_rt` is actively executing.
 pub fn install_rt_crash_guard(data_dir: &Path) {
     let _ = fs::create_dir_all(data_dir);
     let sentinel = data_dir.join(SENTINEL_NAME);
@@ -46,8 +43,6 @@ pub fn install_rt_crash_guard(data_dir: &Path) {
     }
 }
 
-/// Wait-free RAII scope marking which single plug-in is currently executing in `process_rt`.
-/// Zero heap allocations, zero locks, zero syscalls (Invariant I2).
 pub(crate) struct RtPluginExecGuard;
 
 impl RtPluginExecGuard {
@@ -65,7 +60,6 @@ impl Drop for RtPluginExecGuard {
     }
 }
 
-/// RAII sentinel: writes `plugin_id` on creation and removes the file on `Drop` (clean call).
 #[derive(Debug)]
 pub struct SafeLoadGuard {
     sentinel_path: PathBuf,
@@ -95,23 +89,19 @@ mod tests {
         let tmp = std::env::temp_dir().join("sound-zero-safe-mode-test");
         let _ = fs::remove_dir_all(&tmp);
 
-        // Simulate clean load: guard drops and removes sentinel.
         {
             let _guard = SafeLoadGuard::enter(&tmp, "au:good");
         }
         assert_eq!(take_crashed_plugin_id(&tmp), None);
 
-        // Simulate crash mid-load: leak guard without running Drop.
         let guard = SafeLoadGuard::enter(&tmp, "vst3:crashing-plugin");
         core::mem::forget(guard);
         assert_eq!(
             take_crashed_plugin_id(&tmp),
             Some("vst3:crashing-plugin".to_owned())
         );
-        // Consumed once.
         assert_eq!(take_crashed_plugin_id(&tmp), None);
 
-        // Legacy active_plugins.txt is cleaned up without triggering blocklisting.
         let _ = fs::write(tmp.join(LEGACY_ACTIVE_CHAIN_SENTINEL), "au:healthy\n");
         clear_active_plugins_sentinel(&tmp);
         assert!(!tmp.join(LEGACY_ACTIVE_CHAIN_SENTINEL).exists());

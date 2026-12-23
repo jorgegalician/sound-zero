@@ -33,7 +33,6 @@ fi
 PID=$!
 trap 'kill -9 "$PID" 2>/dev/null || true' EXIT
 
-# Wait up to 3s for Sound Zero to become visible.
 for _ in $(seq 1 30); do
     if is_visible; then break; fi
     sleep 0.1
@@ -43,7 +42,6 @@ if ! is_visible; then
     exit 1
 fi
 
-# Simulate hard crash (`SIGKILL` / kill -9).
 kill -9 "$PID" 2>/dev/null || true
 wait "$PID" 2>/dev/null || true
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')

@@ -1,6 +1,5 @@
-//! Safe Rust wrapper around the macOS `CoreAudio` & Mach IPC bridge (`csrc/sz_ca_engine.c`,
-//! `csrc/sz_ca_devices.c`, `csrc/sz_mach_link.c`), connecting the real-time `IOProc` directly
-//! to `sz_engine::CompiledGraph` via wait-free `TripleBuffer` handoff.
+//! Safe Rust wrapper around the macOS `CoreAudio` & Mach IPC bridge in `csrc/`, connecting the
+//! real-time `IOProc` directly to `sz_engine::CompiledGraph` via wait-free `TripleBuffer` handoff.
 //! Thread: Control/Main thread for API calls; `rt_process_trampoline` runs on Audio thread.
 
 mod client_gains;
@@ -121,7 +120,6 @@ pub fn install_stop_signals() {
     unsafe { sz_ca_install_stop_signals() }
 }
 
-/// Returns true once SIGINT or SIGTERM has been received.
 pub fn stop_requested() -> bool {
     unsafe { sz_ca_stop_requested() }
 }
@@ -160,7 +158,6 @@ fn map_start_code(code: i32, owner_uid: u32) -> Result<(), CoreAudioError> {
     }
 }
 
-/// Zero-allocation RT trampoline called on the `CoreAudio` `IOProc` thread.
 unsafe extern "C" fn rt_process_trampoline(
     user_ctx: *mut c_void,
     sys_left: *const f32,
@@ -223,8 +220,7 @@ unsafe extern "C" fn rt_process_trampoline(
     }
 }
 
-/// Live end-to-end audio session (`SoundZero.driver` + hardware inputs -> `CompiledGraph` -> outputs).
-/// Cleanly stops `CoreAudio` IO, restores system output, and detaches from the driver on `Drop`.
+/// `Drop` stops `CoreAudio` IO, restores system output, and detaches from the driver.
 #[derive(Debug)]
 pub struct AudioSession {
     gains: client_gains::GainWorker,
@@ -271,7 +267,6 @@ impl AudioSession {
         })
     }
 
-    /// Wait-free publish of a new immutable `CompiledGraph` to the RT audio thread.
     pub fn publish_graph(&mut self, graph: CompiledGraph) {
         unsafe {
             self.graph_buf.publish(graph);

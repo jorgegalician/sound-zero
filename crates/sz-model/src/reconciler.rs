@@ -1,5 +1,5 @@
-//! Kubernetes-style state reconciler: computes minimal actions to converge observed OS world
-//! toward desired `AppState`.
+//! State reconciler: the smallest set of actions that moves the observed OS world toward the
+//! desired `AppState`.
 //! Thread: Main thread (pure function).
 
 use crate::{AppState, ConsentState, DeviceUid};
@@ -29,7 +29,6 @@ pub enum ReconcileAction {
     StopHardwareDevice,
 }
 
-/// Computes deterministic convergence actions from desired state vs observed hardware world.
 pub fn reconcile(desired: &AppState, observed: &ObservedWorld) -> Vec<ReconcileAction> {
     let mut actions = Vec::new();
 
@@ -86,6 +85,31 @@ pub fn reconcile(desired: &AppState, observed: &ObservedWorld) -> Vec<ReconcileA
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DomainError;
+
+    /// Everything running on `uid` exactly as desired.
+    fn granted_and_running(uid: &str) -> Result<(AppState, ObservedWorld), DomainError> {
+        let uid = DeviceUid::new(uid)?;
+        let mut desired = AppState::initial();
+        desired.consent = ConsentState::Granted;
+        desired.selected_device_uid = Some(uid.clone());
+        let observed = ObservedWorld {
+            driver_attached: true,
+            virtual_device_visible: true,
+            system_output_is_sound_zero: true,
+            active_device_uid: Some(uid.clone()),
+            active_sample_rate: Some(desired.sample_rate),
+            active_buffer_frames: Some(desired.buffer_frames),
+            connected_devices: vec![uid],
+        };
+        Ok((desired, observed))
+    }
+
+    fn reopens_hardware(desired: &AppState, observed: &ObservedWorld) -> bool {
+        reconcile(desired, observed)
+            .iter()
+            .any(|a| matches!(a, ReconcileAction::OpenHardwareDevice { .. }))
+    }
 
     #[test]
     fn reconciler_never_claims_output_without_consent() {
@@ -103,59 +127,28 @@ mod tests {
     }
 
     #[test]
-    fn reconciler_releases_system_output_when_selected_device_disappears() {
-        let mut desired = AppState::initial();
-        desired.consent = ConsentState::Granted;
-        if let Ok(uid) = DeviceUid::new("Babyface") {
-            desired.selected_device_uid = Some(uid.clone());
-            let observed = ObservedWorld {
-                driver_attached: true,
-                virtual_device_visible: true,
-                system_output_is_sound_zero: true,
-                active_device_uid: Some(uid),
-                active_sample_rate: Some(SampleRate::HZ_48000),
-                active_buffer_frames: Some(BufferFrames::F64),
-                connected_devices: Vec::new(),
-            };
-            let actions = reconcile(&desired, &observed);
-            assert!(actions.contains(&ReconcileAction::RestoreSystemOutputFromSoundZero));
-            assert!(actions.contains(&ReconcileAction::StopHardwareDevice));
-        }
+    fn reconciler_releases_system_output_when_selected_device_disappears() -> Result<(), DomainError>
+    {
+        let (desired, mut observed) = granted_and_running("Babyface")?;
+        observed.connected_devices.clear();
+        let actions = reconcile(&desired, &observed);
+        assert!(actions.contains(&ReconcileAction::RestoreSystemOutputFromSoundZero));
+        assert!(actions.contains(&ReconcileAction::StopHardwareDevice));
+        Ok(())
     }
 
     #[test]
-    fn reconciler_is_noop_when_active_device_already_matches_desired() {
-        let mut desired = AppState::initial();
-        desired.consent = ConsentState::Granted;
-        if let Ok(uid) = DeviceUid::new("Babyface") {
-            desired.selected_device_uid = Some(uid.clone());
-            let observed = ObservedWorld {
-                driver_attached: true,
-                virtual_device_visible: true,
-                system_output_is_sound_zero: true,
-                active_device_uid: Some(uid.clone()),
-                active_sample_rate: Some(desired.sample_rate),
-                active_buffer_frames: Some(desired.buffer_frames),
-                connected_devices: vec![uid],
-            };
-            assert_eq!(reconcile(&desired, &observed), Vec::new());
+    fn reconciler_reopens_hardware_only_when_rate_or_buffer_differ() -> Result<(), DomainError> {
+        let (desired, observed) = granted_and_running("Babyface")?;
+        assert_eq!(reconcile(&desired, &observed), Vec::new());
 
-            // Changing ONLY sample rate or ONLY buffer size must trigger OpenHardwareDevice.
-            let mut rate_mismatch = observed.clone();
-            rate_mismatch.active_sample_rate = Some(SampleRate::HZ_96000);
-            assert!(
-                reconcile(&desired, &rate_mismatch)
-                    .iter()
-                    .any(|a| matches!(a, ReconcileAction::OpenHardwareDevice { .. }))
-            );
+        let mut other_rate = observed.clone();
+        other_rate.active_sample_rate = Some(SampleRate::HZ_96000);
+        assert!(reopens_hardware(&desired, &other_rate));
 
-            let mut buf_mismatch = observed;
-            buf_mismatch.active_buffer_frames = Some(BufferFrames::F128);
-            assert!(
-                reconcile(&desired, &buf_mismatch)
-                    .iter()
-                    .any(|a| matches!(a, ReconcileAction::OpenHardwareDevice { .. }))
-            );
-        }
+        let mut other_buffer = observed;
+        other_buffer.active_buffer_frames = Some(BufferFrames::F128);
+        assert!(reopens_hardware(&desired, &other_buffer));
+        Ok(())
     }
 }

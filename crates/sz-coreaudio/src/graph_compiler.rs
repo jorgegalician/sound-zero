@@ -1,5 +1,4 @@
-//! Compiles desired `sz_model::AppState` into an immutable RT `sz_engine::CompiledGraph`
-//! plus atomic per-output meter handles, hardware input pair list, and user-facing error formatting.
+//! Compiles `sz_model::AppState` into an `sz_engine::CompiledGraph`, and formats its errors.
 //! Thread: Main thread only.
 
 use crate::CoreAudioError;
@@ -64,8 +63,6 @@ pub struct NodeMeterReading {
     pub reading: OutputMeterReading,
 }
 
-/// Compiles desired `AppState` into an immutable RT `CompiledGraph`, one meter per
-/// input and output node, and one live gain control per connection.
 pub fn compile_graph(
     state: &AppState,
     pool: &mut PluginPool,
