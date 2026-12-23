@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 VERIFICATION_DOC = ROOT / "docs" / "UI-VERIFICATION.md"
-UI_POLICIES = ROOT / "app" / "Sources" / "SoundZeroApp" / "UIPolicies.swift"
+UI_POLICIES = ROOT / "app" / "Sources" / "SoundZeroApp" / "Policies" / "UIPolicies.swift"
 APP_SRC_DIR = ROOT / "app" / "Sources" / "SoundZeroApp"
 VISUAL_BASELINES = ROOT / "app" / "Tests" / "VisualSnapshots" / "baselines"
 
@@ -300,7 +300,7 @@ def check_map() -> int:
     policies_src = UI_POLICIES.read_text(encoding="utf-8")
     all_swift_src = "\n".join(
         p.read_text(encoding="utf-8")
-        for p in sorted(APP_SRC_DIR.glob("*.swift"))
+        for p in sorted(APP_SRC_DIR.rglob("*.swift"))
         if p.name != "UIPolicies.swift"
     )
     for j in JOURNEYS:

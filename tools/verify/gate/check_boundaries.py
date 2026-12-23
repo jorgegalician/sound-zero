@@ -135,28 +135,33 @@ def check_file_sizes(errors: list[str]) -> None:
         )
 
 
+def read_required(path: pathlib.Path, errors: list[str]) -> str:
+    """A moved file must fail the check that reads it, not switch it off."""
+    if not path.is_file():
+        errors.append(f"{path.relative_to(ROOT)}: missing, so its rules cannot be checked")
+        return ""
+    return path.read_text(encoding="utf-8")
+
+
 def check_app_ui_invariants(errors: list[str]) -> None:
-    app_entry = ROOT / "app" / "Sources" / "SoundZeroApp" / "SoundZeroApp.swift"
-    if app_entry.exists():
-        text = app_entry.read_text(encoding="utf-8")
+    app_entry = ROOT / "app" / "Sources" / "SoundZeroApp" / "App" / "SoundZeroApp.swift"
+    if text := read_required(app_entry, errors):
         if "WindowGroup(" in text:
             errors.append(
-                "app/Sources/SoundZeroApp/SoundZeroApp.swift: use single-instance Window(...), not WindowGroup(...)"
+                "app/Sources/SoundZeroApp/App/SoundZeroApp.swift: use single-instance Window(...), not WindowGroup(...)"
             )
         if "hasLiveHandle" not in text:
             errors.append(
-                "app/Sources/SoundZeroApp/SoundZeroApp.swift: must exit duplicate launches when sz_app_new() returns null (D27)"
+                "app/Sources/SoundZeroApp/App/SoundZeroApp.swift: must exit duplicate launches when sz_app_new() returns null (D27)"
             )
-    store_file = ROOT / "app" / "Sources" / "SoundZeroApp" / "SoundZeroStore.swift"
-    if store_file.exists():
-        text = store_file.read_text(encoding="utf-8")
+    store_file = ROOT / "app" / "Sources" / "SoundZeroApp" / "Store" / "SoundZeroStore.swift"
+    if text := read_required(store_file, errors):
         if "try? JSONDecoder().decode(TickPayloadModel" in text:
             errors.append(
-                "app/Sources/SoundZeroApp/SoundZeroStore.swift: never silently swallow TickPayloadModel decode errors"
+                "app/Sources/SoundZeroApp/Store/SoundZeroStore.swift: never silently swallow TickPayloadModel decode errors"
             )
     ffi_file = ROOT / "crates" / "sz-ffi" / "src" / "lib.rs"
-    if ffi_file.exists():
-        text = ffi_file.read_text(encoding="utf-8")
+    if text := read_required(ffi_file, errors):
         if "list_vst3_bundle_paths" in text:
             errors.append(
                 "crates/sz-ffi/src/lib.rs: never scan all VST3 bundles in-process; use list_vst3_plugins_safe() (I7)"

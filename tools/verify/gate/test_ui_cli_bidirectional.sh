@@ -24,15 +24,15 @@ swiftc -O \
     -lsz_ffi -lc++ \
     -framework AppKit -framework AudioToolbox -framework CoreAudio \
     -framework CoreAudioKit -framework CoreFoundation -framework IOBluetooth -framework Security \
-    "$SRC/InstalledApp.swift" \
-    "$SRC/SoundZeroModels.swift" \
-    "$SRC/UIPolicies.swift" \
-    "$SRC/BluetoothPolicies.swift" \
-    "$SRC/BluetoothAudio.swift" \
-    "$SRC/Theme.swift" \
-    "$SRC/StereoMeter.swift" \
-    "$SRC/SoundZeroStore.swift" \
-    "$SRC/StoreCommands.swift" \
+    "$SRC/Platform/InstalledApp.swift" \
+    "$SRC/Store/SoundZeroModels.swift" \
+    "$SRC/Policies/UIPolicies.swift" \
+    "$SRC/Policies/BluetoothPolicies.swift" \
+    "$SRC/Platform/BluetoothAudio.swift" \
+    "$SRC/Components/Theme.swift" \
+    "$SRC/Components/StereoMeter.swift" \
+    "$SRC/Store/SoundZeroStore.swift" \
+    "$SRC/Store/StoreCommands.swift" \
     "$ROOT/app/Tests/BidirectionalTests/main.swift" \
     -o "$BIN"
 

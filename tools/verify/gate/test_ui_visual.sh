@@ -32,13 +32,13 @@ fi
 # Compile the exact shipping SwiftUI views (excluding @main SoundZeroApp.swift and AppIntents)
 # together with VisualSnapshots/main.swift.
 SWIFT_FILES=()
-for f in "$SRC"/*.swift; do
+while IFS= read -r f; do
     base="$(basename "$f")"
     if [[ "$base" == "SoundZeroApp.swift" || "$base" == "ShortcutsIntents.swift" ]]; then
         continue
     fi
     SWIFT_FILES+=("$f")
-done
+done < <(find "$SRC" -name "*.swift" | sort)
 
 BIN="$WORK/SoundZeroVisualSnapshots"
 swiftc -O \

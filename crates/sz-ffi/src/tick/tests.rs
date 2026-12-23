@@ -136,7 +136,7 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
     let json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let models_path = root.join("app/Sources/SoundZeroApp/SoundZeroModels.swift");
+    let models_path = root.join("app/Sources/SoundZeroApp/Store/SoundZeroModels.swift");
     let pid = std::process::id();
     let harness_src = std::env::temp_dir().join(format!("sz_swift_schema_{pid}.swift"));
     let harness_bin = std::env::temp_dir().join(format!("sz_swift_schema_{pid}"));
