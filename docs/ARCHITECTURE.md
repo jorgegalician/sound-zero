@@ -94,7 +94,7 @@ Every guideline is implemented as runnable code in this repository from commit 1
 
 ### Layer 6 — The feedback loop
 - Single hermetic entrypoint `./tools/gate.sh` running every fast check in seconds (`--full` adds mutation testing).
-- GitHub Actions CI (`.github/workflows/ci.yml`) running the exact same gate.
+- The gate runs on the developer's Mac only; there is no hosted CI (D41).
 
 ### Layer 7 — Agent judgment (the minimal sliver)
 - `AGENTS.md` contains **only** rules no deterministic tool above can decide.

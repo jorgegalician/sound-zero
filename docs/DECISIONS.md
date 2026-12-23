@@ -242,3 +242,9 @@ configuration request when learned or measured settings differed.
 - **Decision:** The Audio thread computes LUFS-S for a node only while its meter's `loudness_wanted` is set. `szctl status`, every other `control.sock` command that returns the status, and `sz-engine-cli run` set it for 10 s (`LiveController::request_loudness`). `lufs_short` is `null` until a full three-second window has been measured. The peak meter is a pure function, `sz_dsp::peak`; the running mean square it used to keep is gone.
 - **Why:** The panel shows peaks only, yet K-weighting every input and output took about half the time of a 32-frame block, and the unused mean square and a joined left/right loop kept the compiler from handling several samples at once. A block with two inputs and two outputs went from about 810 ns to 125 ns on an M4 Pro. It is like a shop scale that prints a receipt for every item although nobody has asked for one.
 - **Trade-off:** The first status request after a quiet period reports no loudness. A script that wants it asks twice, at least 3 s and at most 10 s apart.
+
+## D41. The gate runs locally; there is no hosted CI
+- **Status:** Accepted (2026-12-23)
+- **Decision:** `.github/workflows/ci.yml` is removed. `./tools/gate.sh`, run on the developer's Mac before every push, is the only check.
+- **Why:** The owner asked for it. The workflow ran the same script, and GitHub had stopped starting its jobs because of the account's billing limit, so a red mark on `main` said nothing about the code.
+- **Trade-off:** Nothing checks a push whose author skipped the gate, and nothing builds on a clean machine. The local gate also reads the saved copy of the RustSec advisories; `CI=true ./tools/gate.sh` downloads the current ones.
