@@ -2,8 +2,10 @@
 //! labels, transport and headphone jack, and the device-list change counter.
 //! Thread: Main thread.
 
-use crate::transport::{DATA_SOURCE_HEADPHONES, Transport};
-use crate::volume;
+pub mod transport;
+pub mod volume;
+
+use self::transport::{DATA_SOURCE_HEADPHONES, Transport};
 use core::ffi::{CStr, c_char};
 
 #[repr(C)]
@@ -64,7 +66,7 @@ pub struct AudioDeviceInfo {
 
 /// Query one output without enumerating every device and channel label.
 pub(crate) fn output_for_uid(uid: &str) -> Result<(u32, u32), String> {
-    const SCOPE_OUTPUT: u32 = crate::transport::fourcc(*b"outp");
+    const SCOPE_OUTPUT: u32 = transport::fourcc(*b"outp");
     let c_uid = std::ffi::CString::new(uid).map_err(|_| "invalid device uid".to_owned())?;
     let device_id = unsafe { sz_ca_find_device_by_uid(c_uid.as_ptr()) };
     if device_id == 0 {

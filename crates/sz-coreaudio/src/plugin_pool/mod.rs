@@ -1,7 +1,7 @@
 //! Live AU/VST3 instance pool and hex state serialization for `LiveController`.
 //! Thread: Main thread only.
 
-use crate::vst3_preflight::{SCAN_LIMIT, Vst3Preflight};
+use self::vst3_preflight::{SCAN_LIMIT, Vst3Preflight};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +16,8 @@ use sz_protocol::SampleRate;
 
 pub type SlotKey = (ChainOwner, usize, String);
 
-#[path = "plugin_pool_latency.rs"]
 mod latency;
+mod vst3_preflight;
 
 #[derive(Debug)]
 struct LiveSlot {

@@ -115,5 +115,4 @@ fn write_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-#[path = "settings_file_tests.rs"]
 mod tests;

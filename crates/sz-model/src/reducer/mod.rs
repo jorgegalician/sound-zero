@@ -1,9 +1,7 @@
 //! Deterministic state reducer: `(AppState, Event) -> Result<(AppState, Vec<Effect>), DomainError>`.
 //! Thread: Main thread (pure function).
 
-#[path = "reducer_nodes.rs"]
 mod nodes;
-#[path = "reducer_ops.rs"]
 mod ops;
 
 use crate::{
@@ -367,21 +365,10 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
 }
 
 #[cfg(test)]
-#[path = "reducer_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "reducer_input_tests.rs"]
 mod input_tests;
 
 #[cfg(test)]
-#[path = "reducer_mix_tests.rs"]
 mod mix_tests;
-
-#[cfg(test)]
-#[path = "preset_tests.rs"]
-mod preset_tests;
-
-#[cfg(test)]
-#[path = "preset_migration_tests.rs"]
-mod preset_migration_tests;

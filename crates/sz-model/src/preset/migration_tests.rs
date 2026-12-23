@@ -1,8 +1,9 @@
 //! Legacy chain-only preset migration, duplicate, upgrade, and validation tests.
 
-use super::*;
 use crate::PresetData;
+use crate::reducer::{Event, reduce};
 use crate::storage::{deserialize_and_migrate, serialize_state};
+use crate::*;
 
 #[test]
 #[allow(clippy::too_many_lines)]

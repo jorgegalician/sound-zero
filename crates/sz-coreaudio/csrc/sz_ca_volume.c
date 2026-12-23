@@ -1,7 +1,7 @@
 /*
  * Sound Zero — output device hardware volume (`kAudioDevicePropertyVolumeScalar`).
  * Reports raw facts only; which devices get a usable slider is decided in Rust
- * (`crates/sz-coreaudio/src/volume.rs`, `HardwareVolume::resolve`).
+ * (`crates/sz-coreaudio/src/device/volume/mod.rs`, `HardwareVolume::resolve`).
  * Also the session side of the volume-keys mirror (`driver/src/driver_volume.c`).
  * Thread: Main thread.
  */

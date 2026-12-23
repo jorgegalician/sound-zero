@@ -265,5 +265,4 @@ impl SanitizedAppState {
 }
 
 #[cfg(test)]
-#[path = "shm_tests.rs"]
 mod tests;

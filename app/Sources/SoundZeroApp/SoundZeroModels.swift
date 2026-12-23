@@ -332,7 +332,7 @@ struct AppStateModel: Codable, Equatable {
 }
 
 /// `state` and `devices` are `nil` when unchanged since the previous tick (delta encoding in
-/// `sz-ffi/src/tick.rs`); keep the last received value.
+/// `sz-ffi/src/tick/mod.rs`); keep the last received value.
 struct TickPayloadModel: Codable {
     let control_protocol_version: UInt32?
     let revision: UInt64?

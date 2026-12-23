@@ -229,5 +229,4 @@ pub fn peak(samples: &[f32]) -> f32 {
 mod proofs;
 
 #[cfg(test)]
-#[path = "tests.rs"]
 mod tests;

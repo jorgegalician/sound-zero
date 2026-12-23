@@ -253,7 +253,7 @@ AudioObjectID sz_ca_find_device_by_uid(const char *uid);
 void sz_ca_install_listeners(sz_ca_session_t *s);
 void sz_ca_remove_listeners(sz_ca_session_t *s);
 
-/* Output hardware volume (`sz_ca_volume.c`), consumed by `crates/sz-coreaudio/src/volume.rs`. */
+/* Output hardware volume (`sz_ca_volume.c`), consumed by `crates/sz-coreaudio/src/device/volume/mod.rs`. */
 typedef struct sz_ca_volume_probe {
     uint32_t transport;
     uint32_t main_settable;
@@ -280,7 +280,7 @@ bool sz_ca_mute_set(uint32_t device_id, uint32_t first_element, uint32_t element
 void sz_ca_session_configure_mute(sz_ca_session_t *session, uint32_t first_element,
                                   uint32_t element_count);
 void sz_ca_forward_key_mute_now(sz_ca_session_t *session);
-/* Mirrored by `MuteSync` codes in `crates/sz-coreaudio/src/mute.rs`. */
+/* Mirrored by `MuteSync` codes in `crates/sz-coreaudio/src/device/volume/mute.rs`. */
 typedef enum {
     SZ_MUTE_NONE = 0,     /* no mute control, or it cannot be read */
     SZ_MUTE_WRITTEN = 1,  /* a Mute-key press reached the hardware */

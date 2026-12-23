@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 use sz_engine::AudioProcessor;
 use sz_protocol::SampleRate;
 
-#[path = "moduleinfo.rs"]
 mod moduleinfo;
 use moduleinfo::parse_vst3_moduleinfo;
 

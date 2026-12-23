@@ -183,7 +183,7 @@ pub fn sync_mute(
 }
 
 pub fn set_mute_for_uid(uid: &str, muted: bool) -> Result<(), String> {
-    let (device_id, channels) = crate::devices::output_for_uid(uid)?;
+    let (device_id, channels) = crate::device::output_for_uid(uid)?;
     let (_, hm) = probe_controls(device_id, channels);
     let hm = hm.ok_or_else(|| "output device has no hardware mute control".to_owned())?;
     if write_mute(device_id, hm, muted) {
@@ -196,7 +196,7 @@ pub fn set_mute_for_uid(uid: &str, muted: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{TRANSPORT_BLUETOOTH, TRANSPORT_BUILT_IN, fourcc};
+    use crate::device::transport::{TRANSPORT_BLUETOOTH, TRANSPORT_BUILT_IN, fourcc};
 
     #[test]
     fn airpods_and_speakers_resolve_mute_independently_of_interfaces() {

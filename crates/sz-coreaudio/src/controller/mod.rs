@@ -51,8 +51,8 @@ pub struct LiveController {
     last_reconcile_attempt: Option<Instant>,
     retry: retry::RetryBackoff,
     sleeping: bool,
-    volume_settle: crate::volume::VolumeSettle,
-    mute_settle: crate::volume::MuteSettle,
+    volume_settle: crate::device::volume::VolumeSettle,
+    mute_settle: crate::device::volume::MuteSettle,
     apps: apps::AppTracker,
     loudness_until: Option<Instant>,
 }
@@ -86,8 +86,8 @@ impl LiveController {
             last_reconcile_attempt: None,
             retry: retry::RetryBackoff::default(),
             sleeping: false,
-            volume_settle: crate::volume::VolumeSettle::default(),
-            mute_settle: crate::volume::MuteSettle::default(),
+            volume_settle: crate::device::volume::VolumeSettle::default(),
+            mute_settle: crate::device::volume::MuteSettle::default(),
             apps: apps::AppTracker::default(),
             loudness_until: None,
         }
@@ -228,9 +228,9 @@ impl LiveController {
         let mut events_log = Vec::new();
         let mut tuning = None;
         self.retry
-            .note_devices(crate::devices::device_list_generation());
+            .note_devices(crate::device::device_list_generation());
         let mut needs_reconcile = self.retry_due(Instant::now(), |uid| {
-            crate::devices::output_for_uid(uid).is_ok_and(|(_, channels)| channels >= 2)
+            crate::device::output_for_uid(uid).is_ok_and(|(_, channels)| channels >= 2)
         });
 
         self.refresh_latency();
@@ -327,21 +327,13 @@ impl LiveController {
     }
 }
 
-#[path = "controller_apps.rs"]
 pub mod apps;
-#[path = "controller_health.rs"]
 mod health;
-#[path = "controller_incidents.rs"]
 pub mod incidents;
-#[path = "controller_open.rs"]
 mod open;
-#[path = "controller_retry.rs"]
 mod retry;
-#[path = "controller_volume.rs"]
 mod volume_keys;
-#[path = "controller_world.rs"]
 mod world;
 
 #[cfg(test)]
-#[path = "controller_tests.rs"]
-mod controller_tests;
+mod tests;

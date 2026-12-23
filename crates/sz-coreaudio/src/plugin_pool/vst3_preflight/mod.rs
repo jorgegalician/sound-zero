@@ -148,5 +148,4 @@ fn bundle_version(bundle: &Path) -> BundleVersion {
 }
 
 #[cfg(test)]
-#[path = "vst3_preflight_tests.rs"]
 mod tests;

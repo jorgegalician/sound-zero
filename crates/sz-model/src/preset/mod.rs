@@ -163,3 +163,9 @@ impl<'de> Deserialize<'de> for ChainPreset {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod migration_tests;

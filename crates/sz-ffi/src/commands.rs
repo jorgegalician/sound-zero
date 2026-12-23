@@ -6,8 +6,8 @@ use crate::schema::UiCommand;
 use crate::settings_file::persist_state;
 use sz_coreaudio::CoreAudioError;
 use sz_coreaudio::controller::LiveController;
+use sz_coreaudio::device::volume::VolumeScalar;
 use sz_coreaudio::graph_compiler::format_controller_error;
-use sz_coreaudio::volume::VolumeScalar;
 use sz_model::reducer::{Effect, reduce};
 
 /// Commands a slider sends on every step while dragging. They skip plug-in state capture, and

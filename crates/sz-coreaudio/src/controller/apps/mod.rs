@@ -193,5 +193,4 @@ impl LiveController {
 }
 
 #[cfg(test)]
-#[path = "controller_apps_tests.rs"]
 mod tests;

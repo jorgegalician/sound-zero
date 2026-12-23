@@ -4,7 +4,7 @@
 //! disabled slider. Sound Zero never applies digital gain for volume.
 //! Thread: Main thread.
 
-use crate::transport::{
+use crate::device::transport::{
     TRANSPORT_AIRPLAY, TRANSPORT_BLUETOOTH, TRANSPORT_BLUETOOTH_LE, TRANSPORT_BUILT_IN,
     TRANSPORT_DISPLAY_PORT, TRANSPORT_HDMI,
 };
@@ -71,7 +71,6 @@ impl HardwareVolume {
     }
 }
 
-#[path = "mute.rs"]
 mod mute;
 
 pub use mute::{HardwareMute, MuteSettle, read_mute, set_mute_for_uid, sync_mute};
@@ -257,7 +256,7 @@ pub fn sync_keys(
 /// interface without a trusted volume control. Raising volume above 0 also unmutes a muted output;
 /// returns `Ok(true)` when a hardware mute control was cleared.
 pub fn set_for_uid(uid: &str, v: VolumeScalar) -> Result<bool, String> {
-    let (device_id, channels) = crate::devices::output_for_uid(uid)?;
+    let (device_id, channels) = crate::device::output_for_uid(uid)?;
     let (hv, hm) = probe_controls(device_id, channels);
     let hv =
         hv.ok_or_else(|| "output device has no hardware volume; use its own control".to_owned())?;
@@ -277,7 +276,7 @@ pub fn set_for_uid(uid: &str, v: VolumeScalar) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::fourcc;
+    use crate::device::transport::fourcc;
 
     #[test]
     fn airpods_and_built_in_get_volume() {

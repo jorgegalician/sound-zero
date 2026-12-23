@@ -70,7 +70,7 @@ impl LiveController {
         let (default_init, min_safety, max_safety) =
             safety_for_rate(actual_t.buffer_frames, is_wireless, actual_sr);
         let usb = devices.iter().any(|d| {
-            d.uid == device_uid.as_str() && d.transport == crate::transport::Transport::Usb
+            d.uid == device_uid.as_str() && d.transport == crate::device::transport::Transport::Usb
         });
         let min_safety = min_safety.max(usb_reserve(
             usb && !is_wireless,

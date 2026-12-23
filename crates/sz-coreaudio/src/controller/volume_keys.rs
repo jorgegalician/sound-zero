@@ -2,7 +2,7 @@
 //! Thread: Main thread only.
 
 use super::LiveController;
-use crate::volume::{self, HardwareMute, HardwareVolume, VolumeScalar};
+use crate::device::volume::{self, HardwareMute, HardwareVolume, VolumeScalar};
 
 impl LiveController {
     pub(super) fn configure_session_volume(
@@ -68,7 +68,7 @@ impl LiveController {
 
     /// Clicklessly sets hardware mute on `uid`, coordinating with the live RT ramp when active.
     pub fn set_device_mute(&mut self, uid: &str, muted: bool) -> Result<(), String> {
-        let (device_id, channels) = crate::devices::output_for_uid(uid)?;
+        let (device_id, channels) = crate::device::output_for_uid(uid)?;
         let (_, hm) = volume::probe_controls(device_id, channels);
         let hm = hm.ok_or_else(|| "output device has no hardware mute control".to_owned())?;
         let ok = if self.active_uid.as_ref().is_some_and(|u| u.as_str() == uid)
@@ -87,7 +87,7 @@ impl LiveController {
 
     /// Sets hardware volume on `uid`; raising above 0 also clicklessly clears any active mute.
     pub fn set_device_volume(&mut self, uid: &str, v: VolumeScalar) -> Result<(), String> {
-        let (device_id, channels) = crate::devices::output_for_uid(uid)?;
+        let (device_id, channels) = crate::device::output_for_uid(uid)?;
         let (_, hm) = volume::probe_controls(device_id, channels);
         let was_muted =
             v.get() > 0.0 && hm.is_some_and(|m| volume::read_mute(device_id, m) == Some(true));

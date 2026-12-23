@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use sz_coreaudio::controller::LiveController;
-use sz_coreaudio::volume::{HardwareMute, HardwareVolume, VolumeScalar};
+use sz_coreaudio::device::volume::{HardwareMute, HardwareVolume, VolumeScalar};
 use sz_coreaudio::{device_info_generation, list_devices};
 use sz_engine::meters::linear_to_dbfs;
 use sz_model::AppState;
@@ -40,7 +40,7 @@ pub(crate) struct DeviceDto {
     nominal_sample_rate: f64,
     is_default_output: bool,
     is_built_in: bool,
-    /// `sz_coreaudio::transport::Transport` wire name, for the menu-bar device icon.
+    /// `sz_coreaudio::device::transport::Transport` wire name, for the menu-bar device icon.
     transport: &'static str,
     /// The built-in headphone jack is the selected output.
     headphones: bool,
@@ -375,5 +375,4 @@ pub(crate) fn build_tick_json(
 }
 
 #[cfg(test)]
-#[path = "tick_tests.rs"]
 mod tests;

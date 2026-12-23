@@ -275,7 +275,7 @@ pub(crate) fn events_for(
                 .into_iter()
                 .filter(|d| {
                     d.output_channels >= 2
-                        || (d.transport == sz_coreaudio::transport::Transport::Bluetooth
+                        || (d.transport == sz_coreaudio::device::transport::Transport::Bluetooth
                             && d.output_channels == 1)
                 })
                 .filter_map(|d| DeviceUid::new(d.uid).ok())
