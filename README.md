@@ -19,12 +19,12 @@ Use the combined installer for protocol 3. The app and HAL driver must match. In
 Every change must pass the single deterministic gate:
 
 ```sh
-./tools/gate.sh                     # Fast loop: fmt, clippy, boundaries, C ABI, unit/proptest/snapshot/diff/E2E/sim, Z3, TLA+, Swift build
-./tools/gate.sh --full              # Adds mutation testing (cargo-mutants)
-./tools/build-app.sh --install --restart  # Builds, signs, installs /Applications/Sound Zero.app + szctl, and restarts the app
-./tools/package.sh                  # Builds build/SoundZero-<version>.pkg (driver + app); signs/notarizes when Developer ID is set up (D17)
-sudo ./tools/uninstall.sh [--purge] # Removes app, driver, szctl link and receipts (--purge also deletes settings)
-./tools/verify/verify_live_app.sh   # Restarts Sound Zero.app via szctl and asserts live telemetry, safety floor, and bypass control
+./tools/gate.sh                                # Fast loop: fmt, clippy, boundaries, C ABI, unit/proptest/snapshot/diff/E2E/sim, Z3, TLA+, Swift build
+./tools/gate.sh --full                         # Adds mutation testing (cargo-mutants)
+./tools/build/build-app.sh --install --restart # Builds, signs, installs /Applications/Sound Zero.app + szctl, and restarts the app
+./tools/build/package.sh                       # Builds build/SoundZero-<version>.pkg (driver + app); signs/notarizes when Developer ID is set up (D17)
+sudo ./tools/install/uninstall.sh [--purge]    # Removes app, driver, szctl link and receipts (--purge also deletes settings)
+./tools/verify/live/verify_live_app.sh         # Restarts Sound Zero.app via szctl and asserts live telemetry, safety floor, and bypass control
 ```
 
 ## CLI tools
@@ -34,4 +34,4 @@ sudo ./tools/uninstall.sh [--purge] # Removes app, driver, szctl link and receip
 
 ## Layout
 
-`crates/` holds the Rust workspace, `driver/` the C HAL driver, `app/` the SwiftUI app, `formal/` the TLA+ and Z3 proofs, `tools/` the build, install and verification scripts, and `evals/` the agent rule checks. The [module table](docs/ARCHITECTURE.md#2-crate--module-dag-strict-downward-only-dependencies) says what each crate may depend on.
+`crates/` holds the Rust workspace, `driver/` the C HAL driver, `app/` the SwiftUI app, `formal/` the TLA+ and Z3 proofs, `tools/` the build and install scripts and the checks (`verify/gate` runs unattended, `verify/live` needs a real Mac session), and `evals/` the agent rule checks. The [module table](docs/ARCHITECTURE.md#2-crate--module-dag-strict-downward-only-dependencies) says what each crate may depend on.

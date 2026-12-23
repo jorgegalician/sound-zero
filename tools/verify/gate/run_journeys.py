@@ -3,10 +3,10 @@
 Deterministic 15-journey verification runner for Sound Zero Rack + Matrix (`docs/UI-VERIFICATION.md`).
 
 Usage:
-  ./tools/verify/run_journeys.py --list [--json]          # Discover all 15 journeys
-  ./tools/verify/run_journeys.py --check-map              # Verify 1:1 sync with docs/UI-VERIFICATION.md, AX IDs & CLI help
-  ./tools/verify/run_journeys.py --id <journey> [--json]  # Run one journey in isolation
-  ./tools/verify/run_journeys.py [--all-safe] [--json]    # Run all 15 safe deterministic journeys
+  ./tools/verify/gate/run_journeys.py --list [--json]          # Discover all 15 journeys
+  ./tools/verify/gate/run_journeys.py --check-map              # Verify 1:1 sync with docs/UI-VERIFICATION.md, AX IDs & CLI help
+  ./tools/verify/gate/run_journeys.py --id <journey> [--json]  # Run one journey in isolation
+  ./tools/verify/gate/run_journeys.py [--all-safe] [--json]    # Run all 15 safe deterministic journeys
 
 All journeys run with disposable fixtures/sockets and never touch the owner's daily audio setup.
 Personal paths (HOME) are redacted in structured reports.
@@ -24,7 +24,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[3]
 VERIFICATION_DOC = ROOT / "docs" / "UI-VERIFICATION.md"
 UI_POLICIES = ROOT / "app" / "Sources" / "SoundZeroApp" / "UIPolicies.swift"
 APP_SRC_DIR = ROOT / "app" / "Sources" / "SoundZeroApp"
@@ -52,8 +52,8 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         expected="Rack opens first; top-anchored geometry never depends on content height; transient dismissal & pin work.",
         cli_commands=("capabilities", "status"),
         checks=(
-            ("app-policies", ("./tools/verify/test_app_policies.sh",)),
-            ("visual-baselines", ("./tools/verify/test_ui_visual.sh",)),
+            ("app-policies", ("./tools/verify/gate/test_app_policies.sh",)),
+            ("visual-baselines", ("./tools/verify/gate/test_ui_visual.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/rack.png",),
     ),
@@ -68,7 +68,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
             ("coreaudio-volume-policy", ("cargo", "test", "-p", "sz-coreaudio", "volume")),
             ("ffi-tick-volume", ("cargo", "test", "-p", "sz-ffi", "--lib", "tick::tests")),
             ("continuity-fallback", ("cargo", "test", "-p", "sz-engine", "--test", "continuity")),
-            ("visual-speakers", ("./tools/verify/test_ui_visual.sh",)),
+            ("visual-speakers", ("./tools/verify/gate/test_ui_visual.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/speakers.png",),
     ),
@@ -82,7 +82,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         checks=(
             ("model-input-limits", ("cargo", "test", "-p", "sz-model", "hardware_input_limits_and_mirror_main")),
             ("szctl-pairs", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_cli")),
-            ("ui-cli-bidirectional", ("./tools/verify/test_ui_cli_bidirectional.sh",)),
+            ("ui-cli-bidirectional", ("./tools/verify/gate/test_ui_cli_bidirectional.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/long-names.png",),
     ),
@@ -97,7 +97,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
             ("model-mirror-preserve", ("cargo", "test", "-p", "sz-model", "route_gain_mute_disconnect_mirror_monitor_and_default_clear")),
             ("audio-mirror-tap", ("cargo", "test", "-p", "sz-engine", "--test", "mix_and_monitor")),
             ("szctl-mirror-lock", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_cli")),
-            ("ui-cli-bidirectional", ("./tools/verify/test_ui_cli_bidirectional.sh",)),
+            ("ui-cli-bidirectional", ("./tools/verify/gate/test_ui_cli_bidirectional.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/rack.png", "app/Tests/VisualSnapshots/baselines/matrix.png"),
     ),
@@ -112,7 +112,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
             ("model-app-list", ("cargo", "test", "-p", "sz-model", "app_list::tests")),
             ("model-app-mute", ("cargo", "test", "-p", "sz-model", "muting_an_app")),
             ("sz-ctl-app-resolve", ("cargo", "test", "-p", "sz-ctl")),
-            ("ui-cli-bidirectional", ("./tools/verify/test_ui_cli_bidirectional.sh",)),
+            ("ui-cli-bidirectional", ("./tools/verify/gate/test_ui_cli_bidirectional.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/rack.png",),
     ),
@@ -126,7 +126,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         checks=(
             ("dsp-meter-diff", ("cargo", "test", "-p", "sz-dsp", "peak_matches_the_f64_reference")),
             ("engine-loudness", ("cargo", "test", "-p", "sz-engine", "--lib")),
-            ("app-meter-tick-policy", ("./tools/verify/test_app_policies.sh",)),
+            ("app-meter-tick-policy", ("./tools/verify/gate/test_app_policies.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/rack.png",),
     ),
@@ -140,7 +140,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         checks=(
             ("host-integration", ("cargo", "test", "-p", "sz-host")),
             ("model-input-chains", ("cargo", "test", "-p", "sz-model", "input_chains_mirror_and_hardware_input_limits")),
-            ("visual-main-drawer", ("./tools/verify/test_ui_visual.sh",)),
+            ("visual-main-drawer", ("./tools/verify/gate/test_ui_visual.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/main.png",),
     ),
@@ -154,7 +154,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         checks=(
             ("model-empty-clears-bypass", ("cargo", "test", "-p", "sz-model", "route_gain_mute_disconnect_mirror_monitor_and_default_clear")),
             ("engine-rt-bypass", ("cargo", "test", "-p", "sz-engine", "--test", "rt_alloc_trap")),
-            ("ui-cli-bidirectional", ("./tools/verify/test_ui_cli_bidirectional.sh",)),
+            ("ui-cli-bidirectional", ("./tools/verify/gate/test_ui_cli_bidirectional.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/main.png",),
     ),
@@ -169,7 +169,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
             ("protocol-route-gain", ("cargo", "test", "-p", "sz-protocol", "mix::tests")),
             ("audio-route-gain-smoothing", ("cargo", "test", "-p", "sz-engine", "--test", "mix_and_monitor")),
             ("szctl-route-lifecycle", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_cli")),
-            ("app-route-gain-policy", ("./tools/verify/test_app_policies.sh",)),
+            ("app-route-gain-policy", ("./tools/verify/gate/test_app_policies.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/matrix.png",),
     ),
@@ -183,7 +183,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         checks=(
             ("audio-monitor-dsp", ("cargo", "test", "-p", "sz-engine", "--test", "mix_and_monitor")),
             ("szctl-monitor-mode", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_cli")),
-            ("ui-cli-bidirectional", ("./tools/verify/test_ui_cli_bidirectional.sh",)),
+            ("ui-cli-bidirectional", ("./tools/verify/gate/test_ui_cli_bidirectional.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/matrix.png", "app/Tests/VisualSnapshots/baselines/rack.png"),
     ),
@@ -197,7 +197,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         checks=(
             ("model-default-clear", ("cargo", "test", "-p", "sz-model", "route_gain_mute_disconnect_mirror_monitor_and_default_clear")),
             ("model-legacy-default-preset", ("cargo", "test", "-p", "sz-model", "legacy_v1_state_migrates_connected_routes_to_unity_and_preserves_default_named_preset")),
-            ("visual-picker", ("./tools/verify/test_ui_visual.sh",)),
+            ("visual-picker", ("./tools/verify/gate/test_ui_visual.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/picker.png",),
     ),
@@ -209,10 +209,10 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         expected="Selecting presets applies them in place while retaining Manage presets open, draft name, and focus; rejects empty/Default/duplicate names; duplicate/delete persist.",
         cli_commands=("preset",),
         checks=(
-            ("app-preset-validation", ("./tools/verify/test_app_policies.sh",)),
+            ("app-preset-validation", ("./tools/verify/gate/test_app_policies.sh",)),
             ("szctl-preset-crud", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_presets")),
-            ("ui-cli-bidirectional", ("./tools/verify/test_ui_cli_bidirectional.sh",)),
-            ("visual-presets", ("./tools/verify/test_ui_visual.sh",)),
+            ("ui-cli-bidirectional", ("./tools/verify/gate/test_ui_cli_bidirectional.sh",)),
+            ("visual-presets", ("./tools/verify/gate/test_ui_visual.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/presets.png",),
     ),
@@ -224,8 +224,8 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         expected="⌘K opens Rack drawer for open chain or selected Matrix output; guarded Return blocks stray inserts; Escape peels menu -> search -> subpanel -> panel/drawer.",
         cli_commands=("status",),
         checks=(
-            ("app-keys-escape-search-policy", ("./tools/verify/test_app_policies.sh",)),
-            ("visual-constrained-height", ("./tools/verify/test_ui_visual.sh",)),
+            ("app-keys-escape-search-policy", ("./tools/verify/gate/test_app_policies.sh",)),
+            ("visual-constrained-height", ("./tools/verify/gate/test_ui_visual.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/constrained-height.png",),
     ),
@@ -237,8 +237,8 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         expected="All native settings controls reachable with no Done or I/O & FX shortcuts; uninstall dry-run & package checks pass in isolation.",
         cli_commands=("buffer", "diagnostics", "quit"),
         checks=(
-            ("pkg-and-uninstall-dry-run", ("./tools/verify/test_pkg.sh",)),
-            ("visual-settings", ("./tools/verify/test_ui_visual.sh",)),
+            ("pkg-and-uninstall-dry-run", ("./tools/verify/gate/test_pkg.sh",)),
+            ("visual-settings", ("./tools/verify/gate/test_ui_visual.sh",)),
         ),
         artifacts=("app/Tests/VisualSnapshots/baselines/settings.png",),
     ),
@@ -391,7 +391,7 @@ def run_journey(j: JourneySpec, build: dict[str, str], cache: dict[tuple[str, ..
         "expected": j.expected,
         "actual": "; ".join(actual_lines),
         "failed_step": failed_step,
-        "repro_cmd": f"./tools/verify/run_journeys.py --id {j.id}",
+        "repro_cmd": f"./tools/verify/gate/run_journeys.py --id {j.id}",
         "artifacts": list(j.artifacts),
     }
 
@@ -415,7 +415,7 @@ def main() -> int:
                 "title": j.title,
                 "fixture": j.fixture,
                 "ax_ids": list(j.ax_ids),
-                "repro_cmd": f"./tools/verify/run_journeys.py --id {j.id}",
+                "repro_cmd": f"./tools/verify/gate/run_journeys.py --id {j.id}",
             }
             for j in JOURNEYS
         ]

@@ -1,6 +1,6 @@
 # Rack + Matrix verification
 
-What the UI must do (D23) and how it is checked. `tools/verify/run_journeys.py` implements the feature map below, and the gate fails when the two disagree.
+What the UI must do (D23) and how it is checked. `tools/verify/gate/run_journeys.py` implements the feature map below, and the gate fails when the two disagree.
 
 Keep tests that affect routing, installed software, user presets or system audio away from everyday sessions: disposable settings, deterministic devices, synthetic signals and a dedicated socket. Fail closed if the target is ambiguous, and restore the initial state on success, failure and cancellation. A globally installed `szctl` may belong to a different checkout.
 
@@ -37,12 +37,12 @@ Start at the menu-bar item with a known fixture. Each ID identifies a repeatable
 
 All safe regression checks use disposable settings (`SZ_DATA_DIR`), isolated sockets (`SZ_CONTROL_SOCK`), and deterministic fixtures so they never alter your daily audio setup:
 
-- **One command to run all 15 safe journeys:** `./tools/verify/run_journeys.py` (add `--json` for structured output; `--list` to inspect IDs and bound `AccessibilityID`s; `--check-map` to validate docs/AX/baseline/CLI sync).
-- **Reproduce one failing journey:** `./tools/verify/run_journeys.py --id <id>` (for example `./tools/verify/run_journeys.py --id route`).
+- **One command to run all 15 safe journeys:** `./tools/verify/gate/run_journeys.py` (add `--json` for structured output; `--list` to inspect IDs and bound `AccessibilityID`s; `--check-map` to validate docs/AX/baseline/CLI sync).
+- **Reproduce one failing journey:** `./tools/verify/gate/run_journeys.py --id <id>` (for example `./tools/verify/gate/run_journeys.py --id route`).
 - **Full verification gate (Layers 2–7):** `./tools/gate.sh`.
-- **Native visual regression (7 reference screens + 2 edge cases):** `./tools/verify/test_ui_visual.sh` (diff artifacts land in `build/ui-visual-diffs/<screen>/`; update baselines only after explicit visual review via `./tools/verify/test_ui_visual.sh --update-baselines`).
-- **Bidirectional native Swift UI Store ↔ `szctl` CLI check:** `./tools/verify/test_ui_cli_bidirectional.sh`.
-- **Unlocked desktop Accessibility audit (separate live check):** `swift tools/verify/ax_audit.swift` (requires an unlocked desktop, Accessibility permission, and a running build of `Sound Zero.app`).
+- **Native visual regression (7 reference screens + 2 edge cases):** `./tools/verify/gate/test_ui_visual.sh` (diff artifacts land in `build/ui-visual-diffs/<screen>/`; update baselines only after explicit visual review via `./tools/verify/gate/test_ui_visual.sh --update-baselines`).
+- **Bidirectional native Swift UI Store ↔ `szctl` CLI check:** `./tools/verify/gate/test_ui_cli_bidirectional.sh`.
+- **Unlocked desktop Accessibility audit (separate live check):** `swift tools/verify/live/ax_audit.swift` (requires an unlocked desktop, Accessibility permission, and a running build of `Sound Zero.app`).
 
 ## Runnable `szctl` examples (isolated socket)
 

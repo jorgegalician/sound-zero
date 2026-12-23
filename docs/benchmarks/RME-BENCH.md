@@ -45,13 +45,13 @@ export SZ_CONTROL_SOCK="$D/control.sock"
 open -n --env SZ_DATA_DIR="$D" --env SZ_CONTROL_SOCK="$SZ_CONTROL_SOCK" "$APP"
 szctl capabilities
 szctl status
-clang -std=gnu11 -O2 -Wall -Wextra -Werror tools/verify/rme_source.c \
+clang -std=gnu11 -O2 -Wall -Wextra -Werror tools/verify/live/rme_source.c \
   -framework CoreAudio -framework CoreFoundation -o "$D/meter"
-bench() { python3 -B tools/verify/rme_bench.py "$D/meter" --isolated-adat7 "$@"; }
+bench() { python3 -B tools/verify/live/rme_bench.py "$D/meter" --isolated-adat7 "$@"; }
 bench --frames 64 --seconds 10 > "$D/first.jsonl"
 bench --frames 64 32 128 256 --seconds 10 --repeat 3 \
   --load idle spikes load80 > "$D/matrix.jsonl"
-python3 tools/verify/rme_results.py "$D/matrix.jsonl"
+python3 tools/verify/live/rme_results.py "$D/matrix.jsonl"
 bench --frames 64 --hardware 32 --seconds 10 --repeat 3 \
   --load idle spikes load80 > "$D/split.jsonl"
 ```
@@ -77,7 +77,7 @@ bench --live tone --modes A --frames 64 --seconds 30 > "$D/live-A.jsonl"
 bench --live tone --modes BCD --frames 64 --seconds 30 > "$D/live-BCD.jsonl"
 ```
 
-The optional `python3 tools/verify/rme_live_set.py "$D/Direct.als" --direct`
+The optional `python3 tools/verify/live/rme_live_set.py "$D/Direct.als" --direct`
 creates a disposable copy from Live 12 Suite's factory empty set. Omit
 `--direct` and use a different destination for the virtual path. This
 experimental template did not yield a verified monitored return on the

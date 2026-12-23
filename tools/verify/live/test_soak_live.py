@@ -17,7 +17,7 @@ Modes:
   --passive  plays nothing; watches whatever you are listening to (daily-use soak). The meter
              check is skipped.
 
-Usage: ./tools/verify/test_soak_live.py [--minutes 30] [--interval 5] [--passive]
+Usage: ./tools/verify/live/test_soak_live.py [--minutes 30] [--interval 5] [--passive]
 """
 
 import argparse

@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// Pure UI rules, kept free of SwiftUI/AppKit so `tools/verify/test_app_policies.sh` can compile
+/// Pure UI rules, kept free of SwiftUI/AppKit so `tools/verify/gate/test_app_policies.sh` can compile
 /// and test them with `swiftc` alone (with `SoundZeroModels.swift`).
 
 /// Stable accessibility identifiers used across Rack, Matrix, Manage presets, Settings, and

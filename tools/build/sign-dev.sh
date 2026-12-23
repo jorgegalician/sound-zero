@@ -3,14 +3,14 @@
 # SoundZero.driver only accepts our signed binary — Invariant I8).
 #
 # Usage:
-#   ./tools/sign-dev.sh [identity]
-#   SZ_ALLOW_ADHOC=1 ./tools/sign-dev.sh   # throwaway local test without Apple Development cert
+#   ./tools/build/sign-dev.sh [identity]
+#   SZ_ALLOW_ADHOC=1 ./tools/build/sign-dev.sh   # throwaway local test without Apple Development cert
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
-"$ROOT/tools/build-driver.sh"
+"$ROOT/tools/build/build-driver.sh"
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-engine-cli
 
 DRIVER="$ROOT/driver/build/SoundZero.driver"

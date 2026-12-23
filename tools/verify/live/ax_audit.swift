@@ -1,5 +1,5 @@
 // Sound Zero — live VoiceOver/Accessibility audit of the Rack + Matrix menu-bar panel.
-// Run: `swift tools/verify/ax_audit.swift` (needs Accessibility permission and an unlocked screen).
+// Run: `swift tools/verify/live/ax_audit.swift` (needs Accessibility permission and an unlocked screen).
 //
 // Opens the panel through the status item, visits Rack (including Main drawer & System disclosure),
 // Matrix, the Preset picker menu, Manage presets, and Settings, and verifies:

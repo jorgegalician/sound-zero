@@ -4,7 +4,7 @@
 # zero error state, and live `bypass` round-trip over the 0600 control.sock.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 SZCTL="${SZCTL_BIN:-/usr/local/bin/szctl}"
 if [[ ! -x "$SZCTL" ]]; then
     SZCTL="/Applications/Sound Zero.app/Contents/MacOS/szctl"
@@ -13,7 +13,7 @@ if [[ ! -x "$SZCTL" ]]; then
     SZCTL="$ROOT/target/release/szctl"
 fi
 if [[ ! -x "$SZCTL" ]]; then
-    echo "ERROR: szctl binary not found. Run ./tools/build-app.sh --install first." >&2
+    echo "ERROR: szctl binary not found. Run ./tools/build/build-app.sh --install first." >&2
     exit 1
 fi
 

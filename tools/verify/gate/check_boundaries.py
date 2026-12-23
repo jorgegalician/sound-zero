@@ -14,7 +14,7 @@ import pathlib
 import sys
 import tomllib
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 ALLOWED_DEPS: dict[str, set[str]] = {
     "sz-protocol": set(),

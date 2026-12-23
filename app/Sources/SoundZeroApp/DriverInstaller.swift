@@ -30,7 +30,7 @@ enum DriverInstaller {
         await runOsascript(["-e", script, installedPath] + (bundledDriver.map { [$0] } ?? []))
     }
 
-    /// Runs the app's bundled `uninstall.sh` (the same file as `tools/uninstall.sh`) as root. Same
+    /// Runs the app's bundled `uninstall.sh` (the same file as `tools/install/uninstall.sh`) as root. Same
     /// argv-only rule as `script`: `--purge` is a literal chosen by count, never passed through.
     static let uninstallScript = """
         on run argv

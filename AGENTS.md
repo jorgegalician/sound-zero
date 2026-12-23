@@ -1,6 +1,6 @@
 # Agent Guidelines (Layer 7 — Minimal Judgment Only)
 
-Anything verifiable by the compiler, clippy, `cargo-deny`, `tools/verify/check_boundaries.py`, tests, TLA+, Z3, or `sz-sim` is enforced by `./tools/gate.sh` and is **intentionally omitted here**. Keep this file short and eval-tested (see `evals/`).
+Anything verifiable by the compiler, clippy, `cargo-deny`, `tools/verify/gate/check_boundaries.py`, tests, TLA+, Z3, or `sz-sim` is enforced by `./tools/gate.sh` and is **intentionally omitted here**. Keep this file short and eval-tested (see `evals/`).
 
 ## Before making changes
 1. Read [docs/SPEC.md](docs/SPEC.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before altering invariants or boundaries.

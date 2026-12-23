@@ -3,12 +3,12 @@
 # Requires sudo and restarts coreaudiod (brief 1-2 s audio pause).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="${1:-$ROOT/driver/build/SoundZero.driver}"
 DST="/Library/Audio/Plug-Ins/HAL/SoundZero.driver"
 
-[[ -d "$SRC" ]] || { echo "Missing $SRC. Run ./tools/sign-dev.sh first." >&2; exit 1; }
-[[ -f "$SRC/Contents/Resources/AppRequirement.txt" ]] || { echo "Missing AppRequirement.txt. Run ./tools/sign-dev.sh first." >&2; exit 1; }
+[[ -d "$SRC" ]] || { echo "Missing $SRC. Run ./tools/build/sign-dev.sh first." >&2; exit 1; }
+[[ -f "$SRC/Contents/Resources/AppRequirement.txt" ]] || { echo "Missing AppRequirement.txt. Run ./tools/build/sign-dev.sh first." >&2; exit 1; }
 codesign --verify --strict "$SRC"
 
 TMP="$(sudo mktemp -d /private/var/tmp/soundzero.XXXXXX)"

@@ -12,10 +12,10 @@
 #      (BUSY or BAD_VERSION). The test reports that as a known gap instead of failing, and fails
 #      if a certificate-pinned driver ever lets the spoof through.
 #
-# Usage: ./tools/verify/test_i8_reject_live.sh
+# Usage: ./tools/verify/live/test_i8_reject_live.sh
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 DRIVER="/Library/Audio/Plug-Ins/HAL/SoundZero.driver"
 REQ_FILE="$DRIVER/Contents/Resources/AppRequirement.txt"
 # coreaudiod (_coreaudiod) must read each probe's on-disk signature: stage outside $HOME.
@@ -37,7 +37,7 @@ echo "Driver requirement: $REQ"
 mkdir -p "$STAGE"
 chmod 755 "$STAGE"
 clang -std=c11 -Wall -Wextra -Werror -O1 -I "$ROOT/driver/include" \
-    "$ROOT/tools/verify/i8_probe.c" -o "$STAGE/i8-probe"
+    "$ROOT/tools/verify/live/i8_probe.c" -o "$STAGE/i8-probe"
 
 probe() { # <binary> [mode]
     "$1" "${2:-attach}" || true

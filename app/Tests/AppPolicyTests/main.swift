@@ -1,6 +1,6 @@
 import Foundation
 
-// Compiled by tools/verify/test_app_policies.sh together with UIPolicies.swift and
+// Compiled by tools/verify/gate/test_app_policies.sh together with UIPolicies.swift and
 // SoundZeroModels.swift (no SwiftUI/AppKit), so the app's pure rules run in the gate.
 
 var failures = 0

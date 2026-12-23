@@ -31,7 +31,7 @@ enum BluetoothConnectResolution: Equatable, Sendable {
 }
 
 /// Pure rules for filtering, deduplicating, and matching paired Bluetooth audio outputs against CoreAudio.
-/// Kept free of `IOBluetooth` and SwiftUI so `tools/verify/test_app_policies.sh` tests it directly.
+/// Kept free of `IOBluetooth` and SwiftUI so `tools/verify/gate/test_app_policies.sh` tests it directly.
 enum BluetoothAudioPolicy {
     /// Bluetooth CoD major class: Audio/Video (`kBluetoothDeviceClassMajorAudio`).
     static let majorClassAudio: UInt32 = 0x04

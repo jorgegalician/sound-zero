@@ -4,7 +4,7 @@ Install the app and driver together from the same package. Save playback work be
 
 ## Mark a crackle without recording audio
 
-Run `python3 tools/verify/mark_crackle.py --out ~/Desktop/SZ-incidents` before
+Run `python3 tools/verify/live/mark_crackle.py --out ~/Desktop/SZ-incidents` before
 a session. Press Return each time you hear something. Alternatively send
 `kill -USR1 PID` using the printed PID from another terminal or a shortcut.
 Wait for the save message before stopping with Ctrl-C. The default window
@@ -67,6 +67,6 @@ Keep the captures and settings with each result. Turn reproducible timing failur
 
 Use the same headset, sample rate, workload and conservative listening level throughout. Compare direct Bluetooth, Sound Zero bypass, an empty graph and the normal chain. Repeat on the wired interface. Include short CPU bursts, idle/resume, reconnect, profile and rate changes, and app-volume edits. Capture read-only status around each audible event. Compare measured output or loopback recordings when available. A system-input peak alone cannot establish continuity at the speakers.
 
-For a passive check run `tools/verify/test_soak_live.py --passive --minutes 30` while playing audio through the active graph. Without `--passive` the script plays a quiet test tone. It rejects missing continuity telemetry, changes of session, invalid blocks, late renders, overloads, stalled callbacks and recovery events. The test expects an active, unbypassed engine. Deliberate route changes belong in a separate run.
+For a passive check run `tools/verify/live/test_soak_live.py --passive --minutes 30` while playing audio through the active graph. Without `--passive` the script plays a quiet test tone. It rejects missing continuity telemetry, changes of session, invalid blocks, late renders, overloads, stalled callbacks and recovery events. The test expects an active, unbypassed engine. Deliberate route changes belong in a separate run.
 
 Treat new missing frames, unexplained discontinuities, unexpected gain, and incorrect output routing as failures. Keep measured wired transport latency separate from plug-in delay and recovery excursions. The wireless floor is a conservative starting point pending hardware comparison.

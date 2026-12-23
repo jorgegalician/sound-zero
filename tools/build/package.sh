@@ -9,17 +9,17 @@
 # The driver is the exact signed copy embedded in the app, so its AppRequirement.txt (I8) matches.
 #
 # Signing tiers (D17):
-#   - code: `tools/build-app.sh` identity rules (Developer ID Application > Apple Development > ad-hoc with
+#   - code: `tools/build/build-app.sh` identity rules (Developer ID Application > Apple Development > ad-hoc with
 #     SZ_ALLOW_ADHOC=1). Pass an identity as the first argument or set SZ_SIGN_ID.
 #   - package: SZ_INSTALLER_ID, else the first "Developer ID Installer" identity, else unsigned.
 #   - notarization: only when SZ_NOTARY_PROFILE names a `xcrun notarytool store-credentials` profile; it
 #     needs Developer ID on both the code and the package, then the ticket is stapled.
 #
-# Usage: ./tools/package.sh [identity] [--skip-build]
+# Usage: ./tools/build/package.sh [identity] [--skip-build]
 #   --skip-build reuses build/Sound Zero.app as it is.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 SKIP_BUILD=0
@@ -37,7 +37,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 if [[ "$SKIP_BUILD" == "0" ]]; then
     APP="$WORK/Sound Zero.app"
-    "$ROOT/tools/build-app.sh" --out "$APP" ${SIGN_ARG[@]+"${SIGN_ARG[@]}"}
+    "$ROOT/tools/build/build-app.sh" --out "$APP" ${SIGN_ARG[@]+"${SIGN_ARG[@]}"}
 else
     APP="/Applications/Sound Zero.app"
 fi

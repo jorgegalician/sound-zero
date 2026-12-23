@@ -3,15 +3,15 @@
 # Keeps `/Applications/Sound Zero.app` as the sole installed app bundle on disk (never leaves
 # duplicate staged copies in `/Users/Shared/SoundZero` or `build/`).
 #
-# Usage: ./tools/build-app.sh [identity] [--install] [--restart] [--no-stage] [--out <app-path>]
+# Usage: ./tools/build/build-app.sh [identity] [--install] [--restart] [--no-stage] [--out <app-path>]
 #   identity defaults to $SZ_SIGN_ID, then the first "Developer ID Application" identity, then the
 #   first "Apple Development" one. A Developer ID identity also gets a secure timestamp, which
-#   notarization requires (tools/package.sh).
-#   `--out <path>` writes the signed bundle only to `<path>` (used by tools/package.sh inside a
+#   notarization requires (tools/build/package.sh).
+#   `--out <path>` writes the signed bundle only to `<path>` (used by tools/build/package.sh inside a
 #   temporary directory that is cleaned up after packaging).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 INSTALL_APPLICATIONS="${SZ_INSTALL_APPLICATIONS:-1}"
@@ -60,7 +60,7 @@ VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$R
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 [[ -n "$VERSION" ]] || { echo "Cannot read [workspace.package] version from Cargo.toml" >&2; exit 1; }
 
-"$ROOT/tools/build-driver.sh"
+"$ROOT/tools/build/build-driver.sh"
 REVISION="$(git -C "$ROOT" describe --always --dirty --abbrev=12 --match '' 2>/dev/null || echo unknown)"
 SZ_BUILD_NUMBER="$BUILD_NUMBER" SZ_REVISION="$REVISION" \
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi -p sz-ctl -p sz-host
@@ -85,11 +85,11 @@ cp -R "$ROOT/driver/build/SoundZero.driver" "$APP/Contents/Resources/SoundZero.d
 # ATSApplicationFontsPath.
 cp -R "$ROOT/app/Resources/Fonts" "$APP/Contents/Resources/Fonts"
 # The same script `Settings › Uninstall…` runs with administrator privileges.
-cp "$ROOT/tools/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
+cp "$ROOT/tools/install/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
 chmod 755 "$APP/Contents/Resources/uninstall.sh"
 
 ICONSET="$(mktemp -d)/AppIcon.iconset"
-swift "$ROOT/tools/gen-icon.swift" "$ICONSET"
+swift "$ROOT/tools/build/gen-icon.swift" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$ICONSET")"
 

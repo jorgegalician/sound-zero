@@ -78,7 +78,7 @@ pub(crate) fn print_attach_error(err: &sz_coreaudio::CoreAudioError) {
             "Hint: coreaudiod runs as `_coreaudiod` and cannot read binaries inside a 0750 $HOME."
         );
         eprintln!(
-            "Run the staged copy instead: /Users/Shared/SoundZero/sz-engine-cli (built by ./tools/sign-dev.sh)."
+            "Run the staged copy instead: /Users/Shared/SoundZero/sz-engine-cli (built by ./tools/build/sign-dev.sh)."
         );
     }
 }

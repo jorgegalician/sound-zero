@@ -2,7 +2,7 @@
 # Builds `driver/build/SoundZero.driver` (arm64 macOS 15+ AudioServerPlugIn bundle).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BUNDLE="$ROOT/driver/build/SoundZero.driver"
 
 rm -rf "$BUNDLE"

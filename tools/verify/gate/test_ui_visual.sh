@@ -3,12 +3,12 @@
 # plus edge-case layouts (long names, constrained height).
 #
 # Usage:
-#   ./tools/verify/test_ui_visual.sh                   # Render and compare against pinned baselines
-#   ./tools/verify/test_ui_visual.sh --update-baselines # Update pinned baselines (explicit review required)
-#   ./tools/verify/test_ui_visual.sh --render-only <dir>
+#   ./tools/verify/gate/test_ui_visual.sh                   # Render and compare against pinned baselines
+#   ./tools/verify/gate/test_ui_visual.sh --update-baselines # Update pinned baselines (explicit review required)
+#   ./tools/verify/gate/test_ui_visual.sh --render-only <dir>
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 SRC="$ROOT/app/Sources/SoundZeroApp"
 BASELINES="$ROOT/app/Tests/VisualSnapshots/baselines"
 DIFF_DIR="$ROOT/build/ui-visual-diffs"

@@ -27,7 +27,7 @@ fn apple_au(name: &str) -> Result<PluginDescriptor, String> {
 }
 
 /// The VST3 equalizers these tests know how to drive, if this machine has them. The fake plug-in
-/// in `tools/verify/fake_vst3` covers the same host code everywhere.
+/// in `crates/sz-host/tests/fake_vst3` covers the same host code everywhere.
 fn installed_vst3_equalizers() -> Result<Vec<PluginDescriptor>, String> {
     let mut found = Vec::new();
     for name in ["FabFilter Pro-Q 4", "FabFilter Pro-Q 3", "EQuilibrium"] {

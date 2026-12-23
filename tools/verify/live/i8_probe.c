@@ -1,5 +1,5 @@
 /*
- * Sound Zero — I8 attach probe (used by `tools/verify/test_i8_reject_live.sh`).
+ * Sound Zero — I8 attach probe (used by `tools/verify/live/test_i8_reject_live.sh`).
  *
  * Sends one attach message to the installed driver and prints the status it replies with.
  * Every probe carries a real shared-memory entry of the right size but a wrong protocol version,

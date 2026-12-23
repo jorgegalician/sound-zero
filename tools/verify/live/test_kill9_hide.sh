@@ -7,7 +7,7 @@ set -euo pipefail
 
 CLI="/Users/Shared/SoundZero/sz-engine-cli"
 if [[ ! -x "$CLI" ]]; then
-    echo "Missing $CLI — run ./tools/sign-dev.sh first." >&2
+    echo "Missing $CLI — run ./tools/build/sign-dev.sh first." >&2
     exit 1
 fi
 

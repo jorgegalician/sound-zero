@@ -1,4 +1,4 @@
-//! Two-sided C/Rust ABI parity (Invariant I3): compiles `tools/verify/check_c_abi.c` against the
+//! Two-sided C/Rust ABI parity (Invariant I3): compiles `tools/verify/gate/check_c_abi.c` against the
 //! real driver headers, runs it, and compares every field offset/size and ABI constant with Rust.
 
 use core::mem::{offset_of, size_of, size_of_val};
@@ -149,7 +149,7 @@ fn c_table() -> Result<BTreeMap<String, String>, String> {
         .arg(root.join("driver/include"))
         .arg("-I")
         .arg(root.join("crates/sz-ffi/include"))
-        .arg(root.join("tools/verify/check_c_abi.c"))
+        .arg(root.join("tools/verify/gate/check_c_abi.c"))
         .arg("-o")
         .arg(&exe)
         .status()

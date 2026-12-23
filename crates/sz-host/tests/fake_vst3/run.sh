@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the fake VST3 plug-in and runs the production host against it (D36).
 set -euo pipefail
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../../../.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 sdk=third_party/vst3/pluginterfaces/base
@@ -16,9 +16,9 @@ cat > "$work/Fake.vst3/Contents/Info.plist" <<'P'
 <key>CFBundlePackageType</key><string>BNDL</string>
 </dict></plist>
 P
-clang++ "${flags[@]}" -bundle -fvisibility=hidden tools/verify/fake_vst3/fake_vst3.cpp \
+clang++ "${flags[@]}" -bundle -fvisibility=hidden crates/sz-host/tests/fake_vst3/fake_vst3.cpp \
     "$sdk/funknown.cpp" "$sdk/coreiids.cpp" -o "$work/Fake.vst3/Contents/MacOS/Fake"
-clang++ "${flags[@]}" tools/verify/fake_vst3/test_vst3_host.cpp crates/sz-host/csrc/sz_vst3_host.cpp \
+clang++ "${flags[@]}" crates/sz-host/tests/fake_vst3/test_vst3_host.cpp crates/sz-host/csrc/sz_vst3_host.cpp \
     crates/sz-host/csrc/sz_vst3_params.cpp "$sdk/funknown.cpp" "$sdk/coreiids.cpp" \
     "$sdk/conststringtable.cpp" "$sdk/ustring.cpp" -o "$work/test"
 "$work/test" "$work/Fake.vst3"

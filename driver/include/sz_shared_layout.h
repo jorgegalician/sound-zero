@@ -1,7 +1,7 @@
 /*
  * Sound Zero — Shared Memory ABI & Mach IPC Protocol (C11)
  * Must match `crates/sz-protocol/src/shm/mod.rs` byte-for-byte.
- * Verified on every gate run by `tools/verify/check_c_abi.c` + `clang -Werror`.
+ * Verified on every gate run by `tools/verify/gate/check_c_abi.c` + `clang -Werror`.
  */
 
 #ifndef SOUND_ZERO_SHARED_LAYOUT_H

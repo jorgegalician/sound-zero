@@ -3,7 +3,7 @@
 # Uses a disposable SZ_DATA_DIR and SZ_CONTROL_SOCK; never touches daily settings or system audio.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 SRC="$ROOT/app/Sources/SoundZeroApp"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

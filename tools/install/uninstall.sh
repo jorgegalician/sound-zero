@@ -7,8 +7,8 @@
 # administrator privileges and `--no-quit`, after releasing the output and the login item itself.
 #
 # Usage:
-#   sudo ./tools/uninstall.sh [--purge] [--user-home DIR] [--no-quit]
-#   ./tools/uninstall.sh --dry-run [--purge] [--user-home DIR]   # list only, changes nothing
+#   sudo ./tools/install/uninstall.sh [--purge] [--user-home DIR] [--no-quit]
+#   ./tools/install/uninstall.sh --dry-run [--purge] [--user-home DIR]   # list only, changes nothing
 #
 # Only these fixed paths are touched; nothing is globbed and no other HAL driver is affected.
 set -euo pipefail

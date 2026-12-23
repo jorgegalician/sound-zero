@@ -4,13 +4,13 @@
 # signatures, the driver being the app's embedded copy (I8 requirement intact), script syntax, and
 # the uninstaller's dry run against a scratch home.
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-SZ_ALLOW_ADHOC=1 "$ROOT/tools/package.sh" - >"$WORK/package.log" 2>&1 || { cat "$WORK/package.log"; fail "package.sh"; }
+SZ_ALLOW_ADHOC=1 "$ROOT/tools/build/package.sh" - >"$WORK/package.log" 2>&1 || { cat "$WORK/package.log"; fail "package.sh"; }
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml")"
 PKG="$ROOT/build/SoundZero-$VERSION.pkg"
 [[ -f "$PKG" ]] || fail "missing $PKG"
@@ -59,20 +59,20 @@ diff -r "$APP/Contents/Resources/SoundZero.driver" "$DRV" >/dev/null || fail "dr
 # Uninstaller: the dry run names every path it owns and nothing it does not, and refuses bad homes.
 HOME_DIR="$WORK/home"
 mkdir -p "$HOME_DIR/Library/Application Support/SoundZero"
-out="$("$ROOT/tools/uninstall.sh" --dry-run --user-home "$HOME_DIR")"
+out="$("$ROOT/tools/install/uninstall.sh" --dry-run --user-home "$HOME_DIR")"
 for p in "/Applications/Sound Zero.app" "/Library/Audio/Plug-Ins/HAL/SoundZero.driver" \
     "/Users/Shared/SoundZero" "/usr/local/bin/szctl" "$HOME_DIR/.local/bin/szctl" \
     "receipt com.soundzero.app.pkg" "receipt com.soundzero.driver.pkg"; do
     grep -qF "$p" <<<"$out" || grep -qF "forget:  ${p#receipt }" <<<"$out" || fail "uninstall dry run misses $p"
 done
 grep -qF "kept:    $HOME_DIR/Library/Application Support/SoundZero" <<<"$out" || fail "uninstall keeps settings by default"
-out="$("$ROOT/tools/uninstall.sh" --dry-run --purge --user-home "$HOME_DIR")"
+out="$("$ROOT/tools/install/uninstall.sh" --dry-run --purge --user-home "$HOME_DIR")"
 grep -qF "remove:  $HOME_DIR/Library/Application Support/SoundZero" <<<"$out" || fail "--purge removes settings"
 [[ -d "$HOME_DIR/Library/Application Support/SoundZero" ]] || fail "dry run deleted something"
-! "$ROOT/tools/uninstall.sh" --dry-run --user-home / >/dev/null 2>&1 || fail "uninstall accepted / as home"
-! "$ROOT/tools/uninstall.sh" --dry-run --user-home relative >/dev/null 2>&1 || fail "uninstall accepted a relative home"
+! "$ROOT/tools/install/uninstall.sh" --dry-run --user-home / >/dev/null 2>&1 || fail "uninstall accepted / as home"
+! "$ROOT/tools/install/uninstall.sh" --dry-run --user-home relative >/dev/null 2>&1 || fail "uninstall accepted a relative home"
 if [[ "$(id -u)" != "0" ]]; then
-    ! "$ROOT/tools/uninstall.sh" --user-home "$HOME_DIR" >/dev/null 2>&1 || fail "uninstall ran without root"
+    ! "$ROOT/tools/install/uninstall.sh" --user-home "$HOME_DIR" >/dev/null 2>&1 || fail "uninstall ran without root"
 fi
 
 echo "Installer package OK: $PKG"

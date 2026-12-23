@@ -11,7 +11,7 @@
 #   5. a favourite stays listed while silent, also after an app restart; unstarring removes it
 # The owner's volume and favourite for that app are restored on exit.
 #
-# Usage: ./tools/verify/test_apps_live.sh [--no-restart]
+# Usage: ./tools/verify/live/test_apps_live.sh [--no-restart]
 set -euo pipefail
 
 SZCTL="${SZCTL_BIN:-szctl}"

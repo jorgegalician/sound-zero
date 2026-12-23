@@ -9,10 +9,10 @@
 #      with no process left and the system output not on Sound Zero
 #   4. reinstall (unless --no-reinstall) so the Mac ends on the packaged build
 #
-# Usage: ./tools/package.sh && sudo ./tools/verify/test_install_live.sh [--no-reinstall] [pkg]
+# Usage: ./tools/build/package.sh && sudo ./tools/verify/live/test_install_live.sh [--no-reinstall] [pkg]
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 REINSTALL=1
 PKG=""
 for arg in "$@"; do
@@ -25,7 +25,7 @@ if [[ -z "$PKG" ]]; then
     VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml")"
     PKG="$ROOT/build/SoundZero-$VERSION.pkg"
 fi
-[[ -f "$PKG" ]] || { echo "Missing $PKG. Run ./tools/package.sh first." >&2; exit 1; }
+[[ -f "$PKG" ]] || { echo "Missing $PKG. Run ./tools/build/package.sh first." >&2; exit 1; }
 [[ "$(id -u)" == "0" && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] \
     || { echo "Run with sudo from the logged-in user's shell." >&2; exit 1; }
 
@@ -95,7 +95,7 @@ step "1. Uninstall the current copy (settings kept)"
 if pgrep -x SoundZero >/dev/null; then
     as_user "$STAGING/szctl" quit 2>/dev/null || as_user "$SZCTL_LINK" quit 2>/dev/null || true
 fi
-uninstall_with "$ROOT/tools/uninstall.sh"
+uninstall_with "$ROOT/tools/install/uninstall.sh"
 assert_clean "before install"
 
 step "2. installer -pkg"

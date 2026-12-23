@@ -14,6 +14,8 @@ step() {
 }
 
 cd "$ROOT"
+BIN="$(mktemp -d)" # test binaries; private to this run, so two worktrees can run the gate at once
+trap 'rm -rf "$BIN"' EXIT
 
 step "Layer 2: Rust formatting check"
 cargo fmt --all -- --check
@@ -22,7 +24,7 @@ step "Layer 2: Strict Clippy lints"
 cargo clippy --workspace --all-targets -- -D warnings
 
 step "Layer 2: Architecture, DAG, RT-ban & file-size/driver-budget checks"
-python3 tools/verify/check_boundaries.py
+python3 tools/verify/gate/check_boundaries.py
 
 step "Layer 2: Dependency, license & ban audit (cargo-deny)"
 if [[ "${CI:-}" == "true" || ! -d "$HOME/.cargo/advisory-dbs" ]]; then
@@ -34,45 +36,39 @@ fi
 step "Layer 2 & 3: C11 ABI parity, SoundZero.driver build, driver logic C tests & shared-block fuzz"
 clang -std=c11 -Wall -Wextra -Werror \
     -I driver/include -I crates/sz-ffi/include \
-    tools/verify/check_c_abi.c \
-    -o /tmp/sound_zero_abi_check
-/tmp/sound_zero_abi_check
-rm -f /tmp/sound_zero_abi_check
+    tools/verify/gate/check_c_abi.c \
+    -o "$BIN"/abi_check
+"$BIN"/abi_check
 
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I driver/include -I driver/src \
     driver/src/driver_clock.c driver/tests/test_driver_logic.c \
-    -lm -o /tmp/sound_zero_driver_tests
-/tmp/sound_zero_driver_tests
-rm -f /tmp/sound_zero_driver_tests
+    -lm -o "$BIN"/driver_tests
+"$BIN"/driver_tests
 
 step "Layer 3: Production ring continuity, anchor races, corrupt plug-in audio and soak counters"
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I driver/include -I driver/src -I crates/sz-coreaudio/csrc -I crates/sz-host/csrc \
-    driver/src/driver_clock.c driver/tests/test_audio_continuity.c -o /tmp/sound_zero_continuity
-/tmp/sound_zero_continuity
-rm -f /tmp/sound_zero_continuity
+    driver/src/driver_clock.c driver/tests/test_audio_continuity.c -o "$BIN"/continuity
+"$BIN"/continuity
 clang -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Wno-unused-function \
     -I driver/include -I driver/src -I crates/sz-coreaudio/csrc \
     driver/src/driver_clock.c driver/tests/test_mute_race.c \
-    -framework CoreAudio -framework CoreFoundation -o /tmp/sound_zero_mute_race
-/tmp/sound_zero_mute_race
-rm -f /tmp/sound_zero_mute_race
+    -framework CoreAudio -framework CoreFoundation -o "$BIN"/mute_race
+"$BIN"/mute_race
 for san in address,undefined thread; do
     clang++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize="$san" -fno-sanitize-recover=all \
-        -I crates/sz-host/csrc -isystem third_party/vst3 tools/verify/test_vst3_params.cpp \
+        -I crates/sz-host/csrc -isystem third_party/vst3 crates/sz-host/tests/test_vst3_params.cpp \
         third_party/vst3/pluginterfaces/base/funknown.cpp third_party/vst3/pluginterfaces/base/coreiids.cpp \
-        -framework CoreFoundation -o /tmp/sound_zero_vst3_params
-    /tmp/sound_zero_vst3_params
-    rm -f /tmp/sound_zero_vst3_params
+        -framework CoreFoundation -o "$BIN"/vst3_params
+    "$BIN"/vst3_params
 done
-tools/verify/fake_vst3/run.sh
-python3 -B tools/verify/test_soak_counters.py
-python3 -B tools/verify/test_crackle.py
+crates/sz-host/tests/fake_vst3/run.sh
+python3 -B tools/verify/live/test_soak_counters.py
+python3 -B tools/verify/live/test_crackle.py
 clang -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-    tools/verify/test_rme.c -framework CoreAudio -framework CoreFoundation -o /tmp/sound_zero_rme
-/tmp/sound_zero_rme
-rm -f /tmp/sound_zero_rme
+    tools/verify/live/test_rme.c -framework CoreAudio -framework CoreFoundation -o "$BIN"/rme
+"$BIN"/rme
 
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I driver/include -I driver/src \
@@ -80,18 +76,16 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-fram
     driver/src/driver_props.c driver/src/driver_security.c driver/src/driver_clients.c \
     driver/tests/test_driver_units.c \
     -framework CoreFoundation -framework Security -lm \
-    -o /tmp/sound_zero_driver_unit_tests
-/tmp/sound_zero_driver_unit_tests
-rm -f /tmp/sound_zero_driver_unit_tests
+    -o "$BIN"/driver_unit_tests
+"$BIN"/driver_unit_tests
 
 clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
     -fno-omit-frame-pointer -I driver/include -I driver/src \
     driver/src/driver_clock.c driver/src/driver_volume.c driver/tests/fuzz_shared_block.c \
-    -framework CoreFoundation -lm -o /tmp/sound_zero_driver_fuzz
-/tmp/sound_zero_driver_fuzz # seeded, 20k hostile shared blocks (I3); tools/fuzz-driver.sh for long runs
-rm -f /tmp/sound_zero_driver_fuzz
+    -framework CoreFoundation -lm -o "$BIN"/driver_fuzz
+"$BIN"/driver_fuzz # seeded, 20k hostile shared blocks (I3); tools/fuzz-driver.sh for long runs
 
-./tools/build-driver.sh
+./tools/build/build-driver.sh
 
 step "Layer 3 & 5: Rust tests (integration, proptest, differential, snapshot, RT alloc trap, DST simulation)"
 cargo build -p sz-host --bin sz-vst3-scanner
@@ -99,13 +93,13 @@ cargo build -p sz-ctl
 cargo test --workspace
 
 step "Layer 3: App UI policy tests (search Return rule, ranking, tick rate, panel geometry, Rack+Matrix rules)"
-./tools/verify/test_app_policies.sh
+./tools/verify/gate/test_app_policies.sh
 
 step "Layer 3: Feature-map journey sync check (docs, AX IDs, baselines, szctl help)"
-python3 tools/verify/run_journeys.py --check-map
+python3 tools/verify/gate/run_journeys.py --check-map
 
 step "Layer 3 & 6: Installer package (payload paths, ownership, signatures, scripts, uninstall dry run)"
-./tools/verify/test_pkg.sh
+./tools/verify/gate/test_pkg.sh
 
 step "Layer 4: Z3 SMT formal invariant proofs"
 SMT_FILE="formal/smt/verify_invariants.smt2"
@@ -149,8 +143,8 @@ rm -f "$ROOT/app/.build/debug/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/de
 (cd "$ROOT/app" && swift build)
 
 step "Layer 3 & 6: Native visual regression (all 7 reference screens + edge cases) & bidirectional UI <-> szctl"
-./tools/verify/test_ui_visual.sh
-./tools/verify/test_ui_cli_bidirectional.sh
+./tools/verify/gate/test_ui_visual.sh
+./tools/verify/gate/test_ui_cli_bidirectional.sh
 
 step "Layer 7: Validate agent rule eval suite"
 python3 evals/run_evals.py

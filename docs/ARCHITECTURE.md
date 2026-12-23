@@ -41,7 +41,7 @@ The controller owns the only mutable application state. When an app attenuation 
 
 ## 2. Crate & module DAG (strict downward-only dependencies)
 
-Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify/check_boundaries.py`.
+Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify/gate/check_boundaries.py`.
 
 | Layer / Module | Path | Language & Guarantees | Allowed Dependencies |
 |---|---|---|---|
@@ -65,13 +65,13 @@ Every guideline is implemented as runnable code in this repository from commit 1
 ### Layer 1 — Codebase shape (the right thing is the easy thing)
 - **Illegal states unrepresentable:** Refined newtypes (`SampleRate`, `BufferFrames`, `ChannelPair`, `RouteGainDb`, `SafetyOffsetFrames`, `RingCapacityFrames`) reject invalid values at construction. `AppState::validate` rejects overlapping output channel pairs and unknown input references, and every reducer transition must pass it.
 - **Compile-time RT safety:** `sz-protocol` and `sz-dsp` are `#![no_std]` with no `alloc` crate — heap allocation, mutexes, and blocking syscalls cannot even compile there.
-- **Deep modules & file ceilings:** Source files stay focused (soft ceiling 400 lines, enforced in `tools/verify/check_boundaries.py`).
+- **Deep modules & file ceilings:** Source files stay focused (soft ceiling 400 lines, enforced in `tools/verify/gate/check_boundaries.py`).
 
 ### Layer 2 — Static analysis (catches problems before anything runs)
 - Workspace-wide `clippy` pedantic + `unwrap_used`/`expect_used`/`panic`/`indexing_slicing` denied in library crates.
 - `rustfmt --check` for formatting determinism.
 - `deny.toml` (`cargo-deny`) for license, advisory, and banned-crate checks.
-- `tools/verify/check_boundaries.py` enforcing the crate DAG, `#![no_std]` headers, RT-banned APIs, C/Rust shared layout parity, and file size budgets.
+- `tools/verify/gate/check_boundaries.py` enforcing the crate DAG, `#![no_std]` headers, RT-banned APIs, C/Rust shared layout parity, and file size budgets.
 - Dead-code and unused-import compiler denials (`-D dead_code -D unused_imports`).
 
 ### Layer 3 — Testing (checks behavior on examples & generated inputs)
@@ -107,6 +107,6 @@ These need a real Mac session, audio hardware or root, so the gate cannot run th
 | Check | Command | Last result |
 |---|---|---|
 | Added latency `<= 2.0 ms` at 64 frames | [Loopback probe](benchmarks/RME-BENCH.md) (Z3 Proof 4 covers the arithmetic in the gate) | [Babyface investigation](benchmarks/RME-RESULTS.md) |
-| No dropouts in 30 minutes | `tools/verify/test_soak_live.py`: plays a -60 dBFS tone through the driver and fails on any late callback, stall, non-ACTIVE state, recovery event or missing tone. `--passive` watches daily listening instead | Passed 2026-12-12: built-in speakers, 64 frames, tone on the meter in 305/305 samples |
-| VoiceOver audit | `swift tools/verify/ax_audit.swift`: opens the real panel, expands every row and Settings, and fails on any control without a spoken name or with a role VoiceOver cannot announce. Needs an unlocked screen | Passed 2026-12-12, 18 controls |
-| Clean install and uninstall | `sudo tools/verify/test_install_live.sh`: uninstall, install the `.pkg`, check owners, receipts, signatures and driver attach, run the shipped uninstaller, reinstall | Passed 2026-12-12 on macOS 27.2.1, same Mac with settings kept, not yet a fresh VM |
+| No dropouts in 30 minutes | `tools/verify/live/test_soak_live.py`: plays a -60 dBFS tone through the driver and fails on any late callback, stall, non-ACTIVE state, recovery event or missing tone. `--passive` watches daily listening instead | Passed 2026-12-12: built-in speakers, 64 frames, tone on the meter in 305/305 samples |
+| VoiceOver audit | `swift tools/verify/live/ax_audit.swift`: opens the real panel, expands every row and Settings, and fails on any control without a spoken name or with a role VoiceOver cannot announce. Needs an unlocked screen | Passed 2026-12-12, 18 controls |
+| Clean install and uninstall | `sudo tools/verify/live/test_install_live.sh`: uninstall, install the `.pkg`, check owners, receipts, signatures and driver attach, run the shipped uninstaller, reinstall | Passed 2026-12-12 on macOS 27.2.1, same Mac with settings kept, not yet a fresh VM |

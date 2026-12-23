@@ -185,7 +185,7 @@ struct SettingsSection: View {
     private func uninstall() {
         guard let script = Bundle.main.resourceURL?.appendingPathComponent("uninstall.sh").path,
               FileManager.default.isExecutableFile(atPath: script) else {
-            note = "This build has no bundled uninstaller; run tools/uninstall.sh."
+            note = "This build has no bundled uninstaller; run tools/install/uninstall.sh."
             return
         }
         let alert = NSAlert()
