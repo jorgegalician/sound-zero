@@ -69,7 +69,7 @@ particular reads. The observed margins changed by a whole 64-frame writer
 period. At 156 frames the same workload stabilized, at a reported safety
 cost of 3.25 ms.
 
-The [baseline soak](rme-soak.json) ran for 1,803.004 s. It failed. The
+The [baseline soak](data/rme-soak.json) ran for 1,803.004 s. It failed. The
 producer observed two timestamp jumps, a maximum entry interval of 63.42 ms,
 zero late finishes and zero wrong block sizes. The hardware callback
 timestamps stayed continuous. The two jumps are consistent with the two
@@ -113,7 +113,7 @@ second prefix record. No subsequent audio went missing in that window.
 This supports a scheduling reserve problem. Core Audio asks Sound Zero for
 a complete future block before the converter plays it. A writer can finish
 before its own target and still miss this earlier handoff. The
-[reserve calculation](DECISIONS.md#d25-budget-for-asynchronous-producer-phase-on-short-usb-blocks-amends-d20-and-d24)
+[reserve calculation](../DECISIONS.md#d25-budget-for-asynchronous-producer-phase-on-short-usb-blocks-amends-d20-and-d24)
 accounts for that difference. No plug-in or clock algorithm was changed.
 The candidate deliberately trades 1 ms relative to the old starting offset,
 or 0.083 ms relative to the recovered 92. These are configuration differences.
@@ -128,7 +128,7 @@ and input timestamp gaps. The three virtual paths held 96 frames of safety.
 
 ## Candidate soak and transport
 
-The [candidate measurements](rme-candidate.json) include the previous matched
+The [candidate measurements](data/rme-candidate.json) include the previous matched
 starts and a second 1,805.006 s soak on the candidate. Live remained at 64
 and 80% simulation throughout. The normal AU was active with a simultaneous
 64-frame left-channel probe. The hardware ran 32-frame blocks. All 182
@@ -170,7 +170,7 @@ Neither is a guitar-to-headphones measurement.
 
 ## Equal-buffer limits
 
-The [48 equal-buffer runs](rme-equal.tsv) and [12 split-buffer runs](rme-split.tsv)
+The [48 equal-buffer runs](data/rme-equal.tsv) and [12 split-buffer runs](data/rme-split.tsv)
 are separate experiments. For equal buffers each phase ran 4 s, in the order
 64, 32, 128 and 256 frames, then A/B/C/D within each size, then unloaded,
 spikes and sustained load. Learning persisted across modes. In the TSV
@@ -192,7 +192,7 @@ then failed on spikes. C and D inherited the larger recovery value. This
 ordering cannot isolate a plug-in effect. The failures in bypass establish
 that loading an AU is not necessary to trigger them.
 
-With Sound Zero held at 32, [18 repeated starts](rme-repeated.tsv)
+With Sound Zero held at 32, [18 repeated starts](data/rme-repeated.tsv)
 used a normal chain, three trials each for 64/128/256-frame producers
 under spikes and 80% load. Each signal ran for three seconds. All held
 96 frames with zero late reads, gaps, polarity errors, silence or drift.
@@ -214,7 +214,7 @@ The tests do not establish recording placement, actual monitored round-trip
 latency, behavior of a loaded instrument project, or audible parity. No Live
 overload indicator was logged independently. The 80% control is a simulated
 workload, not measured system utilization. Recheck a real session with the
-[passive marker](AUDIO-CONTINUITY.md#mark-a-crackle-without-recording-audio)
+[passive marker](../AUDIO-CONTINUITY.md#mark-a-crackle-without-recording-audio)
 before relying on this for a critical take.
 
 ## Follow-up HAL review

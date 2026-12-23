@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Mono · Red palette matching the approved Rack + Matrix north star (`docs/rack-matrix.html`
-/// and `docs/ui-reference/`). Neutrals carry no hue; white = active; red = clip, blocked, bypass.
+/// Mono · Red palette (D12). Neutrals carry no hue; white = active; red = clip, blocked, bypass.
 enum Palette {
     static let panel = Color(hex: 0x161616)
     static let header = Color(hex: 0x191919)

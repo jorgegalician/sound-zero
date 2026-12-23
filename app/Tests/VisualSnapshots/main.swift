@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 import SwiftUI
 
-/// Deterministic offscreen native SwiftUI snapshot renderer for all 7 approved reference screens
+/// Deterministic offscreen native SwiftUI snapshot renderer for all 7 reference screens
 /// plus edge-case screens (`long-names`, `constrained-height`).
 /// Invoked strictly by `tools/verify/test_ui_visual.sh` (never shipped in `Sound Zero.app`).
 @MainActor

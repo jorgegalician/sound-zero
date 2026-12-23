@@ -3,7 +3,7 @@ import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// In-place Settings subpanel matching `docs/ui-reference/settings.png` (no Done button).
+/// In-place Settings subpanel (no Done button, D23).
 struct SettingsSection: View {
     let store: SoundZeroStore
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled

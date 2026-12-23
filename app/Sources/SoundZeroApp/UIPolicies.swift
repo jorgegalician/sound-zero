@@ -88,7 +88,7 @@ enum RouteGainPolicy {
     }
 }
 
-/// Layered Escape dismissal rule (`docs/UI-NORTH-STAR.md`).
+/// Layered Escape dismissal rule: the innermost open layer closes first (D23).
 enum EscapeAction: Equatable {
     case closePresetMenu
     case closePluginSearch

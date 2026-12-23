@@ -1,12 +1,12 @@
 # Sound Zero
 
-Low-latency macOS system & hardware audio routing through AU and VST3 plug-in chains, built from commit 1 around a 7-layer deterministic verification architecture and a native SwiftUI interface.
+Low-latency macOS system & hardware audio routing through AU and VST3 plug-in chains, with a native SwiftUI menu-bar panel and a 7-layer deterministic verification gate.
 
 ## Start here
 
 - [docs/SPEC.md](docs/SPEC.md) — Product scope, non-negotiable invariants (I1–I9), v1 boundaries, and side-by-side identifiers.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Crate DAG, 3-thread model, FFI contracts, and the 7-layer verification factory.
-- [Rack + Matrix · approved UI North Star](docs/UI-NORTH-STAR.md) — The design the app implements (D23). Includes the [offline prototype](docs/rack-matrix.html), reference screens and acceptance checks.
+- [docs/UI-VERIFICATION.md](docs/UI-VERIFICATION.md) — What every Rack + Matrix journey must do, and how the gate checks it. The [screen baselines](app/Tests/VisualSnapshots/baselines) show the panel.
 - [docs/DECISIONS.md](docs/DECISIONS.md) — Append-only architectural decision log.
 - [AGENTS.md](AGENTS.md) — Minimal agent rules (only what deterministic tools cannot decide).
 

@@ -54,7 +54,7 @@ Use `szctl status --json` for read-only telemetry. The human-readable status giv
 
 ## RME Babyface benchmark
 
-See the [automated loopback procedure](RME-BENCH.md) and [hardware investigation](RME-RESULTS.md). Use the direct RME driver as the reference for Sound Zero's resilience. [RME's engineering notes](https://forum.rme-audio.de/viewtopic.php?id=43698) describe delays during CPU spikes at playback start and changes to safety offsets. Use those scenarios to design independent tests of Sound Zero's extra handoff between the virtual device and the hardware callback.
+See the [automated loopback procedure](benchmarks/RME-BENCH.md) and [hardware investigation](benchmarks/RME-RESULTS.md). Use the direct RME driver as the reference for Sound Zero's resilience. [RME's engineering notes](https://forum.rme-audio.de/viewtopic.php?id=43698) describe delays during CPU spikes at playback start and changes to safety offsets. Use those scenarios to design independent tests of Sound Zero's extra handoff between the virtual device and the hardware callback.
 
 1. On the same Mac and Babyface, replay a fixed Live project with an armed, monitored input. Start at 48 kHz and 64 frames. Record the macOS, Live, RME driver and Sound Zero versions, the actual buffer sizes, RME safety setting, routing and plug-ins.
 2. Compare equal-duration runs of direct RME output and Sound Zero in global bypass feeding the same RME outputs. Keep the input, project and hardware settings fixed. Repeat with the usual Sound Zero chain and report its processing cost separately.

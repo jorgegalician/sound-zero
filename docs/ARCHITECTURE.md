@@ -20,8 +20,8 @@
               │                               │                          │
               │  Main Thread (single state writer)                       │
               │    SwiftUI App + AppIntents ◄─► sz-ffi ◄─► sz-model      │
-              │    (adaptive Light/Dark,        (C ABI)    pure reducer  │
-              │     horizontal signal-flow)                + reconciler  │
+              │    (menu-bar panel,             (C ABI)    pure reducer  │
+              │     Rack + Matrix)                         + reconciler  │
               │                                                          │
               │  Worker Threads (scans, file IO, notifications)          │
               │    Never mutate state; emit typed WorldEvents only.      │
@@ -100,13 +100,13 @@ Every guideline is implemented as runnable code in this repository from commit 1
 - `AGENTS.md` contains **only** rules no deterministic tool above can decide.
 - `evals/` contains a lightweight evaluation harness to verify whether rules/skills measurably improve outcomes before keeping them.
 
-## 4. Build stages
+## 4. Checks outside the gate
 
-| Stage | Goal | Proof |
+These need a real Mac session, audio hardware or root, so the gate cannot run them.
+
+| Check | Command | Last result |
 |---|---|---|
-| **0** | 7-layer factory, specs, `sz-protocol`, `sz-dsp`, `sz-model`, `sz-engine`, `sz-sim`, `sz-ffi`, TLA+/Z3 proofs, driver/app skeletons | `./tools/gate.sh` green end-to-end |
-| **1** | Minimal `SoundZero.driver` + CLI audio runner: system sound flows end-to-end with clock following & hide-on-crash | Added latency `<= 2.0 ms` @ 64 frames (Z3 Proof 4; [loopback probe](RME-BENCH.md)); `kill -9` restores output `<= 2 s`; 30 min 0 dropouts (`tools/verify/test_soak_live.py`: -60 dBFS tone through the driver, fails on any late callback, stalled callbacks, non-ACTIVE state, recovery event or missing tone; `--passive` watches daily listening instead; passed 2026-12-12: 30 min on built-in speakers, 64 frames, 0 dropouts, tone on the meter in 305/305 samples; [Babyface investigation](RME-RESULTS.md)) |
-| **2** | Resilience & hardware inputs + secondary output pairs on one interface | Scripted unplug, rate-change, sleep/wake, `coreaudiod` restart + tone-routing proofs |
-| **3** | Native AU + MIT VST3 plug-in hosting, out-of-process scan, safe-mode blocklist, preset save/recall | Tone through plug-in verifies gain/state; crash-plugin test passes I7 |
-| **4** | Native macOS SwiftUI overhaul (menu-bar popover + compact horizontal signal-flow workspace, adaptive Light/Dark) + `AppIntents` Shortcuts | Accessibility/VoiceOver audit: `swift tools/verify/ax_audit.swift` opens the real panel, expands every row and Settings, and fails on any control without a spoken name, or any pressable/adjustable element under a role VoiceOver cannot announce (needs an unlocked screen; passed 2026-12-12, 18 controls, after the volume slider moved from AXUnknown to a real AXSlider). UI policy tests (`test_app_policies.sh`) replaced snapshot tests when D12 moved the UI to the menu-bar panel |
-| **5** | Signing, `.pkg` installer, login item, uninstall, daily-driver cutover (D17: `tools/package.sh`, `tools/uninstall.sh`) | Package payload test in the gate (`test_pkg.sh`); live clean-install test `sudo tools/verify/test_install_live.sh` (uninstall → `installer -pkg` → owners/receipts/signatures/driver registered/app attached → shipped uninstaller leaves nothing → reinstall; root-only, outside the gate; passed 2026-12-12 on macOS 27.2.1, same Mac with settings kept, not yet a fresh VM); **Done 2026-12-12:** Jorge switched daily listening to Sound Zero |
+| Added latency `<= 2.0 ms` at 64 frames | [Loopback probe](benchmarks/RME-BENCH.md) (Z3 Proof 4 covers the arithmetic in the gate) | [Babyface investigation](benchmarks/RME-RESULTS.md) |
+| No dropouts in 30 minutes | `tools/verify/test_soak_live.py`: plays a -60 dBFS tone through the driver and fails on any late callback, stall, non-ACTIVE state, recovery event or missing tone. `--passive` watches daily listening instead | Passed 2026-12-12: built-in speakers, 64 frames, tone on the meter in 305/305 samples |
+| VoiceOver audit | `swift tools/verify/ax_audit.swift`: opens the real panel, expands every row and Settings, and fails on any control without a spoken name or with a role VoiceOver cannot announce. Needs an unlocked screen | Passed 2026-12-12, 18 controls |
+| Clean install and uninstall | `sudo tools/verify/test_install_live.sh`: uninstall, install the `.pkg`, check owners, receipts, signatures and driver attach, run the shipped uninstaller, reinstall | Passed 2026-12-12 on macOS 27.2.1, same Mac with settings kept, not yet a fresh VM |

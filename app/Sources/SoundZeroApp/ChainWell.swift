@@ -9,7 +9,7 @@ struct WellNode {
 }
 
 /// Left label column for `Chain`: text label + icon-only chain power bypass directly below it
-/// ONLY while the chain has at least one plug-in slot (`docs/UI-NORTH-STAR.md`).
+/// ONLY while the chain has at least one plug-in slot (D23).
 struct ChainLabelColumn: View {
     let ownerId: String
     let nodeName: String

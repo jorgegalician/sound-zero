@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Shared column widths for the 620 pt Rack signal rows (matching `docs/rack-matrix.html`).
+/// Shared column widths for the 620 pt Rack signal rows.
 enum RowMetrics {
     static let meterWidth: CGFloat = 12
     static let sliderWidth: CGFloat = 104
@@ -260,7 +260,7 @@ struct OptionalAccessibilityID: ViewModifier {
     }
 }
 
-// MARK: - Vector Glyphs (matching `docs/rack-matrix.html` SVG icons)
+// MARK: - Vector Glyphs
 
 struct PinGlyph: Shape {
     func path(in rect: CGRect) -> Path {

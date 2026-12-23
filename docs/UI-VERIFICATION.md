@@ -1,6 +1,6 @@
-# Rack + Matrix verification plan
+# Rack + Matrix verification
 
-How the [approved UI](UI-NORTH-STAR.md) is checked. `tools/verify/run_journeys.py` implements the feature map below, and the gate fails when the two disagree.
+What the UI must do (D23) and how it is checked. `tools/verify/run_journeys.py` implements the feature map below, and the gate fails when the two disagree.
 
 Keep tests that affect routing, installed software, user presets or system audio away from everyday sessions: disposable settings, deterministic devices, synthetic signals and a dedicated socket. Fail closed if the target is ambiguous, and restore the initial state on success, failure and cancellation. A globally installed `szctl` may belong to a different checkout.
 
@@ -30,7 +30,7 @@ Start at the menu-bar item with a known fixture. Each ID identifies a repeatable
 
 - **Interaction.** Drive visible controls through AX or native UI tests and assert both the visible result and independent CLI readback. Reverse direction for external changes. Verify navigation, selected and disabled states, focus, spoken values and recovery. A CLI-only pass cannot establish that a button works.
 - **Audio.** Test the reducer, persistence, socket, graph and render output at the lowest relevant layers. For example, send a known signal to two independent unity outputs with no FX. Set one route to −6 dB, wait for smoothing and measure its amplitude ratio near 0.5012 while the other stays at 1. Mute and disconnect should both silence that contribution but differ in state. Test asymmetric L/R signals, mirror tap order, clipping, rapid edits and restart.
-- **Appearance.** Match all seven captures with stable fonts, scale, fixture, time and meter values. Review the initial native baselines against the approved design. Compare future native renders on a pinned environment, save actual, expected and diff images on failure, and require explicit review for baseline updates. Also check long names, constrained height, scrolling, reduced motion and keyboard focus. Never mask entire controls to quiet a diff.
+- **Appearance.** The reviewed native baselines are the design reference (D43). Compare renders on a pinned environment, save actual, expected and diff images on failure, and require explicit review for baseline updates. Also check long names, constrained height, scrolling, reduced motion and keyboard focus. Never mask entire controls to quiet a diff.
 - **Completion.** Run deterministic regression checks in `./tools/gate.sh`. Keep separate, documented runs for unlocked desktop and real hardware coverage. Demonstrate that representative regressions fail the appropriate test. Report pass, fail or blocked per journey with evidence. Missing permissions, hardware or fixtures must never produce a pass. Keep the gate fully green and disclose outstanding live checks.
 
 ## Running the safe verification suite

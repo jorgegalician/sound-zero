@@ -155,7 +155,7 @@ relative to that old minimum. A larger measured deficit can still trigger
 recovery. Recompute at open, respect the selected hardware size and retain
 the existing policies at other sizes, rates and transports. In particular
 64/64 can still exceed the steady target during recovery. See
-[hardware measurements](RME-RESULTS.md). There is no waiting in the callback,
+[hardware measurements](benchmarks/RME-RESULTS.md). There is no waiting in the callback,
 new thread, resampling, time shift, or change to the driver or shared layout.
 
 The driver ignores a zero safety request in a newly allocated shared block.
@@ -254,3 +254,9 @@ configuration request when learned or measured settings differed.
 - **Decision:** The random tests in `sz-protocol` and `sz-dsp` that sampled a property Kani proves for every input are gone; a few exact examples stay next to the code. `run_journeys.py --check-map` fails when a journey's `cargo test` filter matches no test. `cargo-mutants` skips `proofs.rs`, which `cargo test` does not compile.
 - **Why:** `cargo test` succeeds when a filter matches nothing, so the damaged-settings check of the `recovery` journey had been passing without running a test since that test was renamed. It is like a smoke alarm that shows a green light because its battery compartment is empty.
 - **Trade-off:** Plain `cargo test` no longer samples those bounds, so breaking one may show up only at the Kani step of the gate.
+
+## D43. The app is the design reference, and folders follow modules
+- **Status:** Accepted (2026-12-23)
+- **Decision:** The documents that set the direction before the UI existed are deleted: the North Star, the UI direction, the feature audit, the five-concept review, the HTML prototype with its mock screenshots, and the build-stage roadmap. Entries above still name them; they are in git history. The reviewed native baselines (`app/Tests/VisualSnapshots`), the journey table in `UI-VERIFICATION.md` and this log now define the UI. Modules that shared a file-name prefix live in a folder of that name, and RME documents and data live in `docs/benchmarks/`.
+- **Why:** A mock that the app has already outgrown is a second, wrong answer to "how should this look?". The baselines cannot drift the same way, because the gate compares the app with them.
+- **Trade-off:** There is no longer a picture of the design that is independent of the app, so a baseline update is a design decision and needs a visual review.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare A/B/C/D on an isolated Babyface. Read docs/RME-BENCH.md first."""
+"""Compare A/B/C/D on an isolated Babyface. Read docs/benchmarks/RME-BENCH.md first."""
 import argparse
 import json
 import os
