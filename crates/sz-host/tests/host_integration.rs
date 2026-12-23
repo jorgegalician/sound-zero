@@ -3,6 +3,7 @@
 //! 2. Out-of-process crash isolation (Invariant I7): a `SIGKILL`ed child scanner never kills the host.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use sz_engine::AudioProcessor;
 use sz_host::HostedPlugin;
@@ -11,6 +12,13 @@ use sz_host::scanner::{
     run_isolated_child, scan_vst3_bundle_in_process,
 };
 use sz_protocol::SampleRate;
+
+/// Held by every test that loads a real VST3. The app opens plug-ins from one thread, but the test
+/// runner uses many, and `EQuilibrium` corrupts its heap when two threads open it at once.
+fn one_vst3_at_a_time() -> MutexGuard<'static, ()> {
+    static LOADING: Mutex<()> = Mutex::new(());
+    LOADING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[test]
 fn native_au_host_processes_440hz_tone_and_roundtrips_state() {
@@ -143,6 +151,7 @@ fn au_plugin_parameter_change_actually_modifies_audio_e2e() {
 
 #[test]
 fn vst3_perform_edit_actually_modifies_audio_e2e() {
+    let _turn = one_vst3_at_a_time();
     // Verifies IEditController + IComponentHandler::performEdit -> IParameterChanges ->
     // IAudioProcessor::process actually modifies audio on real installed VST3 plugins.
     let candidates = [
@@ -207,6 +216,7 @@ fn vst3_perform_edit_actually_modifies_audio_e2e() {
 
 #[test]
 fn vst3_edit_made_while_bypassed_survives_a_reload_on_real_plugins() {
+    let _turn = one_vst3_at_a_time();
     for path_str in [
         "/Library/Audio/Plug-Ins/VST3/FabFilter Pro-Q 4.vst3",
         "/Library/Audio/Plug-Ins/VST3/FabFilter Pro-Q 3.vst3",
