@@ -60,6 +60,18 @@ impl Transport {
         }
     }
 
+    /// Order in which to pick an output nobody chose (lowest first). `None` is never picked: it may
+    /// play in another room (`AirPlay`) or nowhere at all (virtual devices, aggregates of them).
+    pub(crate) const fn last_resort_rank(self) -> Option<u8> {
+        match self {
+            Self::BuiltIn => Some(0),
+            Self::Usb | Self::Thunderbolt | Self::Pci | Self::FireWire | Self::Avb => Some(1),
+            Self::Hdmi | Self::DisplayPort => Some(2),
+            Self::Bluetooth => Some(3),
+            Self::AirPlay | Self::Aggregate | Self::Virtual | Self::Unknown => None,
+        }
+    }
+
     /// Wire name in the tick JSON (`DeviceModel.transport`, `DeviceIconPolicy`).
     pub const fn as_str(self) -> &'static str {
         match self {

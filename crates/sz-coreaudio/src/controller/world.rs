@@ -2,7 +2,7 @@
 //! Thread: Main thread only.
 
 use super::{ControllerSnapshot, LiveController};
-use crate::AudioSession;
+use crate::{AudioDeviceInfo, AudioSession};
 use std::time::{Duration, Instant};
 use sz_model::reconciler::ObservedWorld;
 use sz_model::{AppState, ChainOwner, DeviceUid};
@@ -95,7 +95,7 @@ impl LiveController {
         }
     }
 
-    pub(super) fn observe_world(&self, connected_devices: Vec<DeviceUid>) -> ObservedWorld {
+    pub(super) fn observe_world(&self, devices: &[AudioDeviceInfo]) -> ObservedWorld {
         let t = self.session.as_ref().map(AudioSession::telemetry);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let active_rate = t.map(|x| SampleRate::clamp(x.sample_rate as u32));
@@ -113,9 +113,37 @@ impl LiveController {
                     self.state.buffer_frames,
                 )
             }),
-            connected_devices,
+            connected_devices: devices
+                .iter()
+                .filter(|d| d.output_channels >= 2)
+                .filter_map(|d| DeviceUid::new(d.uid.clone()).ok())
+                .collect(),
+            last_resort_device: last_resort(&self.state, devices),
         }
     }
+}
+
+/// The output to use when every device the user chose is gone, so audio stays in Sound Zero (D44).
+/// `None` while a chosen headset is connected in mono: it is on a call, and moving that call to the
+/// speakers would play it to the whole room.
+fn last_resort(state: &AppState, devices: &[AudioDeviceInfo]) -> Option<DeviceUid> {
+    let on_a_call = [&state.selected_device_uid, &state.fallback_device_uid]
+        .into_iter()
+        .flatten()
+        .any(|uid| {
+            devices
+                .iter()
+                .any(|d| d.uid == uid.as_str() && d.output_channels == 1)
+        });
+    if on_a_call {
+        return None;
+    }
+    devices
+        .iter()
+        .filter(|d| d.output_channels >= 2)
+        .filter_map(|d| Some(((d.transport.last_resort_rank()?, !d.headphones), d)))
+        .min_by_key(|(rank, _)| *rank)
+        .and_then(|(_, d)| DeviceUid::new(d.uid.clone()).ok())
 }
 
 /// The buffer size the reconciler compares with the preference. It is the size that was asked for,
@@ -132,6 +160,7 @@ fn observed_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::transport::Transport;
     use sz_model::reconciler::{ReconcileAction, reconcile};
 
     #[test]
@@ -155,6 +184,7 @@ mod tests {
                     state.buffer_frames,
                 )),
                 connected_devices: vec![uid.clone()],
+                last_resort_device: None,
             };
             reconcile(state, &world)
                 .iter()
@@ -166,6 +196,61 @@ mod tests {
         state.buffer_frames = BufferFrames::F128;
         assert!(reopens(&state, false, BufferFrames::F64));
         assert!(!reopens(&state, true, BufferFrames::F64));
+        Ok(())
+    }
+
+    fn output(uid: &str, transport: Transport, output_channels: u32) -> AudioDeviceInfo {
+        AudioDeviceInfo {
+            device_id: 1,
+            uid: uid.to_owned(),
+            name: uid.to_owned(),
+            output_channels,
+            input_channels: 0,
+            output_pair_names: Vec::new(),
+            input_pair_names: Vec::new(),
+            nominal_sample_rate: 48_000.0,
+            is_default_output: false,
+            is_built_in: transport == Transport::BuiltIn,
+            transport,
+            headphones: false,
+            hardware_volume: None,
+            hardware_mute: None,
+        }
+    }
+
+    #[test]
+    fn last_resort_prefers_built_in_and_never_picks_an_output_nobody_may_hear()
+    -> Result<(), sz_model::DomainError> {
+        let mut state = AppState::initial();
+        state.selected_device_uid = Some(DeviceUid::new("AirPods")?);
+        state.fallback_device_uid = Some(DeviceUid::new("Ace")?);
+        let pick = |devices: &[AudioDeviceInfo]| {
+            last_resort(&state, devices).map(|uid| uid.as_str().to_owned())
+        };
+        let mut devices = vec![
+            output("Loopback", Transport::Virtual, 2),
+            output("Multi-Output", Transport::Aggregate, 2),
+            output("Living Room", Transport::AirPlay, 2),
+            output("Microphone", Transport::BuiltIn, 0),
+        ];
+        assert_eq!(pick(&devices), None);
+        // Each one added here is preferred to all before it.
+        for (uid, transport) in [
+            ("Monitor", Transport::Hdmi),
+            ("Babyface", Transport::Usb),
+            ("Speakers", Transport::BuiltIn),
+        ] {
+            devices.push(output(uid, transport, 2));
+            assert_eq!(pick(&devices).as_deref(), Some(uid));
+        }
+        let mut jack = output("Headphone jack", Transport::BuiltIn, 2);
+        jack.headphones = true;
+        devices.push(jack);
+        assert_eq!(pick(&devices).as_deref(), Some("Headphone jack"));
+
+        // A chosen headset that is still connected, in mono, is on a call.
+        devices.push(output("AirPods", Transport::Bluetooth, 1));
+        assert_eq!(pick(&devices), None);
         Ok(())
     }
 }

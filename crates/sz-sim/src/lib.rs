@@ -65,7 +65,9 @@ struct SimEnv {
     attach_ms: u64,
     app_alive: bool,
     crash_started_ms: Option<u64>,
+    /// The devices the user chose: the selected one and the one before it.
     primary_uid: DeviceUid,
+    fallback_uid: DeviceUid,
     world: ObservedWorld,
     shm: RawSharedBlockHeader,
     trace: Vec<SimEvent>,
@@ -89,24 +91,10 @@ impl SimEnv {
                 self.shm.app.ticks_per_frame_bits = f64::INFINITY.to_bits();
                 self.trace.push(SimEvent::CorruptSharedMemory { now_ms });
             }
-            2 => {
-                self.world
-                    .connected_devices
-                    .retain(|d| d != &self.primary_uid);
-                self.trace.push(SimEvent::DeviceUnplugged {
-                    now_ms,
-                    device: self.primary_uid.as_str().to_owned(),
-                });
-            }
-            3 => {
-                if !self.world.connected_devices.contains(&self.primary_uid) {
-                    self.world.connected_devices.push(self.primary_uid.clone());
-                    self.trace.push(SimEvent::DeviceReplugged {
-                        now_ms,
-                        device: self.primary_uid.as_str().to_owned(),
-                    });
-                }
-            }
+            2 => self.set_plugged(&self.primary_uid.clone(), false),
+            3 => self.set_plugged(&self.primary_uid.clone(), true),
+            6 => self.set_plugged(&self.fallback_uid.clone(), false),
+            7 => self.set_plugged(&self.fallback_uid.clone(), true),
             4 => self.restart_coreaudio(),
             5 => {
                 self.shm.app.clean_detach = 1;
@@ -115,6 +103,20 @@ impl SimEnv {
                 self.trace.push(SimEvent::AppCleanQuit { now_ms });
             }
             _ => {}
+        }
+    }
+
+    fn set_plugged(&mut self, uid: &DeviceUid, plugged: bool) {
+        let (now_ms, device) = (self.now_ms, uid.as_str().to_owned());
+        let was_plugged = self.world.connected_devices.contains(uid);
+        if plugged && !was_plugged {
+            self.world.connected_devices.push(uid.clone());
+            self.trace
+                .push(SimEvent::DeviceReplugged { now_ms, device });
+        } else if !plugged && was_plugged {
+            self.world.connected_devices.retain(|d| d != uid);
+            self.trace
+                .push(SimEvent::DeviceUnplugged { now_ms, device });
         }
     }
 
@@ -218,7 +220,8 @@ impl SimEnv {
 /// Asserts Invariants I1, I3 and I5.
 pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String> {
     let primary_uid = DeviceUid::new("RME-BabyfaceProFS").map_err(|e| format!("{e:?}"))?;
-    let fallback_uid = DeviceUid::new("BuiltInSpeakers").map_err(|e| format!("{e:?}"))?;
+    let fallback_uid = DeviceUid::new("SonosAce").map_err(|e| format!("{e:?}"))?;
+    let speakers_uid = DeviceUid::new("BuiltInSpeakers").map_err(|e| format!("{e:?}"))?;
 
     let mut state = AppState::initial();
     let initial_world = ObservedWorld {
@@ -228,7 +231,12 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
         active_device_uid: None,
         active_sample_rate: None,
         active_buffer_frames: None,
-        connected_devices: vec![primary_uid.clone(), fallback_uid.clone()],
+        connected_devices: vec![
+            primary_uid.clone(),
+            fallback_uid.clone(),
+            speakers_uid.clone(),
+        ],
+        last_resort_device: Some(speakers_uid),
     };
     if !reconcile(&state, &initial_world).is_empty() {
         return Err("I5 violated: reconciler acted before user consent".to_owned());
@@ -237,7 +245,7 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
     (state, _) = reduce(
         &state,
         Event::GrantSystemAudioConsent {
-            device_uid: fallback_uid,
+            device_uid: fallback_uid.clone(),
         },
     )
     .map_err(|e| format!("{e:?}"))?;
@@ -265,6 +273,7 @@ pub fn run_seeded_simulation(seed: u64, steps: u64) -> Result<SimSummary, String
         app_alive: true,
         crash_started_ms: None,
         primary_uid,
+        fallback_uid,
         world: ObservedWorld {
             driver_attached: true,
             virtual_device_visible: true,
@@ -337,6 +346,7 @@ mod tests {
             app_alive: true,
             crash_started_ms: None,
             primary_uid: primary_uid.clone(),
+            fallback_uid: primary_uid.clone(),
             world: ObservedWorld {
                 driver_attached: true,
                 virtual_device_visible: true,
@@ -345,6 +355,7 @@ mod tests {
                 active_sample_rate: None,
                 active_buffer_frames: None,
                 connected_devices: vec![primary_uid],
+                last_resort_device: None,
             },
             shm: RawSharedBlockHeader {
                 header: RawSharedHeader::new_default(),

@@ -173,13 +173,7 @@ impl LiveController {
         self.last_reconcile_attempt = Some(Instant::now());
         let mut log = Vec::new();
         let devices = list_devices();
-        let connected: Vec<DeviceUid> = devices
-            .iter()
-            .filter(|d| d.output_channels >= 2)
-            .filter_map(|d| DeviceUid::new(d.uid.clone()).ok())
-            .collect();
-
-        let observed = self.observe_world(connected);
+        let observed = self.observe_world(&devices);
         let actions = reconcile(&self.state, &observed);
         for action in actions {
             match action {

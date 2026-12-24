@@ -14,6 +14,8 @@ pub struct ObservedWorld {
     pub active_sample_rate: Option<SampleRate>,
     pub active_buffer_frames: Option<BufferFrames>,
     pub connected_devices: Vec<DeviceUid>,
+    /// Where to play when neither the selected nor the fallback device is connected (D44).
+    pub last_resort_device: Option<DeviceUid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +55,8 @@ pub fn reconcile(desired: &AppState, observed: &ObservedWorld) -> Vec<ReconcileA
                 .fallback_device_uid
                 .as_ref()
                 .filter(|uid| observed.connected_devices.contains(uid))
-        });
+        })
+        .or(observed.last_resort_device.as_ref());
 
     if let Some(uid) = target_device {
         let needs_reopen = observed.active_device_uid.as_ref() != Some(uid)
@@ -101,6 +104,7 @@ mod tests {
             active_sample_rate: Some(desired.sample_rate),
             active_buffer_frames: Some(desired.buffer_frames),
             connected_devices: vec![uid],
+            last_resort_device: None,
         };
         Ok((desired, observed))
     }
@@ -112,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn reconciler_never_claims_output_without_consent() {
+    fn reconciler_never_claims_output_without_consent() -> Result<(), DomainError> {
         let desired = AppState::initial();
         let observed = ObservedWorld {
             driver_attached: false,
@@ -122,13 +126,44 @@ mod tests {
             active_sample_rate: None,
             active_buffer_frames: None,
             connected_devices: Vec::new(),
+            last_resort_device: Some(DeviceUid::new("Speakers")?),
         };
         assert_eq!(reconcile(&desired, &observed), Vec::new());
+        Ok(())
+    }
+
+    /// The selected headset goes in its case while the remembered fallback is another headset that is off.
+    #[test]
+    fn losing_every_remembered_device_plays_on_the_last_resort() -> Result<(), DomainError> {
+        let (mut desired, mut observed) = granted_and_running("AirPods")?;
+        let speakers = DeviceUid::new("Speakers")?;
+        desired.fallback_device_uid = Some(DeviceUid::new("Sonos Ace")?);
+        observed.connected_devices = vec![speakers.clone()];
+        observed.last_resort_device = Some(speakers.clone());
+        let open = |device_uid| ReconcileAction::OpenHardwareDevice {
+            device_uid,
+            sample_rate: desired.sample_rate,
+            buffer_frames: desired.buffer_frames,
+        };
+        assert_eq!(
+            reconcile(&desired, &observed),
+            vec![open(speakers.clone())],
+            "macOS output must stay on Sound Zero"
+        );
+
+        // A remembered device wins as soon as it is back.
+        observed.active_device_uid = Some(speakers);
+        assert_eq!(reconcile(&desired, &observed), Vec::new());
+        for uid in ["Sonos Ace", "AirPods"] {
+            let uid = DeviceUid::new(uid)?;
+            observed.connected_devices.push(uid.clone());
+            assert_eq!(reconcile(&desired, &observed), vec![open(uid)]);
+        }
+        Ok(())
     }
 
     #[test]
-    fn reconciler_releases_system_output_when_selected_device_disappears() -> Result<(), DomainError>
-    {
+    fn reconciler_releases_system_output_when_no_output_is_left() -> Result<(), DomainError> {
         let (desired, mut observed) = granted_and_running("Babyface")?;
         observed.connected_devices.clear();
         let actions = reconcile(&desired, &observed);
