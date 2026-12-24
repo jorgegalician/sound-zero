@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Bash(git * --hard*)",
+      "Bash(git clean *)",
+      "Bash(git restore *)",
+      "Bash(git checkout -- *)",
+      "Bash(git checkout .)",
+      "Bash(git stash drop *)",
+      "Bash(git stash clear)",
+      "Bash(git worktree remove *--force*)",
+      "Bash(*uninstall.sh*--purge*)",
+      "Bash(rm *Support/SoundZero*)",
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/settings*.json)"
+    ],
+    "ask": [
+      "Bash(sudo *)",
+      "Bash(./tools/install/*)",
+      "Bash(bash tools/install/*)",
+      "Bash(/*/tools/install/*)",
+      "Bash(*--update-baselines*)",
+      "Edit(/tools/check.sh)",
+      "Edit(/tools/gate.sh)",
+      "Edit(/tools/verify/gate/check_boundaries.py)",
+      "Edit(/formal/**)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.sh"]
+          }
+        ]
+      }
+    ]
+  }
+}

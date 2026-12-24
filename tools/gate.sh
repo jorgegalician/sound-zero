@@ -17,14 +17,7 @@ cd "$ROOT"
 BIN="$(mktemp -d)" # test binaries; private to this run, so two worktrees can run the gate at once
 trap 'rm -rf "$BIN"' EXIT
 
-step "Layer 2: Rust formatting check"
-cargo fmt --all -- --check
-
-step "Layer 2: Strict Clippy lints"
-cargo clippy --workspace --all-targets -- -D warnings
-
-step "Layer 2: Architecture, DAG, RT-ban & file-size/driver-budget checks"
-python3 tools/verify/gate/check_boundaries.py
+./tools/check.sh # formatting, Clippy, boundaries, Rust tests, UI policies, journey map, app build
 
 step "Layer 2: Dependency, license & ban audit (cargo-deny)"
 if [[ "${CI:-}" == "true" || ! -d "$HOME/.cargo/advisory-dbs" ]]; then
@@ -87,17 +80,6 @@ clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -fno-sanit
 
 ./tools/build/build-driver.sh
 
-step "Layer 3 & 5: Rust tests (integration, proptest, differential, snapshot, RT alloc trap, DST simulation)"
-cargo build -p sz-host --bin sz-vst3-scanner
-cargo build -p sz-ctl
-cargo test --workspace
-
-step "Layer 3: App UI policy tests (search Return rule, ranking, tick rate, panel geometry, Rack+Matrix rules)"
-./tools/verify/gate/test_app_policies.sh
-
-step "Layer 3: Feature-map journey sync check (docs, AX IDs, baselines, szctl help)"
-python3 tools/verify/gate/run_journeys.py --check-map
-
 step "Layer 3 & 6: Installer package (payload paths, ownership, signatures, scripts, uninstall dry run)"
 ./tools/verify/gate/test_pkg.sh
 
@@ -136,11 +118,6 @@ java -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC \
     -metadir "$ROOT/formal/tla/states" \
     -config "$ROOT/formal/tla/DriverLifecycle.cfg" \
     "$ROOT/formal/tla/DriverLifecycle.tla"
-
-step "Layer 6: Build Rust FFI staticlib and native SwiftUI app"
-cargo build --release -p sz-ffi
-rm -f "$ROOT/app/.build/debug/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/debug/SoundZero"
-(cd "$ROOT/app" && swift build)
 
 step "Layer 3 & 6: Native visual regression (all 7 reference screens + edge cases) & bidirectional UI <-> szctl"
 ./tools/verify/gate/test_ui_visual.sh

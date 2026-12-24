@@ -19,6 +19,7 @@ Use the combined installer for protocol 3. The app and HAL driver must match. In
 Every change must pass the single deterministic gate:
 
 ```sh
+./tools/check.sh                               # Quick part of the gate, about 10 s once built; the Claude Code Stop hook runs it
 ./tools/gate.sh                                # Fast loop: fmt, clippy, boundaries, C ABI, unit/proptest/snapshot/diff/E2E/sim, Z3, TLA+, Swift build
 ./tools/gate.sh --full                         # Adds mutation testing (cargo-mutants)
 ./tools/build/build-app.sh --install --restart # Builds, signs, installs /Applications/Sound Zero.app + szctl, and restarts the app

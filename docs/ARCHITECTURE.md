@@ -94,11 +94,13 @@ Every guideline is implemented as runnable code in this repository from commit 1
 
 ### Layer 6 — The feedback loop
 - Single hermetic entrypoint `./tools/gate.sh` running every fast check in seconds (`--full` adds mutation testing).
+- `./tools/check.sh` is the gate's quick first part. A Claude Code Stop hook runs it, so an agent cannot end a turn on red checks (D47).
 - The gate runs on the developer's Mac only; there is no hosted CI (D41).
 
 ### Layer 7 — Agent judgment (the minimal sliver)
 - `AGENTS.md` contains **only** rules no deterministic tool above can decide.
-- `evals/` contains a lightweight evaluation harness to verify whether rules/skills measurably improve outcomes before keeping them.
+- `.claude/` holds the agent setup: permission rules, the Stop hook and the `verify` skill. `REVIEW.md` tells a reviewer what failure means here (D47).
+- `evals/` describes cases for judging those rules. The gate checks that each case is well formed; nothing runs them yet.
 
 ## 4. Checks outside the gate
 

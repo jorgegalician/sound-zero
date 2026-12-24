@@ -1,6 +1,6 @@
 # Layer 7: Agent Rule & Skill Evals
 
-Rules in `AGENTS.md` (and any future skills) are only kept if they measurably improve outcomes on tasks that deterministic tools (Layers 1–6) cannot catch.
+The aim is to keep a rule in `AGENTS.md` or a skill only if it measurably improves outcomes that deterministic tools (Layers 1–6) cannot catch. No rule has been measured yet.
 
 ## How this works
 
