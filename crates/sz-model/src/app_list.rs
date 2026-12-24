@@ -51,6 +51,12 @@ impl From<AppVolume> for u16 {
     }
 }
 
+/// Whether `app_id` plays the Mac's own alert sounds instead of being an app. It never appears in
+/// the APPS list and always plays at full scale, because a volume could not be undone there.
+pub fn is_system_sounds(app_id: &str) -> bool {
+    app_id == "proc:systemsoundserverd"
+}
+
 impl crate::AppState {
     /// The volume of `app_id`'s slider (full scale unless turned down), whether or not muted.
     pub fn app_volume(&self, app_id: &str) -> AppVolume {
@@ -71,6 +77,7 @@ impl crate::AppState {
         for app_id in &self.muted_apps {
             volumes.insert(app_id.clone(), AppVolume::SILENT);
         }
+        volumes.retain(|app_id, _| !is_system_sounds(app_id));
         volumes
     }
 }
@@ -132,6 +139,15 @@ impl AppActivity {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_volume_saved_for_system_sounds_is_not_applied() {
+        let mut state = crate::AppState::initial();
+        let id = "proc:systemsoundserverd".to_owned();
+        state.app_volumes.insert(id.clone(), AppVolume::SILENT);
+        state.muted_apps.push(id);
+        assert!(state.driver_app_volumes().is_empty());
+    }
 
     fn favs(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| (*s).to_owned()).collect()

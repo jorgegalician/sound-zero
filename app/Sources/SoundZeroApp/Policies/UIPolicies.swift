@@ -18,6 +18,7 @@ enum AccessibilityID {
     static let rackAddApp = "sz.rack.add.app"
     static let appSearch = "sz.apps.search"
     static func appCandidate(_ id: String) -> String { "sz.apps.add.\(id)" }
+    static let mainMute = "sz.main.mute"
     static let rackSystemToggle = "sz.rack.system.toggle"
 
     static func rackRow(_ id: String) -> String { "sz.rack.row.\(id)" }
@@ -40,6 +41,7 @@ enum AccessibilityID {
     static func chainSlot(_ ownerId: String, _ index: Int) -> String { "sz.chain.\(ownerId).slot.\(index)" }
 
     static let matrixDevice = "sz.matrix.device"
+    static let matrixMainMute = "sz.matrix.main.mute"
     static func matrixCol(_ outId: String) -> String { "sz.matrix.col.\(outId)" }
     static func matrixCell(_ outId: String, _ inId: String) -> String { "sz.matrix.cell.\(outId).\(inId)" }
     static let matrixGainSlider = "sz.matrix.gain.slider"

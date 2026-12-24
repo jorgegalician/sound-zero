@@ -279,7 +279,9 @@ final class PanelController: NSObject {
 
     private func observeStatusIcon() {
         withObservationTracking {
-            status.update(device: store.activeDevice, bypassed: store.globalBypass)
+            status.update(
+                device: store.activeDevice, muted: store.deviceMuted == true, bypassed: store.globalBypass
+            )
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeStatusIcon() }
         }

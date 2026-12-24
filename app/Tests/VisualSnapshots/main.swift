@@ -188,6 +188,7 @@ enum VisualHarness {
         state: AppStateModel,
         activeUid: String = "fireface-ucx-ii",
         deviceVolume: Float? = nil,
+        deviceMuted: Bool? = nil,
         selectedPreset: String? = "Nearfield"
     ) -> SoundZeroStore {
         SoundZeroStore(
@@ -195,6 +196,7 @@ enum VisualHarness {
             devices: [firefaceDevice(), speakersDevice()],
             activeDeviceUid: activeUid,
             deviceVolume: deviceVolume,
+            deviceMuted: deviceMuted,
             health: sampleHealth(),
             apps: sampleApps(),
             meters: sampleMeters(),
@@ -301,7 +303,7 @@ enum VisualHarness {
             CaptureSpec(name: "rack", store: makeStore(state: baseState()), ui: rackUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "matrix", store: makeStore(state: baseState()), ui: matrixUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "main", store: makeStore(state: baseState()), ui: mainUi, maxBodyHeight: .infinity),
-            CaptureSpec(name: "speakers", store: makeStore(state: baseState(deviceUid: "macbook-speakers", singleOutput: true), activeUid: "macbook-speakers", deviceVolume: 0.68), ui: speakersUi, maxBodyHeight: .infinity),
+            CaptureSpec(name: "speakers", store: makeStore(state: baseState(deviceUid: "macbook-speakers", singleOutput: true), activeUid: "macbook-speakers", deviceVolume: 0.68, deviceMuted: false), ui: speakersUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "picker", store: makeStore(state: baseState()), ui: pickerUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "presets", store: makeStore(state: presetsState, selectedPreset: "Reference"), ui: presetsUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "settings", store: makeStore(state: baseState()), ui: settingsUi, maxBodyHeight: .infinity),

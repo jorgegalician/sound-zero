@@ -272,3 +272,9 @@ configuration request when learned or measured settings differed.
 - **Decision:** A click anywhere in a Rack row that no control claims opens or closes it, and the row lights up under the pointer. The peak meter keeps its own click (reset the peak hold), and a disabled `+` absorbs its click. Source chips are as wide as their widest gain, and preset names keep room for the checkmark. `format_controller_error` has no wildcard arm.
 - **Why:** Chips that grew when clicked moved the next one away from the pointer. The wildcard arm printed Rust debug values in the panel; now a new error does not compile until it has a sentence.
 - **Trade-off:** A disconnected source chip shows blank space where its gain would be, and long input names wrap the chips onto a second line sooner.
+
+## D46. Mute is visible in the panel and the menu bar, and system sounds are not an app (amends D18, D19, D30)
+- **Status:** Accepted (2026-12-24)
+- **Decision:** Main has a mute button beside its volume slider in the Rack and the Matrix. It sends `SetDeviceMute`, like the Mute key, and is disabled where the output has no mute control of its own. While Main is muted the menu bar icon is crossed out and its meter is grey. `systemsoundserverd`, the process that plays the Mac's alert sounds, is never listed among the apps, not even when it was starred, and a volume or mute saved for it is ignored.
+- **Why:** Mute could be set from the keyboard and `szctl` but only showed as a grey slider, so a silent Mac gave no hint from the menu bar. An alert sound put a row with a process name in the app list for ten seconds. Its saved volume is ignored because a hidden fader left at zero could never be found again.
+- **Trade-off:** Alert sounds can no longer be turned down on their own in Sound Zero; System Settings has an alert volume. An audio interface still has no mute here, because its level stays on the hardware.

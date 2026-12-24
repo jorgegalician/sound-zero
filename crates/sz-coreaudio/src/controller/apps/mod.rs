@@ -7,7 +7,7 @@ use super::LiveController;
 use crate::clients::{AppIdentity, ClientLevel, app_identity, app_identity_for_id};
 use std::collections::HashMap;
 use std::time::Instant;
-use sz_model::app_list::AppActivity;
+use sz_model::app_list::{AppActivity, is_system_sounds};
 use sz_model::{AppState, AppVolume};
 
 /// One app in the APPS row (its clients merged).
@@ -124,7 +124,7 @@ impl AppTracker {
         self.rows(state, resolve)
     }
 
-    /// Favourites plus apps heard at the last tick, sorted by name. `resolve` names an app
+    /// Favourites plus apps heard at the last tick, sorted by name, without system sounds. `resolve` names an app
     /// with no known identity (one starred since the last tick).
     fn rows(
         &self,
@@ -132,6 +132,7 @@ impl AppTracker {
         resolve: impl Fn(&str) -> Option<AppIdentity>,
     ) -> Vec<AppLevel> {
         let mut ids: Vec<&String> = self.last.heard.iter().chain(&state.favorite_apps).collect();
+        ids.retain(|id| !is_system_sounds(id));
         ids.sort();
         ids.dedup();
         let mut levels: Vec<AppLevel> = ids

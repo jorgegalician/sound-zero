@@ -20,15 +20,16 @@ struct OutputRow: View {
             topDivider: !isFirst,
             control: {
                 if output.is_primary {
-                    let devName = device?.name ?? "the output device"
-                    VolumeSlider(
-                        value: device?.has_volume == true ? store.deviceVolume : nil,
-                        disabledHelp: "Set Main volume on \(devName)",
-                        label: "Main volume",
-                        accessibilityId: "sz.main.volume",
-                        muted: store.deviceMuted == true,
-                        onChange: { store.setDeviceVolume($0) }
+                    // The button's own inset hangs into the column gap, so its glyph lines up
+                    // with the controls of the rows below.
+                    MainVolumeControl(
+                        store: store,
+                        sliderWidth: RowMetrics.mainSliderWidth,
+                        readoutWidth: RowMetrics.readoutWidth,
+                        muteId: AccessibilityID.mainMute,
+                        volumeId: "sz.main.volume"
                     )
+                    .padding(.leading, -RowMetrics.muteInset)
                 } else {
                     CheckBox(
                         title: "Mirror main",

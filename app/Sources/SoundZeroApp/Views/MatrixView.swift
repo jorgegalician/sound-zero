@@ -74,15 +74,12 @@ struct MatrixView: View {
 
             Spacer(minLength: 8)
 
-            VolumeSlider(
-                value: device?.has_volume == true ? store.deviceVolume : nil,
-                disabledHelp: "Set Main volume on \(device?.name ?? "the interface")",
-                label: "Main volume",
+            MainVolumeControl(
+                store: store,
                 sliderWidth: 162,
                 readoutWidth: 58,
-                accessibilityId: "sz.matrix.main.volume",
-                muted: store.deviceMuted == true,
-                onChange: { store.setDeviceVolume($0) }
+                muteId: AccessibilityID.matrixMainMute,
+                volumeId: "sz.matrix.main.volume"
             )
         }
         .padding(.vertical, 11)

@@ -6,6 +6,10 @@ enum RowMetrics {
     static let sliderWidth: CGFloat = 104
     static let readoutWidth: CGFloat = 54
     static let readoutGap: CGFloat = 8
+    /// Empty space between the mute button's edge and its glyph.
+    static let muteInset: CGFloat = 6
+    /// Main's slider, after its 24 pt mute button and a 2 pt gap, still fills the control column.
+    static var mainSliderWidth: CGFloat { sliderWidth - (24 + 2 - muteInset) }
     static var controlColumnWidth: CGFloat { sliderWidth + readoutGap + readoutWidth }
     static let deviceWidth: CGFloat = 162
     static let actionWidth: CGFloat = 28

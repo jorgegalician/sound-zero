@@ -82,6 +82,21 @@ fn apps_merge_clients_and_show_only_playing_or_starred() -> Result<(), String> {
 }
 
 #[test]
+fn system_sounds_are_never_listed_even_when_playing_and_starred() {
+    let mut state = AppState::initial();
+    let id = "proc:systemsoundserverd";
+    let clients = [
+        (client(10, 0.5, 1.0), ident(id, "systemsoundserverd")),
+        (client(11, 0.5, 1.0), ident("com.apple.Safari", "Safari")),
+    ];
+    let mut t = AppTracker::default();
+    assert_eq!(names(&t.levels(&state, &clients, 0, no_lookup)), ["Safari"]);
+    state.favorite_apps.push(id.to_owned());
+    assert_eq!(names(&t.levels(&state, &clients, 1, no_lookup)), ["Safari"]);
+    assert_eq!(names(&t.current(&state)), ["Safari"]);
+}
+
+#[test]
 fn a_silent_app_stays_listed_for_ten_seconds_even_after_it_disconnects() {
     let state = AppState::initial();
     let mut t = AppTracker::default();

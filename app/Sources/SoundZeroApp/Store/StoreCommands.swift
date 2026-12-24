@@ -41,6 +41,10 @@ extension SoundZeroStore {
         dispatch(["cmd": "SetDeviceVolume", "scalar": min(max(scalar, 0), 1)])
     }
 
+    func setDeviceMuted(_ muted: Bool) {
+        dispatch(["cmd": "SetDeviceMute", "muted": muted])
+    }
+
     func setGlobalBypass(_ bypassed: Bool) {
         dispatch(["cmd": "SetGlobalBypass", "bypassed": bypassed])
     }

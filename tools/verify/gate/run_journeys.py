@@ -61,8 +61,8 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         id="device",
         title="Main device & pair selection, consumer volume vs interface On device",
         fixture="fireface-and-speakers",
-        ax_ids=("rackDevice", "rackPair", "matrixDevice"),
-        expected="Speakers expose horizontal hardware volume; interfaces show disabled hollow thumb + On device; fallback preserves Main.",
+        ax_ids=("rackDevice", "rackPair", "matrixDevice", "mainMute", "matrixMainMute"),
+        expected="Speakers expose horizontal hardware volume and mute; interfaces show a disabled mute button, hollow thumb + On device; fallback preserves Main.",
         cli_commands=("devices", "volume", "output"),
         checks=(
             ("coreaudio-volume-policy", ("cargo", "test", "-p", "sz-coreaudio", "volume")),

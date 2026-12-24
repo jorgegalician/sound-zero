@@ -14,6 +14,7 @@ final class MenuBarStatus {
     private let item: NSStatusItem
     private let meter = MenuBarMeterView(frame: .zero)
     private var symbol = ""
+    private var crossedOut = false
 
     init(item: NSStatusItem) {
         self.item = item
@@ -44,20 +45,22 @@ final class MenuBarStatus {
         )
     }
 
-    /// Redraws the icon only when the device changes; bypass greys icon and meter.
-    func update(device: DeviceModel?, bypassed: Bool) {
+    /// Redraws the icon only when the device or mute changes. Mute crosses the icon out and greys
+    /// the meter, which still shows the signal nobody hears; bypass greys both.
+    func update(device: DeviceModel?, muted: Bool, bypassed: Bool) {
         guard let button = item.button else { return }
         let wanted = DeviceIconPolicy.symbol(for: device)
-        if wanted != symbol {
+        if wanted != symbol || muted != crossedOut {
             symbol = wanted
-            button.image = Self.image(symbol: wanted)
+            crossedOut = muted
+            button.image = Self.image(symbol: wanted, crossedOut: muted)
         }
         button.appearsDisabled = bypassed
-        meter.dimmed = bypassed
+        meter.dimmed = bypassed || muted
         let name = device?.name ?? "no output device"
-        let state = bypassed ? ", bypassed" : ""
-        button.setAccessibilityLabel("Sound Zero, \(name)\(state)")
-        button.toolTip = "Sound Zero · \(name)\(bypassed ? " · bypassed" : "")"
+        let states = (muted ? ["muted"] : []) + (bypassed ? ["bypassed"] : [])
+        button.setAccessibilityLabel((["Sound Zero", name] + states).joined(separator: ", "))
+        button.toolTip = (["Sound Zero", name] + states).joined(separator: " · ")
     }
 
     /// Main's peaks from the latest engine tick (dBFS).
@@ -66,8 +69,9 @@ final class MenuBarStatus {
     }
 
     /// The SF Symbol aspect-fitted into a fixed box, plus the empty slot the meter covers, so the
-    /// item keeps its width whichever device is plugged in.
-    private static func image(symbol: String) -> NSImage {
+    /// item keeps its width whichever device is plugged in. The slash is drawn here because most
+    /// device symbols (AirPods, Mac mini) have no `.slash` variant.
+    static func image(symbol: String, crossedOut: Bool) -> NSImage {
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
         let glyph = (NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             ?? NSImage(systemSymbolName: DeviceIconPolicy.fallback, accessibilityDescription: nil))?
@@ -79,10 +83,27 @@ final class MenuBarStatus {
             let scale = min(1, iconBox.width / s.width, iconBox.height / s.height)
             let w = s.width * scale, h = s.height * scale
             glyph.draw(in: NSRect(x: (iconBox.width - w) / 2, y: (iconBox.height - h) / 2, width: w, height: h))
+            if crossedOut { drawSlash() }
             return true
         }
         img.isTemplate = true
         return img
+    }
+
+    /// A diagonal bar over the icon box, inside a wider cleared one that separates it from the glyph.
+    private static func drawSlash() {
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: 3, y: iconBox.height - 1))
+        line.line(to: NSPoint(x: iconBox.width - 3, y: 1))
+        line.lineCapStyle = .round
+        NSColor.black.set()
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current?.compositingOperation = .destinationOut
+        line.lineWidth = 4.5
+        line.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+        line.lineWidth = 1.6
+        line.stroke()
     }
 }
 

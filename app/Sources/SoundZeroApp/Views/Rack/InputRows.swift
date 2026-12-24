@@ -292,21 +292,12 @@ private struct AppLine: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button {
-                store.setAppMuted(appId: app.id, muted: !app.muted)
-            } label: {
-                Image(systemName: app.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(app.muted ? Palette.red : Color(hex: 0x999999))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(app.muted ? "Unmute \(app.name)" : "Mute \(app.name)")
-            .accessibilityLabel("Mute \(app.name)")
-            .accessibilityAddTraits(.isToggle)
-            .accessibilityValue(app.muted ? "On" : "Off")
-            .accessibilityIdentifier(AccessibilityID.appMute(app.id))
+            MuteButton(
+                name: app.name,
+                muted: app.muted,
+                accessibilityId: AccessibilityID.appMute(app.id),
+                onToggle: { store.setAppMuted(appId: app.id, muted: $0) }
+            )
 
             VolumeSlider(
                 value: app.volume,
