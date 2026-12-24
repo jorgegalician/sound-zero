@@ -62,7 +62,9 @@ struct PluginSearch: View {
             }
 
             if results.isEmpty {
-                Text(query.isEmpty ? "Loading plug-ins…" : "No matching plug-ins")
+                Text(PluginSearchPolicy.emptyMessage(
+                    loading: store.pluginCatalogLoading, installedCount: store.installedPluginCount
+                ))
                     .font(SZFont.ui(12))
                     .foregroundStyle(Palette.mut)
                     .padding(.vertical, 4)

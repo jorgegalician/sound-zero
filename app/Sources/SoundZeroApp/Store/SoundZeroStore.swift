@@ -56,6 +56,7 @@ final class SoundZeroStore {
     private(set) var lastError: String?
     private(set) var driverInstalled = true
     private(set) var pluginCatalog: [PluginCatalogItem] = []
+    private(set) var pluginCatalogLoading = false
     /// The APPS list without its levels (those go to `meters`), so it changes only when an app
     /// starts, stops, or its volume or star changes.
     private(set) var apps: [AppRowModel] = []
@@ -251,6 +252,7 @@ final class SoundZeroStore {
     /// Scans installed AU/VST3 plug-ins once per search opening, off the Main thread.
     func refreshPluginCatalog() {
         pluginQuery = ""
+        pluginCatalogLoading = true
         catalogLoad?.cancel()
         catalogLoad = Task { [weak self] in
             let items = await Task.detached(priority: .userInitiated) {
@@ -258,6 +260,7 @@ final class SoundZeroStore {
             }.value
             guard let self, !Task.isCancelled else { return }
             self.fullPluginCatalog = items
+            self.pluginCatalogLoading = false
             self.applyPluginFilter()
         }
     }
@@ -268,6 +271,8 @@ final class SoundZeroStore {
         pluginQuery = filter
         applyPluginFilter()
     }
+
+    var installedPluginCount: Int { fullPluginCatalog.count }
 
     private func applyPluginFilter() {
         pluginCatalog = PluginSearchPolicy.rank(fullPluginCatalog, query: pluginQuery)

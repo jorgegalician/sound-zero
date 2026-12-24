@@ -67,11 +67,7 @@ struct RackRowShell<Control: View, Selector: View, Add: View, Drawer: View>: Vie
                 StereoMeter(nodeId: meterNodeId, dimmed: meterDimmed, label: name, feed: store.meters)
                     .frame(width: RowMetrics.meterWidth, height: 32)
 
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        ui.toggleDrawer(id, selectOutput: selectOutputOnOpen)
-                    }
-                } label: {
+                Button(action: toggle) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(name)
                             .font(SZFont.ui(14, .semibold))
@@ -103,11 +99,7 @@ struct RackRowShell<Control: View, Selector: View, Add: View, Drawer: View>: Vie
                 add()
                     .frame(width: RowMetrics.actionWidth)
 
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        ui.toggleDrawer(id, selectOutput: selectOutputOnOpen)
-                    }
-                } label: {
+                Button(action: toggle) {
                     Group {
                         if open {
                             ChevronDownGlyph()
@@ -129,7 +121,7 @@ struct RackRowShell<Control: View, Selector: View, Add: View, Drawer: View>: Vie
             .padding(.trailing, 14)
             .padding(.vertical, 10)
             .frame(minHeight: 58)
-            .background(open ? Palette.open : Palette.panel)
+            .modifier(RackRowSurface(open: open, toggle: toggle))
             .overlay(alignment: .top) {
                 if topDivider || open { Hairline(color: Palette.hair) }
             }
@@ -147,6 +139,38 @@ struct RackRowShell<Control: View, Selector: View, Add: View, Drawer: View>: Vie
                 .overlay(alignment: .bottom) { Hairline(color: Palette.line) }
             }
         }
+    }
+
+    private func toggle() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            ui.toggleDrawer(id, selectOutput: selectOutputOnOpen)
+        }
+    }
+}
+
+/// Makes the parts of a Rack row that no control claims open and close it, with a hover fill.
+/// It sits behind the controls, so sliders, menus and the meter's peak reset keep their clicks.
+struct RackRowSurface: ViewModifier {
+    let open: Bool
+    let toggle: () -> Void
+    @State private var hover = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                Rectangle()
+                    .fill(open ? (hover ? Palette.ctl : Palette.open) : (hover ? Palette.open : Palette.panel))
+                    .onTapGesture(perform: toggle)
+                    .accessibilityHidden(true)
+            }
+            .onHover { hover = $0 }
+    }
+}
+
+extension View {
+    /// A disabled button lets clicks through; this keeps them from opening the row behind it.
+    func absorbsRowClicks() -> some View {
+        background { Color.clear.contentShape(Rectangle()).onTapGesture {}.accessibilityHidden(true) }
     }
 }
 

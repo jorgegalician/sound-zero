@@ -123,10 +123,10 @@ enum PresetValidationPolicy {
             return "Choose a preset name."
         }
         if trimmed.lowercased() == "default" {
-            return "Choose a unique name. Default is reserved for the empty chain."
+            return "Default is a built-in preset. Choose another name."
         }
-        if existing.contains(where: { $0.lowercased() == trimmed.lowercased() }) {
-            return "Choose a unique name. Default is reserved for the empty chain."
+        if let taken = existing.first(where: { $0.lowercased() == trimmed.lowercased() }) {
+            return "A preset named “\(taken)” already exists. Choose another name."
         }
         return nil
     }
@@ -377,6 +377,12 @@ enum PluginSearchPolicy {
             return nil
         }
         return ranked.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
+    }
+
+    /// What an empty result list means: still scanning, nothing installed, or nothing matching.
+    static func emptyMessage(loading: Bool, installedCount: Int) -> String {
+        if loading { return "Loading plug-ins…" }
+        return installedCount == 0 ? "No plug-ins installed" : "No matching plug-ins"
     }
 
     static func pickOnReturn(

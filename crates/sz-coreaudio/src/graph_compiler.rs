@@ -175,30 +175,45 @@ pub fn hardware_input_pairs(state: &AppState) -> Vec<ChannelPair> {
         .collect()
 }
 
+/// What the panel and `szctl` show. No wildcard arm: a new error needs a sentence of its own.
+/// The panel's header label looks for the word "busy".
 pub fn format_controller_error(err: &CoreAudioError) -> String {
+    use sz_protocol::AttachStatus;
     match err {
-        CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Busy, _) => {
-            "Driver busy: another Sound Zero process (such as sz-engine-cli) is currently attached."
-                .to_owned()
+        CoreAudioError::DriverRejected(AttachStatus::Busy, _) => {
+            "The Sound Zero driver is busy with another copy of Sound Zero. Quit the other copy."
         }
-        CoreAudioError::DriverRejected(sz_protocol::AttachStatus::Refused, _) => {
-            "Driver refused attach: app signature or path is not readable by _coreaudiod."
-                .to_owned()
+        CoreAudioError::DriverRejected(AttachStatus::Refused, _) => {
+            "The Sound Zero driver did not accept this copy of the app. Reinstall Sound Zero."
+        }
+        CoreAudioError::DriverRejected(AttachStatus::BadVersion, _) => {
+            "The Sound Zero app and driver are different versions. Reinstall Sound Zero."
+        }
+        CoreAudioError::DriverRejected(AttachStatus::BadMessage | AttachStatus::Ok, _)
+        | CoreAudioError::DriverNoReply => {
+            "The Sound Zero driver is not responding. Sound Zero will keep trying."
         }
         CoreAudioError::DriverNotInstalled => {
-            "SoundZero.driver is not installed or loaded in coreaudiod.".to_owned()
+            "The Sound Zero driver is not running. Install it in Settings."
         }
-        CoreAudioError::DriverRejected(sz_protocol::AttachStatus::BadVersion, _) => {
-            "Update the Sound Zero driver and app together to match their protocol versions."
-                .to_owned()
+        CoreAudioError::DeviceNotFound => "Selected audio device is not connected.",
+        CoreAudioError::InvalidDeviceUid => {
+            "The selected output could not be recognized. Choose it again."
+        }
+        CoreAudioError::NoOutputChannels => {
+            "This output has no stereo channels. Choose another output."
         }
         CoreAudioError::CoreAudioStartFailed(-14) => {
-            "Cannot read a supported device rate, transport or buffer size.".to_owned()
+            "This output's sample rate or buffer size is not supported."
         }
         CoreAudioError::CoreAudioStartFailed(-15) => {
-            "Virtual driver rejected the hardware sample rate.".to_owned()
+            "The Sound Zero driver could not switch to this output's sample rate."
         }
-        CoreAudioError::DeviceNotFound => "Selected audio device is not connected.".to_owned(),
-        other => format!("Audio session error: {other:?}"),
+        CoreAudioError::CoreAudioStartFailed(code) => {
+            return format!(
+                "This output could not start. Sound Zero will keep trying. (Error {code})"
+            );
+        }
     }
+    .to_owned()
 }

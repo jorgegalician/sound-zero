@@ -144,10 +144,16 @@ struct OutputRow: View {
                 let connected = gain != nil
                 let labelBase = input.id == "system" ? "System" : input.name
                 let title = gain.map { "\(labelBase) \($0.displayText)" } ?? labelBase
-                Button(title) {
+                Button {
                     store.setOutputSource(outputId: output.id, inputId: input.id, enabled: !connected)
+                } label: {
+                    HStack(spacing: 4) {
+                        steady(labelBase, widest: labelBase, .leading)
+                        steady(gain?.displayText ?? "", widest: RouteGainModel.db(-60).displayText, .trailing)
+                    }
                 }
                 .buttonStyle(ChipButtonStyle(selected: connected))
+                .accessibilityLabel(title)
                 .accessibilityAddTraits(connected ? .isSelected : [])
                 .accessibilityIdentifier(AccessibilityID.rackSource(output.id, input.id))
             }
@@ -162,6 +168,14 @@ struct OutputRow: View {
             .accessibilityLabel("Adjust route gains for \(displayName) in Matrix")
             .accessibilityIdentifier(AccessibilityID.rackGainLink(output.id))
         }
+    }
+
+    /// Text as wide as `widest` in the selected weight, so connecting a source never moves the next chip.
+    private func steady(_ text: String, widest: String, _ alignment: Alignment) -> some View {
+        Text(widest)
+            .fontWeight(.semibold)
+            .hidden()
+            .overlay(alignment: alignment) { Text(text).fixedSize() }
     }
 
     private func effectiveMain(_ device: DeviceModel?) -> UInt16 {
@@ -244,6 +258,7 @@ struct OutputRow: View {
         }
         .buttonStyle(SquareButtonStyle(size: 28, radius: 6, bordered: true, fill: Palette.slot))
         .disabled(disabled)
+        .absorbsRowClicks()
         .help(help)
         .accessibilityLabel("Add output")
         .accessibilityIdentifier(AccessibilityID.rackAddOutput)

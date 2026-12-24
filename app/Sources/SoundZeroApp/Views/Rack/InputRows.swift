@@ -119,6 +119,7 @@ struct InputRows: View {
         }
         .buttonStyle(SquareButtonStyle(size: 28, radius: 6, bordered: true, fill: Palette.slot))
         .disabled(free == nil || full)
+        .absorbsRowClicks()
         .help(help)
         .accessibilityLabel("Add input")
         .accessibilityIdentifier(AccessibilityID.rackAddInput)
@@ -161,12 +162,7 @@ struct AppsRow: View {
                 )
                 .frame(width: RowMetrics.meterWidth, height: 32)
 
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        ui.appsExpanded.toggle()
-                        ui.appPickerOpen = false
-                    }
-                } label: {
+                Button(action: toggleApps) {
                     HStack(spacing: 14) {
                         Text("System")
                             .font(SZFont.ui(14, .semibold))
@@ -219,7 +215,7 @@ struct AppsRow: View {
             .padding(.trailing, 15)
             .padding(.vertical, 10)
             .frame(minHeight: 54)
-            .background(Palette.panel)
+            .modifier(RackRowSurface(open: false, toggle: toggleApps))
             .overlay(alignment: .top) { Hairline(color: Color(hex: 0x343434)) }
 
             if ui.appsExpanded {
@@ -249,6 +245,13 @@ struct AppsRow: View {
                 .background(Palette.appsBg)
                 .overlay(alignment: .top) { Hairline(color: Color(hex: 0x2C2C2C)) }
             }
+        }
+    }
+
+    private func toggleApps() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            ui.appsExpanded.toggle()
+            ui.appPickerOpen = false
         }
     }
 

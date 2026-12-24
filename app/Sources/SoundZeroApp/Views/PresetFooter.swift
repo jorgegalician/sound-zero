@@ -137,6 +137,19 @@ struct PresetPickerMenu: View {
     }
 }
 
+/// Checkmark that keeps its space when hidden, so selecting a row never moves its name.
+private struct SelectionMark: View {
+    let selected: Bool
+
+    var body: some View {
+        CheckmarkGlyph()
+            .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            .frame(width: 13, height: 13)
+            .foregroundStyle(Palette.tx)
+            .opacity(selected ? 1 : 0)
+    }
+}
+
 private struct MenuRowButton: View {
     let title: String
     let checked: Bool
@@ -147,16 +160,7 @@ private struct MenuRowButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Group {
-                    if checked {
-                        CheckmarkGlyph()
-                            .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                            .frame(width: 13, height: 13)
-                            .foregroundStyle(Palette.tx)
-                    } else {
-                        Color.clear.frame(width: 13, height: 13)
-                    }
-                }
+                SelectionMark(selected: checked)
                 Text(title)
                     .font(SZFont.ui(13, .medium))
                     .foregroundStyle(Palette.tx)
@@ -219,12 +223,7 @@ struct ManagePresetsView: View {
                             ui.presetValidationMessage = nil
                         } label: {
                             HStack(spacing: 8) {
-                                if isSelected {
-                                    CheckmarkGlyph()
-                                        .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                                        .frame(width: 13, height: 13)
-                                        .foregroundStyle(Palette.tx)
-                                }
+                                SelectionMark(selected: isSelected)
                                 Text(preset.name)
                                     .font(SZFont.ui(13, .medium))
                                     .foregroundStyle(Palette.tx)

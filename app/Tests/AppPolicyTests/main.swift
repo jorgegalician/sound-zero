@@ -71,6 +71,12 @@ check(PluginSearchPolicy.rank(catalog, query: "  PRO ").first?.name == "Pro-Q 4"
 check(PluginSearchPolicy.rank(catalog, query: "fabfilter").map(\.name) == ["Pro-Q 4", "Pro-L 2"],
       "vendor matches")
 check(PluginSearchPolicy.rank(catalog, query: "zzz").isEmpty, "no match → empty")
+check(PluginSearchPolicy.emptyMessage(loading: true, installedCount: 0) == "Loading plug-ins…",
+      "typing during the first scan still reads as loading")
+check(PluginSearchPolicy.emptyMessage(loading: false, installedCount: 0) == "No plug-ins installed",
+      "a finished scan that found nothing stops loading")
+check(PluginSearchPolicy.emptyMessage(loading: false, installedCount: 3) == "No matching plug-ins",
+      "no match among installed plug-ins")
 
 // MARK: - Tick rate: 2 Hz closed, 20 Hz open, 20 Hz for 3 s after new dropouts.
 
@@ -166,7 +172,8 @@ check(EscapePolicy.resolve(presetMenuOpen: false, searchOpen: false, subPageOpen
 
 check(PresetValidationPolicy.validateNewName("", existing: []) != nil, "empty preset name rejected")
 check(PresetValidationPolicy.validateNewName("default", existing: []) != nil, "Default is reserved")
-check(PresetValidationPolicy.validateNewName("NEARFIELD", existing: ["Nearfield"]) != nil, "case-insensitive duplicate rejected")
+check(PresetValidationPolicy.validateNewName("NEARFIELD", existing: ["Nearfield"])?.contains("“Nearfield” already exists") == true,
+      "case-insensitive duplicate rejected, naming the preset it clashes with")
 check(PresetValidationPolicy.validateNewName("Mastering", existing: ["Nearfield"]) == nil, "unique name accepted")
 check(PresetValidationPolicy.uniqueCopyName(from: "Nearfield", existing: ["Nearfield", "Nearfield copy"]) == "Nearfield copy copy",
       "duplicate name appends copy cleanly")
