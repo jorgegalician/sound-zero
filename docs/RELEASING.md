@@ -27,4 +27,4 @@ Keep a secure copy of the key outside this Mac: `generate_keys --account com.sou
 
 To back it up, open Keychain Access, find "Sound Zero" under **login > My Certificates**, and choose **File > Export Items** to save a `.p12` file with a password. Keep it outside this Mac. Anyone who has it can sign a program that the driver accepts. If it is lost, create a new one. Updates still work, because each one replaces the app and the driver together, but macOS asks again for permissions such as the microphone.
 
-An update installs only over a copy that came from the package. A development copy from `build-app.sh --install` belongs to your user, and Sparkle refuses to run a package from it. Install the package first to test updates.
+An update installs only over a copy that came from the package. A development copy from `build-app.sh --install` belongs to your user, and Sparkle refuses to run a package from it. Install the package first to test updates. Replacing the package's copy with a development build asks for an administrator password once.

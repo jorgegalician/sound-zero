@@ -177,6 +177,16 @@ fi
 DEST_APP="/Applications/Sound Zero.app"
 DEST_CTL="$DEST_APP/Contents/MacOS/szctl"
 
+# The package installs the app as root, so replacing that copy needs an administrator once. Ask before
+# quitting the running app: after a cancelled prompt it keeps playing.
+if [[ -d "$DEST_APP/Contents" && ! -w "$DEST_APP/Contents" ]]; then
+    echo "$DEST_APP came from the installer package. macOS asks for an administrator password to replace it."
+    if ! osascript -e "do shell script \"/usr/sbin/chown -R $(id -u):$(id -g) '$DEST_APP'\" with prompt \"Sound Zero: replace the installed app with a development build.\" with administrator privileges" >/dev/null; then
+        echo "Not installed. The app in /Applications is unchanged." >&2
+        exit 1
+    fi
+fi
+
 if [[ "$RESTART_APP" == "1" ]]; then
     if [[ -x "$DEST_CTL" ]]; then
         "$DEST_CTL" quit >/dev/null 2>&1 || true
