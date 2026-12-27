@@ -330,7 +330,7 @@ pub(crate) fn build_tick_json(
     let payload = TickPayload {
         control_protocol_version: CONTROL_PROTOCOL_VERSION,
         revision: sync.revision,
-        app_version: env!("CARGO_PKG_VERSION"),
+        app_version: crate::APP_VERSION,
         state: send_state.then_some(state),
         active_device_uid: snap.active_device_uid,
         devices: send_devices.then_some(sync.cache.devices.as_slice()),

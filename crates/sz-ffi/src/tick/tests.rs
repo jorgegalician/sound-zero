@@ -30,7 +30,7 @@ fn payload_json(devices: &[DeviceDto], device_volume: Option<f32>) -> serde_json
     let payload = TickPayload {
         control_protocol_version: CONTROL_PROTOCOL_VERSION,
         revision: 1,
-        app_version: env!("CARGO_PKG_VERSION"),
+        app_version: crate::APP_VERSION,
         state: None,
         active_device_uid: None,
         devices: Some(devices),
@@ -103,7 +103,7 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
     let payload = TickPayload {
         control_protocol_version: CONTROL_PROTOCOL_VERSION,
         revision: 1,
-        app_version: env!("CARGO_PKG_VERSION"),
+        app_version: crate::APP_VERSION,
         state: Some(&state),
         active_device_uid: Some("AirPods-uid".to_owned()),
         devices: Some(&devices),

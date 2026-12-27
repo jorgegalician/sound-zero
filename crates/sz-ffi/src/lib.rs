@@ -27,6 +27,12 @@ use sz_host::safe_mode::{
 use sz_host::scanner::{list_au_plugins, list_vst3_plugins_safe};
 use sz_model::reducer::{Event, reduce};
 
+/// The version `tools/build/version.sh` gave this build, or the workspace version in tests.
+pub(crate) const APP_VERSION: &str = match option_env!("SZ_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Opaque live application handle owned by the `SwiftUI` host on the Main thread.
 /// Drop order matters: `controller` detaches from the driver before `control_server` removes
 /// `control.sock` and `_instance_lock` releases `control.sock.lock`.

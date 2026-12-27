@@ -23,7 +23,7 @@ Start at the menu-bar item with a known fixture. Each ID identifies a repeatable
 | picker | Either footer → preset name → saved preset → Default | Picker dismisses. Protected Default empties only Main FX and clears its chain bypass. Routing, gains, other chains, device, levels and modes survive. |
 | manage | Either footer → Manage presets → type draft → select several presets → save as → modify → save → duplicate → delete | Manager stays open during recall. Checkmark, footer, plug-in state and modified marker update. Draft and focus survive. Test empty list, name collisions and restart. |
 | keys | Matrix → select output → ⌘K → search → arrows → Return. Repeat with Escape | Correct Rack drawer opens. Guard invalid selection. Escape closes innermost layer first. Test tab order, focus return and keyboard alternatives for drag. |
-| settings | Gear → Settings → return via Rack or Matrix | Buffer restrictions, login, driver status, consent, diagnostics, recovery, uninstall choices and quit remain reachable. No Done or I/O & FX shortcuts. Exercise destructive flows in isolation only. |
+| settings | Gear → Settings → return via Rack or Matrix | Buffer restrictions, login, driver status, update check, consent, diagnostics, recovery, uninstall choices and quit remain reachable. No Done or I/O & FX shortcuts. Exercise destructive flows in isolation only. |
 | recovery | First run → decline or consent in fixture → unplug → sleep/wake → relaunch | No silent consent. Check safe fallback, restoration, migration of legacy routes to unity, saved state and actionable errors. Verify preset and bypass Shortcuts. |
 
 ## What counts as evidence

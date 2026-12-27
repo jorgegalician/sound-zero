@@ -11,7 +11,8 @@ trap 'rm -rf "$WORK"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 SZ_ALLOW_ADHOC=1 "$ROOT/tools/build/package.sh" - >"$WORK/package.log" 2>&1 || { cat "$WORK/package.log"; fail "package.sh"; }
-VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml")"
+VERSION_AND_BUILD="$("$ROOT/tools/build/version.sh")"
+read -r VERSION BUILD_NUMBER <<<"$VERSION_AND_BUILD"
 PKG="$ROOT/build/SoundZero-$VERSION.pkg"
 [[ -f "$PKG" ]] || fail "missing $PKG"
 
@@ -51,8 +52,18 @@ codesign --verify --strict --deep "$APP" || fail "app signature"
 codesign --verify --strict "$DRV" || fail "driver signature"
 diff -r "$APP/Contents/Resources/SoundZero.driver" "$DRV" >/dev/null || fail "driver differs from the app's embedded copy"
 [[ -s "$DRV/Contents/Resources/AppRequirement.txt" ]] || fail "driver AppRequirement.txt (I8)"
-[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" == "$VERSION" ]] \
-    || fail "app version"
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist"; }
+[[ "$(plist CFBundleShortVersionString) $(plist CFBundleVersion)" == "$VERSION $BUILD_NUMBER" ]] || fail "app version"
+# An update runs as root, so the app must refuse a feed or package that our key did not sign (D48).
+source "$ROOT/tools/release/channel.sh"
+[[ "$(plist SUFeedURL)" == "$FEED_URL" && "$FEED_URL" == https://* ]] || fail "update feed address"
+[[ "$(plist SUPublicEDKey)" == "$SPARKLE_PUBLIC_KEY" ]] || fail "update signing key"
+for key in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier; do
+    [[ "$(plist "$key")" == "true" ]] || fail "$key"
+done
+[[ "$(plist SUAllowsAutomaticUpdates)" == "false" ]] || fail "updates install without asking"
+[[ -x "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" ]] || fail "bundled Sparkle"
+otool -l "$APP/Contents/MacOS/SoundZero" | grep -q '@executable_path/../Frameworks' || fail "Sparkle search path"
 [[ -x "$APP/Contents/Resources/uninstall.sh" ]] || fail "bundled uninstall.sh"
 [[ -x "$APP/Contents/MacOS/szctl" ]] || fail "bundled szctl"
 
@@ -68,6 +79,7 @@ done
 grep -qF "kept:    $HOME_DIR/Library/Application Support/SoundZero" <<<"$out" || fail "uninstall keeps settings by default"
 out="$("$ROOT/tools/install/uninstall.sh" --dry-run --purge --user-home "$HOME_DIR")"
 grep -qF "remove:  $HOME_DIR/Library/Application Support/SoundZero" <<<"$out" || fail "--purge removes settings"
+grep -qF "$HOME_DIR/Library/Caches/com.soundzero.app" <<<"$out" || fail "--purge removes downloaded updates"
 [[ -d "$HOME_DIR/Library/Application Support/SoundZero" ]] || fail "dry run deleted something"
 ! "$ROOT/tools/install/uninstall.sh" --dry-run --user-home / >/dev/null 2>&1 || fail "uninstall accepted / as home"
 ! "$ROOT/tools/install/uninstall.sh" --dry-run --user-home relative >/dev/null 2>&1 || fail "uninstall accepted a relative home"

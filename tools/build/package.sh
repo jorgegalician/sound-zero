@@ -9,8 +9,8 @@
 # The driver is the exact signed copy embedded in the app, so its AppRequirement.txt (I8) matches.
 #
 # Signing tiers (D17):
-#   - code: `tools/build/build-app.sh` identity rules (Developer ID Application > Apple Development > ad-hoc with
-#     SZ_ALLOW_ADHOC=1). Pass an identity as the first argument or set SZ_SIGN_ID.
+#   - code: `tools/build/identity.sh` rules (Developer ID Application > our own "Sound Zero" certificate >
+#     Apple Development > ad-hoc with SZ_ALLOW_ADHOC=1). Pass an identity as the first argument or set SZ_SIGN_ID.
 #   - package: SZ_INSTALLER_ID, else the first "Developer ID Installer" identity, else unsigned.
 #   - notarization: only when SZ_NOTARY_PROFILE names a `xcrun notarytool store-credentials` profile; it
 #     needs Developer ID on both the code and the package, then the ticket is stapled.

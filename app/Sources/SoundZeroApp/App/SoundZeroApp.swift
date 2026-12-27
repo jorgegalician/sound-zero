@@ -5,6 +5,7 @@ final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var activityToken: NSObjectProtocol?
+    private var updates: AppUpdates?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = notification
@@ -37,7 +38,12 @@ final class SoundZeroAppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { SoundZeroStore.shared.handleWake() }
         }
         MainActor.assumeIsolated {
-            SoundZeroApp.panel = PanelController(store: SoundZeroStore.shared)
+            let panel = PanelController(store: SoundZeroStore.shared)
+            SoundZeroApp.panel = panel
+            let updates = AppUpdates { [weak panel] in panel?.showAvailableUpdate($0) }
+            self.updates = updates
+            panel.onCheckForUpdates { updates.check() }
+            updates.start()
         }
     }
 

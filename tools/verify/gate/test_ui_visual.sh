@@ -29,12 +29,12 @@ if [[ ! -f "$ROOT/target/release/libsz_ffi.a" ]]; then
     cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi
 fi
 
-# Compile the exact shipping SwiftUI views (excluding @main SoundZeroApp.swift and AppIntents)
+# Compile the exact shipping SwiftUI views (excluding @main SoundZeroApp.swift, AppIntents and Sparkle)
 # together with VisualSnapshots/main.swift.
 SWIFT_FILES=()
 while IFS= read -r f; do
     base="$(basename "$f")"
-    if [[ "$base" == "SoundZeroApp.swift" || "$base" == "ShortcutsIntents.swift" ]]; then
+    if [[ "$base" == "SoundZeroApp.swift" || "$base" == "ShortcutsIntents.swift" || "$base" == "AppUpdates.swift" ]]; then
         continue
     fi
     SWIFT_FILES+=("$f")

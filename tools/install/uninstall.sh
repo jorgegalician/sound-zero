@@ -49,6 +49,8 @@ APP="/Applications/Sound Zero.app"
 DRIVER="/Library/Audio/Plug-Ins/HAL/SoundZero.driver"
 STAGING="/Users/Shared/SoundZero"
 USER_DATA="$USER_HOME/Library/Application Support/SoundZero"
+# What Sparkle keeps: downloaded updates, and the answer about automatic checks.
+UPDATE_DATA=("$USER_HOME/Library/Caches/com.soundzero.app" "$USER_HOME/Library/Preferences/com.soundzero.app.plist")
 LINKS=("/usr/local/bin/szctl" "$USER_HOME/.local/bin/szctl")
 RECEIPTS=("com.soundzero.app.pkg" "com.soundzero.driver.pkg")
 
@@ -117,6 +119,7 @@ done
 
 if [[ "$PURGE" == "1" ]]; then
     remove "$USER_DATA"
+    for path in "${UPDATE_DATA[@]}"; do remove "$path"; done
 else
     echo "kept:    $USER_DATA (pass --purge to delete settings and chains)"
 fi

@@ -261,6 +261,7 @@ enum VisualHarness {
 
         let settingsUi = PanelState()
         settingsUi.page = .settings
+        settingsUi.appVersion = "1.0.0"
 
         let longState = AppStateModel(
             schema_version: 1,

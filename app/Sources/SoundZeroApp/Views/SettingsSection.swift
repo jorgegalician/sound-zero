@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// In-place Settings subpanel (no Done button, D23).
 struct SettingsSection: View {
     let store: SoundZeroStore
+    let ui: PanelState
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var note: String?
     @State private var driverBusy = false
@@ -80,6 +81,17 @@ struct SettingsSection: View {
                     .buttonStyle(GhostButtonStyle(height: 30))
                     .disabled(driverBusy)
                     .accessibilityIdentifier(AccessibilityID.settingsDriver)
+            }
+
+            settingsRow {
+                Text("Version \(ui.appVersion)")
+                    .font(SZFont.ui(13))
+                    .foregroundStyle(Palette.tx)
+                Spacer(minLength: 8)
+                Button("Check for Updates…") { ui.onCheckForUpdates() }
+                    .buttonStyle(GhostButtonStyle(height: 30))
+                    .disabled(driverBusy)
+                    .accessibilityIdentifier(AccessibilityID.settingsUpdates)
             }
 
             settingsRow {

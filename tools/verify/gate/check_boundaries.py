@@ -5,7 +5,8 @@ Checks:
 1. Strict downward-only Cargo workspace dependency DAG.
 2. `#![no_std]` and `#![forbid(unsafe_code)]` guarantees on pure/RT crates.
 3. Zero RT-forbidden blocking/alloc/IO APIs in RT crates.
-4. Soft 400-line ceiling on source files + 1,650-line total budget on `driver/src/` (Invariant I3, D11, D14, D30).
+4. App network access only through Sparkle, in one file (Invariant I9, D48).
+5. Soft 400-line ceiling on source files + 1,650-line total budget on `driver/src/` (Invariant I3, D11, D14, D30).
 """
 
 from __future__ import annotations
@@ -143,6 +144,17 @@ def read_required(path: pathlib.Path, errors: list[str]) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def check_app_network(errors: list[str]) -> None:
+    """Invariant I9: the app reaches the network only to update itself, through Sparkle."""
+    updates = ROOT / "app" / "Sources" / "SoundZeroApp" / "Platform" / "AppUpdates.swift"
+    read_required(updates, errors)
+    for path in (ROOT / "app" / "Sources").rglob("*.swift"):
+        text = path.read_text(encoding="utf-8")
+        for tok in ("import Sparkle", "import Network", "URLSession", "NWConnection", "NWListener"):
+            if tok in text and (tok, path) != ("import Sparkle", updates):
+                errors.append(f"{path.relative_to(ROOT)}: Invariant I9 violation — '{tok}' outside AppUpdates.swift")
+
+
 def check_app_ui_invariants(errors: list[str]) -> None:
     app_entry = ROOT / "app" / "Sources" / "SoundZeroApp" / "App" / "SoundZeroApp.swift"
     if text := read_required(app_entry, errors):
@@ -187,6 +199,7 @@ def main() -> int:
     check_crate_attributes_and_rt(errors)
     check_file_sizes(errors)
     check_app_ui_invariants(errors)
+    check_app_network(errors)
 
     if errors:
         print("BOUNDARY CHECK FAILED:", file=sys.stderr)

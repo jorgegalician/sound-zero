@@ -35,10 +35,14 @@ final class PanelState {
     var presetDraftName = ""
     /// Optional inline validation message in Manage presets.
     var presetValidationMessage: String? = nil
+    /// Version of an update Sparkle found by itself and the user has not seen yet.
+    var availableUpdate: String? = nil
+    var appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 
     @ObservationIgnored var onTogglePin: () -> Void = {}
     @ObservationIgnored var onContentHeight: (CGFloat) -> Void = { _ in }
     @ObservationIgnored var onDismiss: () -> Void = {}
+    @ObservationIgnored var onCheckForUpdates: () -> Void = {}
 
     func toggleDrawer(_ nodeId: String, selectOutput: Bool = false) {
         searchNodeId = nil
@@ -199,6 +203,16 @@ final class PanelController: NSObject {
         ui.searchNodeId = nil
         ui.presetPickerOpen = false
         statusItem.button?.highlight(false)
+    }
+
+    func showAvailableUpdate(_ version: String?) { ui.availableUpdate = version }
+
+    /// The panel floats above ordinary windows, so an unpinned one makes room for Sparkle's.
+    func onCheckForUpdates(_ check: @escaping () -> Void) {
+        ui.onCheckForUpdates = { [weak self] in
+            self?.hideIfTransient()
+            check()
+        }
     }
 
     private func setPinned(_ pinned: Bool) {

@@ -231,9 +231,9 @@ JOURNEYS: tuple[JourneySpec, ...] = (
     ),
     JourneySpec(
         id="settings",
-        title="In-place Settings: buffer, login, driver, diagnostics, unblock, uninstall, quit",
+        title="In-place Settings: buffer, login, driver, updates, diagnostics, unblock, uninstall, quit",
         fixture="settings-subpanel",
-        ax_ids=("settingsBuffer", "settingsLogin", "settingsDriver", "settingsExport", "settingsUnblockAll", "settingsUninstall", "settingsQuit"),
+        ax_ids=("settingsBuffer", "settingsLogin", "settingsDriver", "settingsUpdates", "settingsExport", "settingsUnblockAll", "settingsUninstall", "settingsQuit"),
         expected="All native settings controls reachable with no Done or I/O & FX shortcuts; uninstall dry-run & package checks pass in isolation.",
         cli_commands=("buffer", "diagnostics", "quit"),
         checks=(

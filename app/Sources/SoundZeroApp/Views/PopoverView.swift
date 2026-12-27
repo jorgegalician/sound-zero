@@ -59,7 +59,7 @@ struct PopoverView: View {
     @ViewBuilder private var mainBody: some View {
         let bodyContent = Group {
             if ui.page == .settings {
-                SettingsSection(store: store)
+                SettingsSection(store: store, ui: ui)
             } else if ui.page == .presets {
                 ManagePresetsView(store: store, ui: ui)
             } else if isNormalMixVisible {
@@ -261,7 +261,7 @@ private struct StatusLine: View {
     }
 }
 
-/// First-run consent (I5), missing driver, or audio error band under the header.
+/// First-run consent (I5), missing driver, audio error or waiting update band under the header.
 private struct NoticeBand: View {
     let store: SoundZeroStore
     let ui: PanelState
@@ -283,6 +283,13 @@ private struct NoticeBand: View {
             }
         } else if let err = store.effectiveError {
             errorBand(err)
+        } else if let version = ui.availableUpdate {
+            band {
+                Text("Sound Zero \(version) is available.").foregroundStyle(Palette.mut)
+                Spacer()
+                Button("Update…") { ui.onCheckForUpdates() }
+                    .buttonStyle(GhostButtonStyle(height: 28))
+            }
         }
     }
 

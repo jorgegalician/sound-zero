@@ -66,6 +66,7 @@ enum AccessibilityID {
     static let settingsBuffer = "sz.settings.buffer"
     static let settingsLogin = "sz.settings.login"
     static let settingsDriver = "sz.settings.driver"
+    static let settingsUpdates = "sz.settings.updates"
     static let settingsExport = "sz.settings.export"
     static let settingsUnblockAll = "sz.settings.unblock"
     static let settingsUninstall = "sz.settings.uninstall"

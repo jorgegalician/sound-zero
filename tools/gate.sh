@@ -83,6 +83,9 @@ clang -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -fno-sanit
 step "Layer 3 & 6: Installer package (payload paths, ownership, signatures, scripts, uninstall dry run)"
 ./tools/verify/gate/test_pkg.sh
 
+step "Layer 3: Release tools (version bump, update feed, publishing guards)"
+python3 -B tools/verify/gate/test_release.py
+
 step "Layer 4: Z3 SMT formal invariant proofs"
 SMT_FILE="formal/smt/verify_invariants.smt2"
 Z3_EXPECTED="$(grep -c '^(check-sat)' "$SMT_FILE" || true)"

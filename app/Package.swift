@@ -9,6 +9,10 @@ let package = Package(
     products: [
         .executable(name: "SoundZero", targets: ["SoundZeroApp"]),
     ],
+    dependencies: [
+        // In-app updates (D48). tools/release uses the signing tools from the same download.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+    ],
     targets: [
         .systemLibrary(
             name: "CSoundZeroFFI",
@@ -16,10 +20,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "SoundZeroApp",
-            dependencies: ["CSoundZeroFFI"],
+            dependencies: ["CSoundZeroFFI", .product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/SoundZeroApp",
             linkerSettings: [
                 .unsafeFlags(["-L../target/release", "-lsz_ffi"]),
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
                 .linkedLibrary("c++"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("AudioToolbox"),

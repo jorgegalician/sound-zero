@@ -4,9 +4,8 @@
 # duplicate staged copies in `/Users/Shared/SoundZero` or `build/`).
 #
 # Usage: ./tools/build/build-app.sh [identity] [--install] [--restart] [--no-stage] [--out <app-path>]
-#   identity defaults to $SZ_SIGN_ID, then the first "Developer ID Application" identity, then the
-#   first "Apple Development" one. A Developer ID identity also gets a secure timestamp, which
-#   notarization requires (tools/build/package.sh).
+#   identity is a name or SHA-1, or `-` for ad-hoc. tools/build/identity.sh chooses the default. A
+#   Developer ID identity also gets a secure timestamp, which notarization requires (package.sh).
 #   `--out <path>` writes the signed bundle only to `<path>` (used by tools/build/package.sh inside a
 #   temporary directory that is cleaned up after packaging).
 set -euo pipefail
@@ -55,14 +54,12 @@ purge_stray_bundle() {
     fi
 }
 
-# One version for the app, the package and the Rust crates: the workspace version in Cargo.toml.
-VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml")"
-BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
-[[ -n "$VERSION" ]] || { echo "Cannot read [workspace.package] version from Cargo.toml" >&2; exit 1; }
+VERSION_AND_BUILD="$("$ROOT/tools/build/version.sh")"
+read -r VERSION BUILD_NUMBER <<<"$VERSION_AND_BUILD"
 
 "$ROOT/tools/build/build-driver.sh"
 REVISION="$(git -C "$ROOT" describe --always --dirty --abbrev=12 --match '' 2>/dev/null || echo unknown)"
-SZ_BUILD_NUMBER="$BUILD_NUMBER" SZ_REVISION="$REVISION" \
+SZ_VERSION="$VERSION" SZ_BUILD_NUMBER="$BUILD_NUMBER" SZ_REVISION="$REVISION" \
 cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi -p sz-ctl -p sz-host
 rm -f "$ROOT/app/.build/release/SoundZero" "$ROOT/app/.build/arm64-apple-macosx/release/SoundZero"
 (cd "$ROOT/app" && swift build -c release)
@@ -76,7 +73,7 @@ else
     APP="$TMP_BUILD/Sound Zero.app"
 fi
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$ROOT/app/.build/release/SoundZero" "$APP/Contents/MacOS/SoundZero"
 cp "$ROOT/target/release/szctl" "$APP/Contents/MacOS/szctl"
 cp "$ROOT/target/release/sz-vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
@@ -84,6 +81,11 @@ cp -R "$ROOT/driver/build/SoundZero.driver" "$APP/Contents/Resources/SoundZero.d
 # Michroma + Schibsted Grotesk (SIL OFL 1.1, licence texts ship alongside), loaded through
 # ATSApplicationFontsPath.
 cp -R "$ROOT/app/Resources/Fonts" "$APP/Contents/Resources/Fonts"
+# Sparkle installs updates (D48). Its XPC services are only for sandboxed apps.
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+ditto "$ROOT/app/.build/release/Sparkle.framework" "$SPARKLE"
+rm -rf "$SPARKLE/XPCServices" "$SPARKLE/Versions/B/XPCServices"
+cp "$ROOT/app/.build/artifacts/sparkle/Sparkle/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 # The same script `Settings › Uninstall…` runs with administrator privileges.
 cp "$ROOT/tools/install/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
 chmod 755 "$APP/Contents/Resources/uninstall.sh"
@@ -93,6 +95,7 @@ swift "$ROOT/tools/build/gen-icon.swift" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$ICONSET")"
 
+source "$ROOT/tools/release/channel.sh"
 cat > "$APP/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -110,6 +113,12 @@ cat > "$APP/Contents/Info.plist" << EOF
     <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
+    <key>SUFeedURL</key><string>$FEED_URL</string>
+    <key>SUPublicEDKey</key><string>$SPARKLE_PUBLIC_KEY</string>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SURequireFeedBundleIdentifier</key><true/>
+    <key>SUAllowsAutomaticUpdates</key><false/>
     <key>ATSApplicationFontsPath</key><string>Fonts</string>
     <key>NSMicrophoneUsageDescription</key><string>Sound Zero captures audio from your hardware audio interface inputs so you can route and process them.</string>
     <key>NSBluetoothAlwaysUsageDescription</key><string>Sound Zero lists paired Bluetooth audio devices such as AirPods so you can connect and select them as your output.</string>
@@ -117,36 +126,44 @@ cat > "$APP/Contents/Info.plist" << EOF
 </plist>
 EOF
 
-find_identity() {
-    security find-identity -v -p codesigning 2>/dev/null | sed -n "s/.*\"\($1[^\"]*\)\".*/\1/p" | head -1
-}
-ID="${SIGN_ARG:-${SZ_SIGN_ID:-$(find_identity "Developer ID Application")}}"
-ID="${ID:-$(find_identity "Apple Development")}"
+source "$ROOT/tools/build/identity.sh"
+choose_identity "$SIGN_ARG"
 # Notarization rejects Developer ID signatures without a secure timestamp.
 TS=()
-[[ "$ID" == "Developer ID Application"* ]] && TS=(--timestamp)
+[[ "$ID_NAME" == "Developer ID Application"* ]] && TS=(--timestamp)
 DRIVER="$APP/Contents/Resources/SoundZero.driver"
 REQ="$DRIVER/Contents/Resources/AppRequirement.txt"
 ENTITLEMENTS="$ROOT/app/SoundZero.entitlements"
 SCANNER_ENTITLEMENTS="$ROOT/app/Vst3Scanner.entitlements"
 
-if [[ -n "$ID" && "$ID" != "-" ]]; then
-    SHA1="$(security find-certificate -c "$ID" -Z | sed -n 's/^SHA-1 hash: //p' | head -1)"
-    printf '(identifier "com.soundzero.app" or identifier "com.soundzero.cli") and certificate leaf = H"%s"\n' "$SHA1" > "$REQ"
-    codesign --force ${TS[@]+"${TS[@]}"} --sign "$ID" --identifier "com.soundzero.driver" "$DRIVER"
-    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --sign "$ID" --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
-    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --entitlements "$SCANNER_ENTITLEMENTS" --sign "$ID" --identifier "com.soundzero.vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
-    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --entitlements "$ENTITLEMENTS" --sign "$ID" --identifier "com.soundzero.app" "$APP"
-    echo "Signed Sound Zero.app with '$ID' (Hardened Runtime)"
+# Inside out. Sparkle runs a package update only when its helpers and the app have the same Team ID,
+# or the installed helpers belong to root. Our own certificate has no Team ID, so only a copy that the
+# package installed can update itself.
+sign_sparkle() {
+    local part
+    for part in "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE"; do
+        codesign --force --options runtime "$@" "$part"
+    done
+}
+
+if [[ -n "$ID_SHA1" ]]; then
+    printf '(identifier "com.soundzero.app" or identifier "com.soundzero.cli") and certificate leaf = H"%s"\n' "$ID_SHA1" > "$REQ"
+    sign_sparkle ${TS[@]+"${TS[@]}"} --sign "$ID_SHA1"
+    codesign --force ${TS[@]+"${TS[@]}"} --sign "$ID_SHA1" --identifier "com.soundzero.driver" "$DRIVER"
+    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --sign "$ID_SHA1" --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
+    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --entitlements "$SCANNER_ENTITLEMENTS" --sign "$ID_SHA1" --identifier "com.soundzero.vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
+    codesign --force ${TS[@]+"${TS[@]}"} --options runtime --entitlements "$ENTITLEMENTS" --sign "$ID_SHA1" --identifier "com.soundzero.app" "$APP"
+    echo "Signed Sound Zero.app with '$ID_NAME' (Hardened Runtime)"
 elif [[ "${SZ_ALLOW_ADHOC:-0}" == "1" ]]; then
     printf 'identifier "com.soundzero.app" or identifier "com.soundzero.cli"\n' > "$REQ"
+    sign_sparkle --sign -
     codesign --force --sign - --identifier "com.soundzero.driver" "$DRIVER"
     codesign --force --options runtime --sign - --identifier "com.soundzero.ctl" "$APP/Contents/MacOS/szctl"
     codesign --force --options runtime --entitlements "$SCANNER_ENTITLEMENTS" --sign - --identifier "com.soundzero.vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
     codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign - --identifier "com.soundzero.app" "$APP"
     echo "WARNING: Signed Sound Zero.app ad-hoc (Hardened Runtime)"
 else
-    echo "No Apple Development identity found. Pass an identity or set SZ_ALLOW_ADHOC=1." >&2
+    echo "No signing identity found. Run ./tools/build/create-certificate.sh, pass an identity or set SZ_ALLOW_ADHOC=1." >&2
     exit 1
 fi
 
