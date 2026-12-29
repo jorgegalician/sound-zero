@@ -12,6 +12,7 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc/sz_ca_mic.c");
     println!("cargo:rerun-if-changed=csrc/sz_ca_volume.c");
     println!("cargo:rerun-if-changed=csrc/sz_ca_clients.c");
+    println!("cargo:rerun-if-changed=csrc/sz_ca_ears.c");
     println!("cargo:rerun-if-changed=../../driver/include/sz_shared_layout.h");
 
     cc::Build::new()
@@ -22,6 +23,7 @@ fn main() {
         .file("csrc/sz_ca_volume.c")
         .file("csrc/sz_ca_mic.c")
         .file("csrc/sz_ca_clients.c")
+        .file("csrc/sz_ca_ears.c")
         .include("csrc")
         .include("../../driver/include")
         .std("c11")

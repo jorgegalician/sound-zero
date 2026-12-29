@@ -104,6 +104,18 @@ impl AppActivity {
         }
     }
 
+    pub fn last_heard(&self, app_id: &str) -> Option<u64> {
+        self.last_audible_ms.get(app_id).copied()
+    }
+
+    /// Apps that emitted audio at `since_ms` or later, without the Mac's alert sounds.
+    pub fn heard_since(&self, since_ms: u64) -> impl Iterator<Item = &str> {
+        self.last_audible_ms
+            .iter()
+            .filter(move |(id, t)| **t >= since_ms && !is_system_sounds(id))
+            .map(|(id, _)| id.as_str())
+    }
+
     /// Records that `app_id` emitted audio at `now_ms`. For an app whose stream closed since the
     /// previous reading while it was audible: its last peaks went with the stream, so it counts
     /// as playing until it vanished, never shorter.

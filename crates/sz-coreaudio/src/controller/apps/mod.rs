@@ -66,8 +66,12 @@ impl AppTracker {
         self.rows(state, app_identity_for_id)
     }
 
+    pub(super) const fn activity(&self) -> &AppActivity {
+        &self.activity
+    }
+
     /// Milliseconds on this tracker's monotonic clock.
-    fn now_ms(&mut self, now: Instant) -> u64 {
+    pub(super) fn now_ms(&mut self, now: Instant) -> u64 {
         let epoch = *self.epoch.get_or_insert(now);
         u64::try_from(now.saturating_duration_since(epoch).as_millis()).unwrap_or(u64::MAX)
     }

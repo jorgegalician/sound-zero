@@ -321,6 +321,9 @@ bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_base
 /* The Mac's default input (microphone). */
 bool sz_ca_default_input_uid(char *out_buf, uint32_t cap);
 bool sz_ca_set_default_input(const char *uid);
+/* Apple's Bluetooth ear-detection properties (sz_ca_ears.c). They are not in a public header. */
+#define SZ_PROP_EAR_PRIMARY 'iesp'
+#define SZ_PROP_EAR_SECONDARY 'iess'
 int32_t sz_ca_probe_attach(uint32_t *out_owner_uid);
 int32_t sz_ca_session_start(const char *device_uid,
                             uint32_t requested_buffer_frames, bool protect_clients,

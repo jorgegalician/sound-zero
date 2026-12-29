@@ -61,6 +61,7 @@ pub struct LiveController {
     /// Declared before `headset_mic`: on quit it first gives back the input it replaced.
     input_claim: input_claim::InputClaim,
     headset_mic: headset_mic::HeadsetMic,
+    ears: ears::EarPause,
     /// Declared after `session`: its audio thread reads them until it stops.
     mics: mics::Mics,
 }
@@ -100,6 +101,7 @@ impl LiveController {
             loudness_until: None,
             input_claim: input_claim::InputClaim::default(),
             headset_mic: headset_mic::HeadsetMic::default(),
+            ears: ears::EarPause::default(),
             mics: mics::Mics::default(),
         }
     }
@@ -123,6 +125,7 @@ impl LiveController {
         self.volume_settle.clear();
         self.mute_settle.clear();
         self.sleeping = true;
+        self.ears = ears::EarPause::default();
         self.close_session(Close::Release);
         self.active_uid = None;
         self.last_error = None;
@@ -245,6 +248,7 @@ impl LiveController {
 
         self.refresh_latency();
         self.watch_headset_mic();
+        self.watch_ears();
         if let Some(ref mut sess) = self.session {
             let flags = sess.take_world_events();
             let t = self.health.totals(sess.telemetry());
@@ -343,6 +347,7 @@ impl LiveController {
 }
 
 pub mod apps;
+mod ears;
 mod headset_mic;
 mod health;
 pub mod incidents;

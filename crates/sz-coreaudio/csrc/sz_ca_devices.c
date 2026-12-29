@@ -143,6 +143,8 @@ static void watch_devices(const AudioObjectID *ids, uint32_t n) {
          kAudioObjectPropertyElementMain},
         {kAudioObjectPropertyElementName, kAudioObjectPropertyScopeWildcard,
          kAudioObjectPropertyElementWildcard},
+        {SZ_PROP_EAR_PRIMARY, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+        {SZ_PROP_EAR_SECONDARY, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
     };
     if (n > MAX_WATCHED) n = MAX_WATCHED;
     pthread_mutex_lock(&lock);
