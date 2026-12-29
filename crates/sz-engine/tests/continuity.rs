@@ -12,6 +12,7 @@ fn stereo_fallback_preserves_main_and_restores_saved_routes() {
         source: InputSource::System,
         bypassed: false,
         chain: vec![],
+        monitor_mode: MonitorMode::Stereo,
         atomic_meter: None,
     };
     let output = |channels, gain| CompiledOutput {

@@ -204,7 +204,10 @@ struct PluginSlotModel: Codable, Identifiable, Equatable {
     let status: String
     let bundle_path: String?
     let state_b64: String?
+    /// The user's own name for this slot.
+    var nickname: String? = nil
     var id: String { "\(plugin_id)-\(display_name)" }
+    var title: String { nickname ?? display_name }
 }
 
 struct InputNodeModel: Codable, Identifiable, Equatable {
@@ -214,6 +217,9 @@ struct InputNodeModel: Codable, Identifiable, Equatable {
     let chain: [PluginSlotModel]
     /// Omitted by the engine when false.
     let bypassed: Bool?
+    var send: InputSendModel? = nil
+    /// Omitted by the engine when Stereo.
+    var monitor_mode: MonitorModeModel? = nil
     var isBypassed: Bool { bypassed ?? false }
     var hardwareChannels: UInt16? {
         if case .hardware(let channels) = kind { return channels }
@@ -329,6 +335,19 @@ struct AppStateModel: Codable, Equatable {
     let learned_safety_offsets: [String: UInt32]?
     let app_volumes: [String: UInt16]?
     let favorite_apps: [String]?
+    /// Left channels of the hardware pairs that are not armed (D51).
+    var disarmed_inputs: [UInt16]? = nil
+    var favorite_plugins: [String]? = nil
+    var keep_headphones_hq: Bool? = nil
+    var device_presets: [String: DeviceAssignmentModel]? = nil
+    /// The device that audio last moved to, which may stand in for the selected one.
+    var last_device: String? = nil
+}
+
+struct SlotLatencyModel: Codable, Equatable {
+    let owner_id: String
+    let slot_index: Int
+    let frames: UInt32
 }
 
 /// `state` and `devices` are `nil` when unchanged since the previous tick (delta encoding in
@@ -347,6 +366,7 @@ struct TickPayloadModel: Codable {
     let telemetry: TelemetryModel
     let meters: [MeterModel]
     let apps: [AppLevelModel]
+    let slot_latency: [SlotLatencyModel]
     let recovery_events: [String]
     let last_error: String?
     let driver_installed: Bool

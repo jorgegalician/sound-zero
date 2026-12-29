@@ -7,11 +7,6 @@ enum MixView: Equatable {
     case matrix
 }
 
-enum PanelSubPage: Equatable {
-    case settings
-    case presets
-}
-
 /// UI-only panel state shared between `PanelController` and the SwiftUI views.
 /// Transient navigation lives here; audio mix state lives in `SoundZeroStore` / `sz-model`.
 @MainActor
@@ -19,7 +14,8 @@ enum PanelSubPage: Equatable {
 final class PanelState {
     var pinned = false
     var view: MixView = .rack
-    var page: PanelSubPage? = nil
+    /// Manage presets covers the Rack or Matrix while it is open.
+    var managingPresets = false
     /// Single open Rack signal drawer (Outputs or hardware Inputs), independent of `appsExpanded`.
     var openNodeId: String? = nil
     /// Independent System app-list disclosure in Rack.
@@ -42,6 +38,7 @@ final class PanelState {
     @ObservationIgnored var onTogglePin: () -> Void = {}
     @ObservationIgnored var onContentHeight: (CGFloat) -> Void = { _ in }
     @ObservationIgnored var onDismiss: () -> Void = {}
+    @ObservationIgnored var onOpenSettings: () -> Void = {}
     @ObservationIgnored var onCheckForUpdates: () -> Void = {}
 
     func toggleDrawer(_ nodeId: String, selectOutput: Bool = false) {
@@ -56,14 +53,7 @@ final class PanelState {
 
     func switchView(_ next: MixView) {
         view = next
-        page = nil
-        searchNodeId = nil
-        appPickerOpen = false
-        presetPickerOpen = false
-    }
-
-    func openPage(_ next: PanelSubPage) {
-        page = (page == next) ? nil : next
+        managingPresets = false
         searchNodeId = nil
         appPickerOpen = false
         presetPickerOpen = false
@@ -75,7 +65,7 @@ final class PanelState {
             selectedSourceId = src
         }
         view = .matrix
-        page = nil
+        managingPresets = false
         searchNodeId = nil
         appPickerOpen = false
         presetPickerOpen = false
@@ -91,7 +81,7 @@ final class PanelState {
         switch EscapePolicy.resolve(
             presetMenuOpen: presetPickerOpen,
             searchOpen: searchNodeId != nil,
-            subPageOpen: page != nil,
+            subPageOpen: managingPresets,
             pinned: pinned,
             drawerOpen: openNodeId != nil
         ) {
@@ -102,7 +92,7 @@ final class PanelState {
             searchNodeId = nil
             return true
         case .closeSubPage:
-            page = nil
+            managingPresets = false
             return true
         case .hideTransientPanel:
             onDismiss()
@@ -133,6 +123,7 @@ final class PanelController: NSObject {
     private let status: MenuBarStatus
     private let panel: SZPanel
     private let hosting: NSHostingView<AnyView>
+    private lazy var settings = SettingsWindow(store: store, ui: ui)
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var contentHeight: CGFloat = 300
@@ -167,6 +158,7 @@ final class PanelController: NSObject {
         ui.onTogglePin = { [weak self] in self?.setPinned(!(self?.ui.pinned ?? false)) }
         ui.onContentHeight = { [weak self] h in self?.contentHeightChanged(to: h) }
         ui.onDismiss = { [weak self] in self?.hide() }
+        ui.onOpenSettings = { [weak self] in self?.showSettings() }
 
         if let button = statusItem.button {
             button.target = self
@@ -203,6 +195,11 @@ final class PanelController: NSObject {
         ui.searchNodeId = nil
         ui.presetPickerOpen = false
         statusItem.button?.highlight(false)
+    }
+
+    func showSettings() {
+        hideIfTransient()
+        settings.show()
     }
 
     func showAvailableUpdate(_ version: String?) { ui.availableUpdate = version }

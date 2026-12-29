@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 import SwiftUI
 
-/// Deterministic offscreen native SwiftUI snapshot renderer for all 7 reference screens
+/// Deterministic offscreen native SwiftUI snapshot renderer for all 8 reference screens
 /// plus edge-case screens (`long-names`, `constrained-height`).
 /// Invoked strictly by `tools/verify/gate/test_ui_visual.sh` (never shipped in `Sound Zero.app`).
 @MainActor
@@ -13,6 +13,7 @@ enum VisualHarness {
         let store: SoundZeroStore
         let ui: PanelState
         let maxBodyHeight: CGFloat
+        var isSettings = false
     }
 
     static func registerBundledFonts(root: URL) {
@@ -107,13 +108,17 @@ enum VisualHarness {
         return h
     }
 
-    static func slot(_ id: String, _ name: String, _ fmt: String, status: String = "Healthy") -> PluginSlotModel {
-        PluginSlotModel(plugin_id: id, display_name: name, format: fmt, status: status, bundle_path: nil, state_b64: nil)
+    static func slot(
+        _ id: String, _ name: String, _ fmt: String, status: String = "Healthy", nickname: String? = nil
+    ) -> PluginSlotModel {
+        PluginSlotModel(
+            plugin_id: id, display_name: name, format: fmt, status: status, bundle_path: nil,
+            state_b64: nil, nickname: nickname)
     }
 
     static func baseState(deviceUid: String = "fireface-ucx-ii", singleOutput: Bool = false) -> AppStateModel {
         let eq = slot("au:eq", "Room EQ", "AudioUnit")
-        let lim = slot("vst3:lim", "Limiter", "Vst3")
+        let lim = slot("vst3:lim", "FabFilter Pro-L 2", "Vst3", nickname: "Limiter")
         let crossfeed = slot("au:xf", "Crossfeed", "AudioUnit")
         let comp = slot("au:comp", "Compressor", "AudioUnit")
         let chorus = slot("vst3:chorus", "Chorus", "Vst3")
@@ -180,7 +185,8 @@ enum VisualHarness {
             blocked_plugin_ids: ["vst3:tape"],
             learned_safety_offsets: nil,
             app_volumes: ["com.apple.Music": 820, "com.apple.Safari": 400],
-            favorite_apps: ["com.apple.Music"]
+            favorite_apps: ["com.apple.Music"],
+            disarmed_inputs: singleOutput ? nil : [0]
         )
     }
 
@@ -202,7 +208,8 @@ enum VisualHarness {
             meters: sampleMeters(),
             driverInstalled: true,
             lastError: nil,
-            selectedPreset: selectedPreset
+            selectedPreset: selectedPreset,
+            slotLatency: [SlotLatencyModel(owner_id: "primary", slot_index: 1, frames: 240)]
         )
     }
 
@@ -234,7 +241,7 @@ enum VisualHarness {
         pickerUi.presetPickerOpen = true
 
         let presetsUi = PanelState()
-        presetsUi.page = .presets
+        presetsUi.managingPresets = true
         let presetsState = AppStateModel(
             schema_version: 1,
             consent: "Granted",
@@ -256,11 +263,14 @@ enum VisualHarness {
             blocked_plugin_ids: ["vst3:tape"],
             learned_safety_offsets: nil,
             app_volumes: nil,
-            favorite_apps: nil
+            favorite_apps: nil,
+            device_presets: [
+                "fireface-ucx-ii": DeviceAssignmentModel(preset: .saved("Nearfield"), device_name: "Fireface UCX II"),
+                "macbook-speakers": DeviceAssignmentModel(preset: .standard, device_name: "MacBook Speakers"),
+            ]
         )
 
         let settingsUi = PanelState()
-        settingsUi.page = .settings
         settingsUi.appVersion = "1.0.0"
 
         let longState = AppStateModel(
@@ -290,6 +300,10 @@ enum VisualHarness {
             app_volumes: nil,
             favorite_apps: nil
         )
+        let inputUi = PanelState()
+        inputUi.openNodeId = "in-synth"
+        inputUi.appsExpanded = false
+
         let longUi = PanelState()
         longUi.view = .matrix
         longUi.selectedOutputId = "primary"
@@ -303,18 +317,25 @@ enum VisualHarness {
         return [
             CaptureSpec(name: "rack", store: makeStore(state: baseState()), ui: rackUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "matrix", store: makeStore(state: baseState()), ui: matrixUi, maxBodyHeight: .infinity),
+            CaptureSpec(name: "input", store: makeStore(state: baseState()), ui: inputUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "main", store: makeStore(state: baseState()), ui: mainUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "speakers", store: makeStore(state: baseState(deviceUid: "macbook-speakers", singleOutput: true), activeUid: "macbook-speakers", deviceVolume: 0.68, deviceMuted: false), ui: speakersUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "picker", store: makeStore(state: baseState()), ui: pickerUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "presets", store: makeStore(state: presetsState, selectedPreset: "Reference"), ui: presetsUi, maxBodyHeight: .infinity),
-            CaptureSpec(name: "settings", store: makeStore(state: baseState()), ui: settingsUi, maxBodyHeight: .infinity),
+            CaptureSpec(name: "settings", store: makeStore(state: baseState()), ui: settingsUi, maxBodyHeight: .infinity, isSettings: true),
             CaptureSpec(name: "long-names", store: makeStore(state: longState, selectedPreset: "Late Night Mastering Room Correction Calibration"), ui: longUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "constrained-height", store: makeStore(state: baseState()), ui: shortUi, maxBodyHeight: 280),
         ]
     }
 
     static func render(_ spec: CaptureSpec, to outputURL: URL) throws {
-        let rootView = PopoverView(store: spec.store, ui: spec.ui, maxBodyHeight: spec.maxBodyHeight)
+        let rootView = Group {
+            if spec.isSettings {
+                SettingsSection(store: spec.store, ui: spec.ui)
+            } else {
+                PopoverView(store: spec.store, ui: spec.ui, maxBodyHeight: spec.maxBodyHeight)
+            }
+        }
             .padding(8)
             .background(Color(hex: 0x0B0B0B))
             .environment(\.colorScheme, .dark)

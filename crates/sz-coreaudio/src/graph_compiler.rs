@@ -6,9 +6,10 @@ use crate::plugin_pool::PluginPool;
 use std::sync::Arc;
 use sz_engine::meters::{AtomicOutputMeter, OutputMeterReading};
 use sz_engine::{
-    CompiledGraph, CompiledInput, CompiledOutput, InputSource, OutputFeed, RouteFeed, RouteTarget,
+    CompiledGraph, CompiledInput, CompiledOutput, CompiledSend, InputSource, OutputFeed, RouteFeed,
+    RouteTarget,
 };
-use sz_model::{AppState, ChainOwner, InputId, InputKind, OutputId};
+use sz_model::{AppState, ChainOwner, InputId, InputKind, InputNode, OutputId};
 use sz_protocol::{ChannelPair, RouteGain, SampleRate};
 
 /// Live meter handle for one input or output node, keyed by the node's id.
@@ -37,7 +38,8 @@ impl NodeMeter {
 /// Live gain control for one connection in the running graph.
 #[derive(Debug)]
 pub struct RouteControl {
-    output: OutputId,
+    /// `None` = the Sound Zero input device.
+    output: Option<OutputId>,
     input: InputId,
     target: RouteTarget,
 }
@@ -45,15 +47,49 @@ pub struct RouteControl {
 impl RouteControl {
     /// Sends the gain `state` asks for to the Audio thread, which ramps to it over ~5 ms.
     pub fn apply(&self, state: &AppState) {
-        if let Some(gain) = state
-            .outputs
-            .iter()
-            .find(|o| o.id == self.output)
-            .and_then(|o| o.route_gain(&self.input))
-        {
+        let gain = match &self.output {
+            Some(id) => state
+                .outputs
+                .iter()
+                .find(|o| &o.id == id)
+                .and_then(|o| state.heard_gain(o, &self.input)),
+            None => sent_gain(state, &self.input),
+        };
+        if let Some(gain) = gain {
             self.target.set(gain.linear());
         }
     }
+}
+
+fn sent_gain(state: &AppState, id: &InputId) -> Option<RouteGain> {
+    let input = state.inputs.iter().find(|i| &i.id == id)?;
+    state.sent_gain(input)
+}
+
+/// What each input adds to the Sound Zero input device, ramping from its level in `previous`.
+fn compile_sends(
+    previous: Option<&AppState>,
+    state: &AppState,
+    routes: &mut Vec<RouteControl>,
+) -> Vec<CompiledSend> {
+    let mut sends = Vec::new();
+    for (idx, input) in state.inputs.iter().enumerate() {
+        let (Some(channels), Some(gain)) = (input.send_channels(), state.sent_gain(input)) else {
+            continue;
+        };
+        let target = gain.linear();
+        let start = previous
+            .and_then(|p| sent_gain(p, &input.id))
+            .map_or(target, RouteGain::linear);
+        let feed = RouteFeed::ramped(idx, start, target);
+        routes.push(RouteControl {
+            output: None,
+            input: input.id.clone(),
+            target: feed.target(),
+        });
+        sends.push(CompiledSend { channels, feed });
+    }
+    sends
 }
 
 /// One node's levels since the previous read.
@@ -109,6 +145,7 @@ pub fn compile_graph_transition(
             source,
             bypassed: inp.bypassed,
             chain,
+            monitor_mode: inp.monitor_mode,
             atomic_meter: meter_for(inp.id.as_str(), channels),
         });
     }
@@ -130,14 +167,17 @@ pub fn compile_graph_transition(
                     .iter()
                     .filter_map(|src| {
                         let idx = state.inputs.iter().position(|i| &i.id == src)?;
-                        let target = out.route_gain(src).unwrap_or(RouteGain::UNITY).linear();
-                        let start = prev_out
-                            .filter(|po| !po.mirror_primary)
-                            .and_then(|po| po.route_gain(src))
+                        let target = state
+                            .heard_gain(out, src)
+                            .unwrap_or(RouteGain::UNITY)
+                            .linear();
+                        let start = previous
+                            .zip(prev_out.filter(|po| !po.mirror_primary))
+                            .and_then(|(p, po)| p.heard_gain(po, src))
                             .map_or(target, RouteGain::linear);
                         let feed = RouteFeed::ramped(idx, start, target);
                         routes.push(RouteControl {
-                            output: out.id.clone(),
+                            output: Some(out.id.clone()),
                             input: src.clone(),
                             target: feed.target(),
                         });
@@ -160,7 +200,8 @@ pub fn compile_graph_transition(
     }
 
     pool.retain_owners(&owners);
-    let graph = CompiledGraph::new(rate, 4096, state.global_bypass, inputs, outputs);
+    let mut graph = CompiledGraph::new(rate, 4096, state.global_bypass, inputs, outputs);
+    graph.sends = compile_sends(previous, state, &mut routes);
     (graph, meters, routes)
 }
 
@@ -168,10 +209,7 @@ pub fn hardware_input_pairs(state: &AppState) -> Vec<ChannelPair> {
     state
         .inputs
         .iter()
-        .filter_map(|i| match i.kind {
-            InputKind::Hardware { channels } => Some(channels),
-            InputKind::System => None,
-        })
+        .filter_map(InputNode::hardware_channels)
         .collect()
 }
 
@@ -201,7 +239,7 @@ pub fn format_controller_error(err: &CoreAudioError) -> String {
             "The selected output could not be recognized. Choose it again."
         }
         CoreAudioError::NoOutputChannels => {
-            "This output has no stereo channels. Choose another output."
+            "This device has no output channels. Choose another output."
         }
         CoreAudioError::CoreAudioStartFailed(-14) => {
             "This output's sample rate or buffer size is not supported."

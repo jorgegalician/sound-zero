@@ -83,7 +83,8 @@ struct PluginSearch: View {
                                     .foregroundStyle(Palette.mut)
                                     .lineLimit(1)
                             }
-                            .padding(.horizontal, 8)
+                            .padding(.leading, 8)
+                            .padding(.trailing, 36)
                             .frame(height: 28)
                             .background(
                                 RoundedRectangle(cornerRadius: 5)
@@ -93,6 +94,18 @@ struct PluginSearch: View {
                         }
                         .buttonStyle(.plain)
                         .onHover { if $0 { highlighted = i } }
+                        .overlay(alignment: .trailing) {
+                            let on = store.isPluginFavorite(item.id)
+                            StarButton(
+                                on: on,
+                                help: on ? "Remove \(item.name) from favorites" : "List \(item.name) first",
+                                label: "Favorite \(item.name)",
+                                accessibilityId: AccessibilityID.pluginStar(item.id)
+                            ) {
+                                store.setPluginFavorite(item.id, favorite: !on)
+                            }
+                            .padding(.trailing, 4)
+                        }
                     }
                 }
             }

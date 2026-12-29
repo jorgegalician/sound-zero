@@ -112,7 +112,12 @@ fn start_live_app(support_dir: PathBuf, sock_path: PathBuf) -> Option<SzApp> {
     let claim = state.consent == sz_model::ConsentState::Granted;
     let mut controller = LiveController::new_with_data_dir(state, claim, support_dir);
     if claim {
+        let loaded = controller.state().clone();
         let _ = controller.tick();
+        // Opening the device can load its preset, and no later tick would notice the difference.
+        if *controller.state() != loaded {
+            ui_sync.pending_save = Some(std::time::Instant::now());
+        }
     }
     ui_sync.revision = 1;
     Some(SzApp {

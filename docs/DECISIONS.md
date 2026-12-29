@@ -296,3 +296,51 @@ configuration request when learned or measured settings differed.
 - **Decision:** `tools/build/create-certificate.sh` makes a self-signed certificate named "Sound Zero" in the login Keychain. `tools/build/identity.sh` chooses the identity for every build: Developer ID Application, then "Sound Zero", then Apple Development. `release.sh` refuses a package that contains an Apple Development signature.
 - **Why:** Apple puts the owner's email address in the name of an Apple Development certificate, and everyone who downloads the app can read it. Ad-hoc signing shows no name, but then the driver could check only an identifier that any program can claim (I8). The driver compares the certificate itself, not who issued it, like a lock that fits one key whoever cut it. A certificate that we make is therefore as strict for I8.
 - **Trade-off:** macOS does not trust the certificate, so the first install on another Mac needs a manual approval, as it did with Apple Development. The certificate has no Team ID, so Sparkle installs an update only over a copy that the package installed, whose files belong to root. Changing the certificate means installing the matching driver and granting macOS permissions again.
+
+## D50. A Bluetooth headset is used whole: its microphone comes with it, and a call plays on it in mono (amends D44)
+- **Status:** Accepted (2026-12-25)
+- **Decision:** When the output the user chose opens and it is a Bluetooth headset, the controller makes the microphone of the same headset (`<address>:input`) the macOS default input. It does this once per connection, so a microphone picked afterwards stays. Choosing another output, or quitting, puts the earlier input back unless the user has changed it. A stand-in output never touches the input. An output with one channel is now playable: the IOProc maps both sides of Main to that channel and halves their sum. Sound Zero still never opens the headset's microphone.
+- **Why:** macOS moves the microphone to a headset only when macOS switches the output, and with Sound Zero as the output it no longer does. The owner spoke into a Sonos Ace while every app recorded the MacBook's microphone, and it worked three seconds after quitting. Opening a headset's microphone also turns its output into one low-rate channel, which Sound Zero refused, so a call jumped to the previous device. It is like a switchboard that took over the earpiece line, left the mouthpiece on another phone, and hung up when the line became a voice line.
+- **Trade-off:** An app that records from the default input now drops the headset to call quality while it records, as it does without Sound Zero. Restarting the app or reconnecting the headset chooses its microphone again, even if another one had been picked. A crash leaves the headset's microphone as the input.
+
+## D51. An input is armed or not, and that belongs to the socket, not to the preset
+- **Status:** Accepted (2026-12-27)
+- **Decision:** Each hardware input has a microphone icon in the Rack, crossed out while the input is off, in place of the slider that never worked. Inputs start armed. An input that is not armed is silent on every output and in the Sound Zero input device (D56), with the same 5 ms fade as a route gain, and the graph is not rebuilt. `AppState.disarmed_inputs` stores the channel pair, not the input, so loading a preset cannot open a microphone that was switched off. Moving the input to another pair takes the choice along, and removing it forgets it. System cannot be disarmed, because Main has a mute.
+- **Why:** The owner's interface has no mute here (D46), and silencing a microphone by dragging every route down is slow. It is like a switch on the wall socket: whatever you plug in stays off until you flip it. Armed is the normal state, so the icon is neutral and not red. It works like a DAW track's arm button, and the code and `szctl` call it that, but the app shows no word: the owner preferred an icon alone, like Main's speaker.
+- **Trade-off:** A preset cannot save "this input starts disarmed". The meter still moves, dimmed, because it shows what arrives and not what is heard.
+
+## D52. A preset can load by itself when audio moves to a device
+- **Status:** Accepted (2026-12-27)
+- **Decision:** Manage presets has a **Loads with** menu per preset, Default included. The controller sends `WorldDeviceOpening` before it opens a device, and the reducer loads the preset assigned to it, so the previous device's plug-ins never play on the new one. The change keeps the selected device (D44). It does not happen when the same device opens again, on the first start, or when the user has just loaded a preset that asked for this device. If the setup it replaces is not saved in any preset, it is kept as **Before device change**, a name that nobody else can use.
+- **Why:** A headphone correction on loudspeakers was the trade-off that D44 left open. It is like a car that moves the seat for whoever holds the key: it must do that before driving off, and must not forget the position it moved from.
+- **Trade-off:** There is one **Before device change**, so a second automatic change overwrites the first. A plug-in that writes its settings differently each time looks unsaved, so the entry can appear although nothing was edited. A stand-in output (D44) also loads its preset.
+
+## D53. "Keep headphones in high quality" moves the Mac's input away from the headset (amends D50)
+- **Status:** Accepted (2026-12-27)
+- **Decision:** A setting, off by default. While it is on and a chosen Bluetooth headset plays, the headset's own microphone is never left as the Mac's input: the controller picks the last other input used, then the built-in one, then a wired one. It listens for changes of the default input, because macOS can choose the headset seconds after it connects. With no other microphone it does nothing. Turning it off brings D50 back at once.
+- **Why:** Bluetooth carries either good stereo or a call. D50 chose the call, which is right for a headset used for meetings and wrong for listening while an app records.
+- **Trade-off:** While it is on, the headset's microphone cannot be picked in System Settings; it is moved away again. An app that opens the headset's microphone by name still drops it to call quality, and Sound Zero cannot prevent that.
+
+## D54. Actions in the Shortcuts app
+- **Status:** Accepted (2026-12-27)
+- **Decision:** The Shortcuts app gets nine actions, and each fails with a reason. `tools/build/app-intents-metadata.sh` writes the list of actions that macOS reads, and stops the build when it differs from the actions in the code. Sound Zero registers no global keyboard shortcuts of its own; the Shortcuts app can give any action a key.
+- **Why:** The actions had been in the code since the first version but never appeared in macOS, because Xcode writes that list and `swift build` does not. It is like a shop with full shelves that is missing from the phone book. Recording our own shortcuts was built and removed: it added a column and a Settings section for something macOS already does.
+- **Trade-off:** The metadata tool comes with Xcode, so building the app needs Xcode and not only the command line tools. Actions find presets, inputs, devices and apps by name, so a rename breaks a saved shortcut, visibly.
+
+## D55. Plug-ins can be starred and renamed, and a slot shows its delay
+- **Status:** Accepted (2026-12-27)
+- **Decision:** A star in the plug-in search lists a plug-in first among equally good matches. **Rename…** in a slot's menu names that slot, and an empty name goes back to the plug-in's own. The name is part of the slot, so presets keep it. A slot shows the delay its plug-in reports, bypassed or not, and nothing when there is none.
+- **Why:** Two copies of one equalizer looked the same, and the header showed only the total delay, not which plug-in caused it.
+- **Trade-off:** The delay is what the plug-in claims, refreshed once a second. Starring does not move a row until the next search, so the list never jumps under the pointer.
+
+## D56. Armed inputs reach other apps through a Sound Zero input device; driver budget 1,650 -> 1,800 (amends D4, D11, D14, D30)
+- **Status:** Accepted (2026-12-27)
+- **Decision:** The driver publishes a second device, an input with 16 channels, also named **Sound Zero**. Each hardware input goes there after its plug-ins, on its own channel numbers and at 0 dB until the user picks other channels, a gain or no connection. Inputs that share a pair are added up. The Matrix shows it as one more column. System audio never goes there. The device appears only while the playing interface carries one of the user's hardware inputs. The app writes into a separate ring in the shared block (protocol 4), labelled with the same clock as the output, and the driver only copies out samples inside the published interval. Inputs also get a monitor mode, so a microphone on one channel can be sent to both.
+- **Why:** A call or a DAW can now use the microphone with its processing. It stays inside the single-clock design, because the input and the output belong to one interface: it is a second window onto the same conveyor belt, not a second belt. System audio stays out because the other side of a call would hear itself. The driver needs about 120 more lines for a second device, and none of them take a lock on the audio path.
+- **Trade-off:** Only inputs of the interface that is playing can be sent; a MacBook microphone while AirPods play would need a second clock. The device offers only the interface's current sample rate. Protocol 4 means the app and the driver must be updated together. An app that records from it gets silence while Sound Zero is not running.
+
+## D57. Settings open in their own window (amends D12, D23)
+- **Status:** Accepted (2026-12-27)
+- **Decision:** The gear and ⌘, open an ordinary titled window, made on first use by `SettingsWindow`. ⌘W and Escape close it, and an unpinned panel hides when it opens. Manage presets stays inside the panel.
+- **Why:** The owner found settings inside the panel strange, and other Mac apps put them in a window. SwiftUI's own `Settings` scene cannot be opened reliably from a menu-bar panel, so the window is made by hand.
+- **Trade-off:** Settings no longer show next to an unpinned panel.

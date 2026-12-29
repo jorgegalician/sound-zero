@@ -5,10 +5,11 @@ use crate::schema::UiCommand;
 use std::path::Path;
 use sz_coreaudio::controller::LiveController;
 use sz_host::scanner::validate_vst3_bundle_path;
+use sz_model::device_preset::REPLACED_PRESET;
 use sz_model::reducer::Event;
 use sz_model::{
-    AppState, AppVolume, ChainPreset, DeviceUid, DomainError, InputId, OutputId, PluginFormat,
-    PluginSlot, PluginSlotStatus,
+    AppState, AppVolume, ChainPreset, DeviceAssignment, DeviceUid, DomainError, InputId, OutputId,
+    PluginFormat, PluginSlot, PluginSlotStatus,
 };
 use sz_protocol::{BufferFrames, ChannelPair};
 
@@ -30,6 +31,16 @@ pub(crate) fn format_domain_error(e: &DomainError) -> String {
         DomainError::UnknownPreset(name) => format!("Preset '{name}' does not exist."),
         DomainError::CannotRemovePrimaryOutput => "Main output cannot be removed.".to_owned(),
         DomainError::CannotRemoveSystemInput => "System input cannot be removed.".to_owned(),
+        DomainError::HardwareInputOnly => {
+            "System audio cannot be armed or sent to the Sound Zero input; only hardware inputs can."
+                .to_owned()
+        }
+        DomainError::SendChannelsOutOfRange(c) => format!(
+            "The Sound Zero input has {} channels, so {}/{} does not exist.",
+            sz_protocol::INPUT_DEVICE_CHANNELS,
+            c.left() + 1,
+            c.right() + 1
+        ),
         DomainError::PrimaryCannotMirror => "Main output cannot mirror itself.".to_owned(),
         DomainError::OutputMirrorsPrimary(id) => format!(
             "Output '{id}' mirrors Main; turn off Mirror main before changing its routes or gains."
@@ -75,6 +86,26 @@ fn output(id: String) -> Result<OutputId, String> {
 
 fn input(id: String) -> Result<InputId, String> {
     InputId::new(id).map_err(err)
+}
+
+/// A name the user may give a preset.
+fn preset_name(raw: &str) -> Result<&str, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Preset name cannot be empty.".to_owned());
+    }
+    if name.eq_ignore_ascii_case("default") {
+        return Err(
+            "Preset name 'Default' is reserved for the empty Main chain; choose another name."
+                .to_owned(),
+        );
+    }
+    if name.eq_ignore_ascii_case(REPLACED_PRESET) {
+        return Err(format!(
+            "Sound Zero overwrites '{REPLACED_PRESET}' itself; choose another name."
+        ));
+    }
+    Ok(name)
 }
 
 /// The events for `cmd`, applied in order. `None` for commands that are not state changes.
@@ -189,6 +220,53 @@ pub(crate) fn events_for(
             input_id: input(input_id)?,
             bypassed,
         }),
+        UiCommand::SetInputArm { input_id, armed } => one(Event::SetInputArmed {
+            input_id: input(input_id)?,
+            armed,
+        }),
+        UiCommand::SetInputSendChannels {
+            input_id,
+            left_channel,
+        } => one(Event::SetInputSendChannels {
+            input_id: input(input_id)?,
+            channels: left_channel.map(pair).transpose()?,
+        }),
+        UiCommand::SetInputSendGain { input_id, gain } => one(Event::SetInputSendGain {
+            input_id: input(input_id)?,
+            gain,
+        }),
+        UiCommand::SetInputMonitorMode { input_id, mode } => one(Event::SetInputMonitorMode {
+            input_id: input(input_id)?,
+            mode,
+        }),
+        UiCommand::RenamePluginSlot {
+            chain,
+            slot_index,
+            nickname,
+        } => one(Event::SetSlotNickname {
+            owner: chain,
+            slot_index,
+            nickname,
+        }),
+        UiCommand::SetPluginFavorite {
+            plugin_id,
+            favorite,
+        } => one(Event::SetPluginFavorite {
+            plugin_id,
+            favorite,
+        }),
+        UiCommand::SetKeepHeadphonesHq { keep } => one(Event::SetKeepHeadphonesHq(keep)),
+        UiCommand::SetDevicePreset {
+            device_uid,
+            device_name,
+            preset,
+        } => one(Event::SetDevicePreset {
+            device_uid: DeviceUid::new(device_uid).map_err(err)?,
+            assignment: preset.map(|preset| DeviceAssignment {
+                preset,
+                device_name,
+            }),
+        }),
         UiCommand::AddPluginSlot {
             chain,
             plugin_id,
@@ -211,6 +289,7 @@ pub(crate) fn events_for(
                 slot: PluginSlot {
                     plugin_id,
                     display_name,
+                    nickname: None,
                     format,
                     status: PluginSlotStatus::Healthy,
                     bundle_path,
@@ -238,16 +317,7 @@ pub(crate) fn events_for(
             to_index,
         }),
         UiCommand::SaveChainPreset { name, .. } => {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                return Err("Preset name cannot be empty.".to_owned());
-            }
-            if trimmed.eq_ignore_ascii_case("default") {
-                return Err(
-                    "Preset name 'Default' is reserved for the empty Main chain; choose another name."
-                        .to_owned(),
-                );
-            }
+            let trimmed = preset_name(&name)?;
             let live = ctrl.snapshot_state_with_live_plugins();
             one(Event::SavePreset(ChainPreset::from_state(trimmed, &live)))
         }
@@ -255,16 +325,7 @@ pub(crate) fn events_for(
             source_name,
             new_name,
         } => {
-            let trimmed = new_name.trim();
-            if trimmed.is_empty() {
-                return Err("New preset name cannot be empty.".to_owned());
-            }
-            if trimmed.eq_ignore_ascii_case("default") {
-                return Err(
-                    "Preset name 'Default' is reserved for the empty Main chain; choose another name."
-                        .to_owned(),
-                );
-            }
+            let trimmed = preset_name(&new_name)?;
             one(Event::DuplicatePreset {
                 source_name,
                 new_name: trimmed.to_owned(),
@@ -273,11 +334,7 @@ pub(crate) fn events_for(
         UiCommand::ApplyChainPreset { name, output_id } => {
             let connected: Vec<DeviceUid> = sz_coreaudio::list_devices()
                 .into_iter()
-                .filter(|d| {
-                    d.output_channels >= 2
-                        || (d.transport == sz_coreaudio::device::transport::Transport::Bluetooth
-                            && d.output_channels == 1)
-                })
+                .filter(|d| d.output_channels > 0)
                 .filter_map(|d| DeviceUid::new(d.uid).ok())
                 .collect();
             one(Event::ApplyPreset {

@@ -76,15 +76,17 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         id="pairs",
         title="Add/remove secondary outputs and hardware inputs, unique pairs, 4-input cap",
         fixture="multichannel-interface-4-pairs",
-        ax_ids=("rackAddOutput", "rackAddInput", "rackRemove", "rackSystemToggle"),
+        ax_ids=("rackAddOutput", "rackAddInput", "rackRemove", "rackSystemToggle", "inputArm", "inputTarget", "inputSendPair"),
         expected="Unique free pairs, 4-hardware-input cap, protected Main & System, no stale routes, System stays last.",
         cli_commands=("outputs", "output", "inputs", "input"),
         checks=(
             ("model-input-limits", ("cargo", "test", "-p", "sz-model", "hardware_input_limits_and_mirror_main")),
+            ("audio-input-arm", ("cargo", "test", "-p", "sz-coreaudio", "a_disarmed_input_fades_out")),
+            ("audio-input-device", ("cargo", "test", "-p", "sz-engine", "inputs_reach_the_input_device")),
             ("szctl-pairs", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_cli")),
             ("ui-cli-bidirectional", ("./tools/verify/gate/test_ui_cli_bidirectional.sh",)),
         ),
-        artifacts=("app/Tests/VisualSnapshots/baselines/long-names.png",),
+        artifacts=("app/Tests/VisualSnapshots/baselines/long-names.png", "app/Tests/VisualSnapshots/baselines/input.png"),
     ),
     JourneySpec(
         id="mirror",
@@ -134,7 +136,7 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         id="chain",
         title="Inline Rack drawer chains, AU/VST3 search, reorder, editor, block & unblock",
         fixture="main-two-plugins-and-blocked",
-        ax_ids=("rackToggle", "chainAdd", "chainSearch", "chainSlot"),
+        ax_ids=("rackToggle", "chainAdd", "chainSearch", "chainSlot", "pluginStar", "slotRename"),
         expected="Single signal drawer + independent System disclosure; AU & VST3 hosting, reorder, safe-mode block/unblock, zero RT alloc.",
         cli_commands=("chain",),
         checks=(
@@ -205,10 +207,11 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         id="manage",
         title="In-place Manage presets: stay open on recall, draft survival, save/duplicate/delete",
         fixture="manage-presets-in-place",
-        ax_ids=("presetsRow", "presetsNewName", "presetsSaveAs", "presetsSaveChanges"),
+        ax_ids=("presetsRow", "presetsNewName", "presetsSaveAs", "presetsSaveChanges", "presetsDevice"),
         expected="Selecting presets applies them in place while retaining Manage presets open, draft name, and focus; rejects empty/Default/duplicate names; duplicate/delete persist.",
-        cli_commands=("preset",),
+        cli_commands=("preset", "device-preset"),
         checks=(
+            ("model-device-preset", ("cargo", "test", "-p", "sz-model", "device_tests")),
             ("app-preset-validation", ("./tools/verify/gate/test_app_policies.sh",)),
             ("szctl-preset-crud", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_presets")),
             ("ui-cli-bidirectional", ("./tools/verify/gate/test_ui_cli_bidirectional.sh",)),
@@ -231,12 +234,13 @@ JOURNEYS: tuple[JourneySpec, ...] = (
     ),
     JourneySpec(
         id="settings",
-        title="In-place Settings: buffer, login, driver, updates, diagnostics, unblock, uninstall, quit",
-        fixture="settings-subpanel",
-        ax_ids=("settingsBuffer", "settingsLogin", "settingsDriver", "settingsUpdates", "settingsExport", "settingsUnblockAll", "settingsUninstall", "settingsQuit"),
+        title="Settings window: buffer, login, driver, updates, diagnostics, unblock, uninstall, quit",
+        fixture="settings-window",
+        ax_ids=("settingsBuffer", "settingsLogin", "settingsHeadphones", "settingsDriver", "settingsUpdates", "settingsExport", "settingsUnblockAll", "settingsUninstall", "settingsQuit"),
         expected="All native settings controls reachable with no Done or I/O & FX shortcuts; uninstall dry-run & package checks pass in isolation.",
-        cli_commands=("buffer", "diagnostics", "quit"),
+        cli_commands=("buffer", "headphones-hq", "diagnostics", "quit"),
         checks=(
+            ("headphone-quality", ("cargo", "test", "-p", "sz-coreaudio", "keeping_quality")),
             ("pkg-and-uninstall-dry-run", ("./tools/verify/gate/test_pkg.sh",)),
             ("visual-settings", ("./tools/verify/gate/test_ui_visual.sh",)),
         ),
@@ -312,8 +316,8 @@ def check_map() -> int:
             if f"AccessibilityID.{aid}" not in all_swift_src:
                 errors.append(f"Journey '{j.id}' AccessibilityID.{aid} is not bound in any SwiftUI view")
 
-    # Verify all 7 reference screen baselines + 2 edge cases exist.
-    for screen in ("rack", "matrix", "main", "speakers", "picker", "presets", "settings", "long-names", "constrained-height"):
+    # Verify all 8 reference screen baselines + 2 edge cases exist.
+    for screen in ("rack", "matrix", "input", "main", "speakers", "picker", "presets", "settings", "long-names", "constrained-height"):
         if not (VISUAL_BASELINES / f"{screen}.png").is_file():
             errors.append(f"Missing native visual baseline: app/Tests/VisualSnapshots/baselines/{screen}.png")
 

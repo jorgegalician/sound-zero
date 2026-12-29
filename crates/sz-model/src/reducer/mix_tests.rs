@@ -1,6 +1,6 @@
-use super::*;
-use crate::PluginSlotStatus;
-use sz_protocol::{MonitorMode, RouteGain};
+use super::{Effect, Event, reduce};
+use crate::{AppState, ChainOwner, DomainError, InputId, OutputId, PluginSlot, PluginSlotStatus};
+use sz_protocol::{ChannelPair, MonitorMode, RouteGain};
 
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -164,6 +164,7 @@ fn route_gain_mute_disconnect_mirror_monitor_and_default_clear() -> Result<(), D
     let slot = PluginSlot {
         plugin_id: "au:eq".to_owned(),
         display_name: "EQ".to_owned(),
+        nickname: None,
         format: crate::PluginFormat::AudioUnit,
         status: PluginSlotStatus::Healthy,
         bundle_path: None,

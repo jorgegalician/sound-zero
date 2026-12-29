@@ -206,9 +206,15 @@ if pressId("sz.header.settings") {
     problems.append("[settings] could not click sz.header.settings")
 }
 
-// Restore Rack & panel visibility
+// Close Settings, and restore Rack & panel visibility. An unpinned panel hides when Settings opens.
+for w in panelWindows() {
+    if let close = attr(w, kAXCloseButtonAttribute), CFGetTypeID(close) == AXUIElementGetTypeID() {
+        press(close as! AXUIElement)
+        pause(0.5)
+    }
+}
 _ = pressId("sz.header.view.rack")
-if !wasOpen { press(item); pause(0.5) }
+if panelWindows().isEmpty == wasOpen { press(item); pause(0.5) }
 
 guard totalChecked > 0 else {
     FileHandle.standardError.write("BLOCKED: no controls reachable through AX\n".data(using: .utf8)!)

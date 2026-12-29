@@ -38,6 +38,14 @@ pub(crate) const ALLOWED_CONTROL_COMMANDS: &[&str] = &[
     "SetAppMuted",
     "SetDeviceVolume",
     "SetDeviceMute",
+    "SetInputArm",
+    "SetInputSendChannels",
+    "SetInputSendGain",
+    "SetInputMonitorMode",
+    "RenamePluginSlot",
+    "SetPluginFavorite",
+    "SetDevicePreset",
+    "SetKeepHeadphonesHq",
     "PersistLiveState",
 ];
 
@@ -76,6 +84,14 @@ pub(crate) fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
             | UiCommand::SetAppMuted { .. }
             | UiCommand::SetDeviceVolume { .. }
             | UiCommand::SetDeviceMute { .. }
+            | UiCommand::SetInputArm { .. }
+            | UiCommand::SetInputSendChannels { .. }
+            | UiCommand::SetInputSendGain { .. }
+            | UiCommand::SetInputMonitorMode { .. }
+            | UiCommand::RenamePluginSlot { .. }
+            | UiCommand::SetPluginFavorite { .. }
+            | UiCommand::SetDevicePreset { .. }
+            | UiCommand::SetKeepHeadphonesHq { .. }
             | UiCommand::PersistLiveState
     )
 }

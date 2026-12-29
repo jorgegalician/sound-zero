@@ -19,13 +19,16 @@
 #define SZ_DEVICE_UID "com.soundzero.device"
 #define SZ_DEVICE_MODEL_UID "com.soundzero.device.model"
 #define SZ_DEVICE_NAME "Sound Zero"
+#define SZ_INPUT_DEVICE_UID "com.soundzero.input" /* what other apps record from (D56) */
 #define SZ_DRIVER_BUNDLE_ID "com.soundzero.driver"
 
 #define SZ_SHARED_MAGIC 0x4F525A53u /* "SZRO" little-endian */
-#define SZ_PROTOCOL_VERSION 3u
+#define SZ_PROTOCOL_VERSION 4u
 
 #define SZ_RING_FRAMES 32768u /* 1 << 15 (~682 ms at 48 kHz) */
 #define SZ_CHANNELS 2u
+#define SZ_INPUT_RING_FRAMES 16384u
+#define SZ_INPUT_CHANNELS 16u
 #define SZ_MAX_CLIENTS 128u /* HAL clients (app audio connections) with per-app level and gain */
 
 #define SZ_MIN_SAMPLE_RATE_HZ 8000u
@@ -73,7 +76,11 @@ typedef struct sz_app_state {
     uint32_t mute_seq;
     uint32_t mute_value;
     uint32_t mute_settable;
-    uint8_t _pad[32];
+    /* `input_ring` holds samples [input_valid_start, input_write_end) on the output timeline. */
+    int64_t input_write_end;
+    int64_t input_valid_start;
+    uint32_t input_active; /* 1 while the app captures hardware inputs: shows the input device */
+    uint8_t _pad[12];
 } sz_app_state_t;
 
 /* Driver-written. */
@@ -124,6 +131,7 @@ typedef struct sz_shared_block {
     sz_driver_state_t driver;
     float ring[SZ_RING_FRAMES * SZ_CHANNELS];
     sz_client_slot_t clients[SZ_MAX_CLIENTS];
+    float input_ring[SZ_INPUT_RING_FRAMES * SZ_INPUT_CHANNELS]; /* app-written, interleaved */
 } sz_shared_block_t;
 
 _Static_assert(sizeof(sz_shared_header_t) == 128, "sz_shared_header_t size mismatch");
@@ -136,7 +144,8 @@ _Static_assert(sizeof(sz_client_slot_t) == 32, "sz_client_slot_t size mismatch")
 _Static_assert(offsetof(sz_shared_block_t, clients) == 384 + (SZ_RING_FRAMES * SZ_CHANNELS * sizeof(float)),
                "clients offset mismatch");
 _Static_assert(sizeof(sz_shared_block_t) ==
-                   384 + (SZ_RING_FRAMES * SZ_CHANNELS * sizeof(float)) + SZ_MAX_CLIENTS * 32,
+                   384 + (SZ_RING_FRAMES * SZ_CHANNELS * sizeof(float)) + SZ_MAX_CLIENTS * 32 +
+                       SZ_INPUT_RING_FRAMES * SZ_INPUT_CHANNELS * sizeof(float),
                "sz_shared_block_t total size mismatch");
 
 typedef enum sz_attach_status {

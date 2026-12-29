@@ -65,6 +65,11 @@ struct ChainWell: View {
                     index: index,
                     count: node.chain.count,
                     slot: slot,
+                    detail: PluginLabelPolicy.detail(
+                        format: slot.format,
+                        delayFrames: store.delayFrames(node.ref, index: index),
+                        sampleRate: store.health.sampleRate
+                    ),
                     chainBypassed: node.bypassed || store.globalBypass,
                     single: single,
                     onToggle: { store.togglePluginBypass(node.ref, index: index) },
@@ -73,6 +78,7 @@ struct ChainWell: View {
                     onMoveDown: { store.movePlugin(node.ref, from: index, to: index + 1) },
                     onRemove: { store.removePlugin(node.ref, index: index) },
                     onUnblock: { store.unblockPlugin(slot.plugin_id) },
+                    onRename: { store.renamePlugin(node.ref, index: index, nickname: $0) },
                     drag: handleDrag(index)
                 )
                 .offset(y: dragIndex == index ? dragOffset : 0)
@@ -147,123 +153,5 @@ struct ChainWell: View {
                     store.movePlugin(node.ref, from: index, to: to)
                 }
             }
-    }
-}
-
-/// The drag handle and arrows are hidden when the chain has a single slot.
-private struct SlotRow<G: Gesture>: View {
-    let ownerId: String
-    let index: Int
-    let count: Int
-    let slot: PluginSlotModel
-    let chainBypassed: Bool
-    let single: Bool
-    let onToggle: () -> Void
-    let onOpen: () -> Void
-    let onMoveUp: () -> Void
-    let onMoveDown: () -> Void
-    let onRemove: () -> Void
-    let onUnblock: () -> Void
-    let drag: G
-    @State private var hover = false
-
-    private var blocked: Bool { slot.status == "BlockedBySafeMode" }
-    private var failed: Bool { slot.status == "Failed" }
-    private var bypassed: Bool { slot.status == "Bypassed" }
-    private var format: String { slot.format == "AudioUnit" ? "AU" : "VST3" }
-
-    var body: some View {
-        HStack(spacing: 7) {
-            if !single {
-                Text("⠿")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Palette.mut)
-                    .frame(width: 16, height: 27)
-                    .contentShape(Rectangle())
-                    .gesture(drag)
-                    .help("Drag to reorder")
-                    .accessibilityHidden(true)
-            }
-
-            if blocked || failed {
-                Text("\(slot.display_name) · \(blocked ? "Blocked" : "Failed")")
-                    .font(SZFont.ui(12, .medium))
-                    .foregroundStyle(Palette.red)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if blocked {
-                    Button("Unblock", action: onUnblock)
-                        .buttonStyle(GhostButtonStyle(height: 24, horizontalPadding: 8))
-                }
-            } else {
-                Button(action: onToggle) {
-                    PowerIcon(size: 13)
-                        .foregroundStyle(bypassed ? Palette.dim : (chainBypassed ? Palette.mut : Palette.tx2))
-                        .frame(width: 24, height: 27)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(bypassed ? "Enable \(slot.display_name)" : "Bypass \(slot.display_name)")
-                .accessibilityLabel("Toggle \(slot.display_name)")
-                .accessibilityAddTraits(.isToggle)
-                .accessibilityValue(bypassed ? "Off" : "On")
-
-                Button(action: onOpen) {
-                    Text(slot.display_name)
-                        .font(SZFont.ui(12.5, .medium))
-                        .strikethrough(bypassed)
-                        .foregroundStyle(bypassed || chainBypassed ? Palette.mut : Palette.tx)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Open editor")
-                .accessibilityLabel("Open \(slot.display_name) editor")
-            }
-
-            Text(format)
-                .font(SZFont.ui(11.5))
-                .foregroundStyle(Palette.mut)
-
-            if !single {
-                Button(action: onMoveUp) {
-                    Text("↑").font(SZFont.ui(12)).frame(width: 22, height: 26)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(index == 0 ? Palette.faint.opacity(0.4) : Palette.tx2)
-                .disabled(index == 0)
-                .accessibilityLabel("Move \(slot.display_name) up")
-
-                Button(action: onMoveDown) {
-                    Text("↓").font(SZFont.ui(12)).frame(width: 22, height: 26)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(index >= count - 1 ? Palette.faint.opacity(0.4) : Palette.tx2)
-                .disabled(index >= count - 1)
-                .accessibilityLabel("Move \(slot.display_name) down")
-            }
-
-            Button(action: onRemove) {
-                Text("×").font(SZFont.ui(13)).frame(width: 22, height: 26)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Palette.tx2)
-            .accessibilityLabel("Remove \(slot.display_name)")
-        }
-        .padding(.horizontal, 8)
-        .frame(minHeight: 34)
-        .background(RoundedRectangle(cornerRadius: 5).fill(hover ? Palette.ctl : Palette.slot))
-        .onHover { hover = $0 }
-        .contextMenu {
-            Button("Open editor", action: onOpen).disabled(blocked || failed)
-            Button(bypassed ? "Enable" : "Bypass", action: onToggle).disabled(blocked || failed)
-            if blocked { Button("Unblock", action: onUnblock) }
-            Divider()
-            Button("Remove", role: .destructive, action: onRemove)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AccessibilityID.chainSlot(ownerId, index))
     }
 }

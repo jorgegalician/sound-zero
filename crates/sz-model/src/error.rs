@@ -14,6 +14,8 @@ pub enum DomainError {
     UnknownPreset(String),
     CannotRemovePrimaryOutput,
     CannotRemoveSystemInput,
+    HardwareInputOnly,
+    SendChannelsOutOfRange(ChannelPair),
     PrimaryCannotMirror,
     OutputMirrorsPrimary(String),
     RouteNotConnected {

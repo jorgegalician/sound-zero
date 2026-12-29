@@ -34,7 +34,9 @@ sz_block_table_t g_blocks = {0};
 _Atomic(double) g_rate = 48000.0;
 _Atomic(uint32_t) g_safety = SZ_DEFAULT_SAFETY_OFFSET_FRAMES;
 _Atomic(uint32_t) g_latency = 0;
-_Atomic(bool) g_hidden = true;
+_Atomic(bool) g_hidden = true, g_input_hidden = true, g_input_rate_pending = false;
+_Atomic(double) g_input_rate = 48000.0;
+_Atomic(uint64_t) g_input_io_count = 0;
 _Atomic(uint32_t) g_zero_period = 4096;
 _Atomic(uint64_t) g_io_count = 0;
 dispatch_semaphore_t g_watch_wake = NULL;
@@ -99,7 +101,7 @@ static uint32_t edge_or_raw32(reader_t *r) {
 static const double kRates[] = {8000.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0};
 
 /* Coverage of the interesting outcomes, so the gate fails if the harness goes vacuous. */
-static uint64_t g_seen_slaved, g_seen_free, g_seen_alive, g_seen_dead, g_seen_attenuated;
+static uint64_t g_seen_slaved, g_seen_free, g_seen_alive, g_seen_dead, g_seen_attenuated, g_seen_recorded;
 
 static sz_shared_block_t *g_block;
 static float *g_io_buf;          /* stereo IO buffer, up to 2 * ring frames */
@@ -139,12 +141,15 @@ static void write_valid_block(reader_t *r, sz_shared_block_t *b, uint64_t now, d
     b->app.mute_value = rd8(r) & 1u;
     b->app.mute_settable = rd8(r) & 1u;
     b->app.reported_latency_frames = 256;
+    b->app.input_valid_start = rd32(r);
+    b->app.input_write_end = b->app.input_valid_start + rd32(r) % SZ_INPUT_RING_FRAMES;
+    b->app.input_active = 1;
     b->app.hardware_sample_rate_bits = sz_f64_to_u64(rate);
 }
 
 /* Overwrites one app-writable field (or a header field, or a client slot) with hostile bits. */
 static void corrupt_one(reader_t *r, sz_shared_block_t *b) {
-    switch (rd8(r) % 24u) {
+    switch (rd8(r) % 27u) {
     case 0: b->app.anchor_seq = edge_or_raw32(r); break;
     case 1: b->app.epoch = edge_or_raw32(r); break;
     case 2: b->app.anchor_sample_bits = edge_or_raw64(r); break;
@@ -178,6 +183,9 @@ static void corrupt_one(reader_t *r, sz_shared_block_t *b) {
     case 20: b->app.mute_seq = edge_or_raw32(r); break;
     case 21: b->app.mute_value = edge_or_raw32(r); break;
     case 22: b->app.mute_settable = edge_or_raw32(r); break;
+    case 23: b->app.input_write_end = (int64_t)edge_or_raw64(r); break;
+    case 24: b->app.input_valid_start = (int64_t)edge_or_raw64(r); break;
+    case 25: b->app.input_active = edge_or_raw32(r); break;
     default: b->app.anchor_seq |= 1u; break; /* writer caught mid-update */
     }
 }
@@ -303,6 +311,8 @@ static void check_ring(sz_shared_block_t *b, reader_t *r) {
     sz_ring_write_mix(b, start, NULL, frames);
 }
 
+#include "fuzz_input_ring.h"
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     setup();
     reader_t r = {data, size};
@@ -329,6 +339,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     check_scalars(b);
     check_client(b, &r);
     check_ring(b, &r);
+    check_input_ring(b, &r);
     return 0;
 }
 
@@ -366,7 +377,7 @@ int main(void) {
         /* a harness that never reaches these paths proves nothing */
         CHECK(g_seen_slaved > 0 && g_seen_free > 0);
         CHECK(g_seen_alive > 0 && g_seen_dead > 0);
-        CHECK(g_seen_attenuated > 0);
+        CHECK(g_seen_attenuated > 0 && g_seen_recorded > 0);
     }
     return 0;
 }

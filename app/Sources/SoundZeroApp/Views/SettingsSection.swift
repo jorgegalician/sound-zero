@@ -3,14 +3,16 @@ import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// In-place Settings subpanel (no Done button, D23).
+/// The content of the Settings window (D57).
 struct SettingsSection: View {
     let store: SoundZeroStore
     let ui: PanelState
+    var onClose: () -> Void = {}
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var note: String?
     @State private var driverBusy = false
 
+    static let width: CGFloat = 560
     private static let buffers: [UInt32] = [32, 64, 128, 256, 512]
 
     var body: some View {
@@ -20,14 +22,6 @@ struct SettingsSection: View {
         let blocked = store.state?.blocked_plugin_ids ?? []
 
         VStack(alignment: .leading, spacing: 0) {
-            Text("Settings")
-                .font(SZFont.ui(13, .semibold))
-                .foregroundStyle(Palette.tx)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .bottom) { Hairline(color: Color(hex: 0x2B2B2B)) }
-                .accessibilityAddTraits(.isHeader)
-
             settingsRow {
                 Text("Buffer")
                     .font(SZFont.ui(13, .semibold))
@@ -68,6 +62,21 @@ struct SettingsSection: View {
                     launchAtLogin.toggle()
                     setLaunchAtLogin(launchAtLogin)
                 }
+                Spacer(minLength: 0)
+            }
+
+            settingsRow {
+                CheckBox(
+                    title: "Keep headphones in high quality",
+                    isOn: store.state?.keep_headphones_hq ?? false,
+                    accessibilityId: AccessibilityID.settingsHeadphones
+                ) {
+                    store.setKeepHeadphonesHq(!(store.state?.keep_headphones_hq ?? false))
+                }
+                Text("Records from another microphone, not the headset’s")
+                    .font(SZFont.ui(12))
+                    .foregroundStyle(Palette.mut)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
 
@@ -134,10 +143,7 @@ struct SettingsSection: View {
                     .disabled(driverBusy)
                     .accessibilityIdentifier(AccessibilityID.settingsUninstall)
                 Spacer(minLength: 8)
-                Button {
-                    store.shutdown()
-                    NSApp.terminate(nil)
-                } label: {
+                Button(action: quit) {
                     HStack(spacing: 8) {
                         Text("Quit Sound Zero")
                         Text("⌘Q").foregroundStyle(Palette.mut)
@@ -149,11 +155,30 @@ struct SettingsSection: View {
             .padding(.top, 10)
             .frame(minHeight: 41)
         }
-        .padding(.top, 14)
+        .padding(.top, 4)
         .padding(.horizontal, 20)
         .padding(.bottom, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(width: Self.width, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Palette.toolBg)
+        .environment(\.colorScheme, .dark)
+        .background { keys }
+    }
+
+    /// A menu-bar app shows no menu to carry these.
+    private var keys: some View {
+        Group {
+            Button("Close", action: onClose).keyboardShortcut("w", modifiers: .command)
+            Button("Close", action: onClose).keyboardShortcut(.cancelAction)
+            Button("Quit Sound Zero", action: quit).keyboardShortcut("q", modifiers: .command)
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
+    private func quit() {
+        store.shutdown()
+        NSApp.terminate(nil)
     }
 
     private func settingsRow(@ViewBuilder _ content: () -> some View) -> some View {

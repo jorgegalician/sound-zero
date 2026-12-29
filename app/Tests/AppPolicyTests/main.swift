@@ -311,7 +311,7 @@ let monoHeadset = btCoreAudioDevice("20-52-1D-09-6A-73:output", "Headset", outCh
 check(!BluetoothAudioPolicy.selectableOutput(monoHeadset, consentGranted: false),
       "setup requires stereo")
 check(BluetoothAudioPolicy.selectableOutput(monoHeadset, consentGranted: true),
-      "a mounted mono headset remains selectable while waiting for stereo")
+      "a mounted mono headset remains selectable during a call")
 check(BluetoothAudioPolicy.matchingConnectedDevice(address: "20-52-1D-09-6A-73", in: [monoHeadset])?.uid == monoHeadset.uid,
       "a mounted mono headset does not need another Bluetooth connection")
 let pendingAirPods = PendingBluetoothConnect(address: "20-52-1D-09-6A-73", name: "Jorge's AirPods Pro", startedAt: t0)
@@ -345,6 +345,55 @@ check(bufferNote(running: 512) == "This device runs at 512 samples", "a declined
 check(bufferNote(running: 64) == "Safety offset 96 frames", "a granted buffer size shows the safety offset")
 check(bufferNote(on: false, running: 0, safety: 0).hasPrefix("Safety offset shows"), "no device size while stopped")
 check(bufferNote(wireless: true, running: 512) == "Set by wireless output", "wireless keeps its own note")
+
+// MARK: Plug-in favorites and delay (D55)
+do {
+    let catalog = [item("Alpha EQ"), item("Beta EQ"), item("EQ One")]
+    func names(_ q: String) -> [String] {
+        PluginSearchPolicy.rank(catalog, query: q, favorites: ["Beta EQ"]).map(\.name)
+    }
+    check(names("") == ["Beta EQ", "Alpha EQ", "EQ One"], "favorites open the list")
+    check(names("eq") == ["EQ One", "Beta EQ", "Alpha EQ"], "a better match still beats a favorite")
+    func detail(_ frames: UInt32) -> String {
+        PluginLabelPolicy.detail(format: "AudioUnit", delayFrames: frames, sampleRate: 48_000)
+    }
+    check(detail(0) == "AU" && detail(64) == "AU · 1.3 ms" && detail(1) == "AU · <0.1 ms", "slot delay")
+}
+
+// MARK: Where an input goes (D56)
+do {
+    func input(_ kind: InputKindModel, _ send: InputSendModel? = nil) -> InputNodeModel {
+        InputNodeModel(id: "in", name: "Mic", kind: kind, chain: [], bypassed: false, send: send)
+    }
+    let mic = input(.hardware(channels: 2))
+    check(mic.sendLeft == 2 && MixTarget.inputDevice.gain(mic) == .unity, "an input passes straight through")
+    check(input(.hardware(channels: 16)).sendLeft == nil, "a pair past the last channel needs choosing")
+    check(input(.hardware(channels: 16), InputSendModel(channels: 4, gain: .unity)).sendLeft == 4, "and can be chosen")
+    check(MixTarget.inputDevice.locked(input(.system)) != nil, "system audio never goes to the input device")
+    check(MixTarget.summary(mic, outputs: []) == "To Sound Zero 3/4", "the row says where it goes")
+    let off = input(.hardware(channels: 2), InputSendModel(channels: nil, gain: nil))
+    check(MixTarget.summary(off, outputs: []) == "Goes nowhere", "a disconnected input says so")
+    let decoded = try? JSONDecoder().decode(InputSendModel.self, from: Data(#"{"channels":null,"gain":null}"#.utf8))
+    check(decoded == InputSendModel(channels: nil, gain: nil), "null gain means not connected")
+}
+
+// MARK: Preset per device (D52)
+do {
+    let assigned = [
+        "a": DeviceAssignmentModel(preset: .saved("Cans"), device_name: "AirPods"),
+        "b": DeviceAssignmentModel(preset: .saved("Cans"), device_name: "Babyface"),
+    ]
+    let choices = DevicePresetPolicy.choices(connected: [("b", "Babyface"), ("c", "Speakers")], assigned: assigned)
+    check(choices.map(\.name) == ["Babyface", "Speakers", "AirPods"], "a device that is away stays in the list")
+    check(DevicePresetPolicy.summary(choices, preset: .saved("Cans")) == "2 devices", "several devices are counted")
+    check(DevicePresetPolicy.summary(choices, preset: .standard) == "No device", "none says so")
+    for json in [#"["Default"]"#, #"[{"Saved":"Cans"}]"#] {
+        let decoded = try? JSONDecoder().decode([DevicePresetModel].self, from: Data(json.utf8))
+        let back = decoded.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
+        check(back == json, "\(json) reads and writes like the engine's")
+    }
+    check(PresetValidationPolicy.validateNewName("before device change", existing: []) != nil, "reserved name")
+}
 
 if failures > 0 {
     print("\(failures) app policy check(s) failed")

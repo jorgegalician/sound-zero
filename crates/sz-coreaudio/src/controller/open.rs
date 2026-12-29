@@ -26,6 +26,19 @@ impl LiveController {
         self.routes = routes;
     }
 
+    /// The preset of the device audio is moving to (D52). It loads before the device opens, so the
+    /// previous device's plug-ins are never heard on this one.
+    pub(super) fn load_device_preset(&mut self, device_uid: &DeviceUid) {
+        if self.state.last_device.as_ref() == Some(device_uid) {
+            return;
+        }
+        self.sync_live_plugin_states();
+        let device_uid = device_uid.clone();
+        if let Ok((next, _)) = reduce(&self.state, Event::WorldDeviceOpening { device_uid }) {
+            self.state = next;
+        }
+    }
+
     pub(super) fn open_device(
         &mut self,
         device_uid: &DeviceUid,
@@ -94,6 +107,11 @@ impl LiveController {
         sess.set_plugin_latency(max);
         if self.claim_output {
             self.health.claim_failed = !sess.claim_system_output(self.restore);
+            // A stand-in output leaves the microphone alone: the headset may be mid-call.
+            if self.state.selected_device_uid.as_ref() == Some(device_uid) {
+                let keep_hq = self.state.keep_headphones_hq;
+                self.headset_mic.follow(device_uid, keep_hq, devices);
+            }
         }
         self.active_uid = Some(device_uid.clone());
         self.last_callbacks = 0;

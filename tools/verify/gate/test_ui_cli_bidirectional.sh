@@ -8,13 +8,10 @@ SRC="$ROOT/app/Sources/SoundZeroApp"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-if [[ ! -f "$ROOT/target/release/libsz_ffi.a" ]]; then
-    cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi
-fi
+# Always build: an old szctl or core left in target/ would be tested instead of this checkout's.
+cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi
+cargo build --manifest-path "$ROOT/Cargo.toml" -p sz-ctl
 SZCTL="$ROOT/target/debug/szctl"
-if [[ ! -x "$SZCTL" ]]; then
-    cargo build --manifest-path "$ROOT/Cargo.toml" -p sz-ctl
-fi
 
 BIN="$WORK/SoundZeroBidirectionalTest"
 swiftc -O \
@@ -25,9 +22,8 @@ swiftc -O \
     -framework AppKit -framework AudioToolbox -framework CoreAudio \
     -framework CoreAudioKit -framework CoreFoundation -framework IOBluetooth -framework Security \
     "$SRC/Platform/InstalledApp.swift" \
-    "$SRC/Store/SoundZeroModels.swift" \
-    "$SRC/Policies/UIPolicies.swift" \
-    "$SRC/Policies/BluetoothPolicies.swift" \
+    "$SRC"/Store/*Models.swift \
+    "$SRC"/Policies/*.swift \
     "$SRC/Platform/BluetoothAudio.swift" \
     "$SRC/Components/Theme.swift" \
     "$SRC/Components/StereoMeter.swift" \

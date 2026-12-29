@@ -99,6 +99,7 @@ fn ffi_plugin_discovery_compile_dsp_action_bypass_and_secondary_isolation_e2e() 
         primary.chain.push(PluginSlot {
             plugin_id: lpf.id.clone(),
             display_name: lpf.name.clone(),
+            nickname: None,
             format: PluginFormat::AudioUnit,
             status: PluginSlotStatus::Healthy,
             bundle_path: if lpf.bundle_path.is_empty() {

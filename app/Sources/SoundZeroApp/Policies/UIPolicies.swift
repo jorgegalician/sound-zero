@@ -18,6 +18,9 @@ enum AccessibilityID {
     static let rackAddApp = "sz.rack.add.app"
     static let appSearch = "sz.apps.search"
     static func appCandidate(_ id: String) -> String { "sz.apps.add.\(id)" }
+    static func inputArm(_ id: String) -> String { "sz.input.\(id).arm" }
+    static func inputTarget(_ id: String, _ target: String) -> String { "sz.input.\(id).to.\(target)" }
+    static func inputSendPair(_ id: String) -> String { "sz.input.\(id).send.pair" }
     static let mainMute = "sz.main.mute"
     static let rackSystemToggle = "sz.rack.system.toggle"
 
@@ -39,6 +42,9 @@ enum AccessibilityID {
     static func chainAdd(_ ownerId: String) -> String { "sz.chain.\(ownerId).add" }
     static func chainSearch(_ ownerId: String) -> String { "sz.chain.\(ownerId).search" }
     static func chainSlot(_ ownerId: String, _ index: Int) -> String { "sz.chain.\(ownerId).slot.\(index)" }
+
+    static func pluginStar(_ pluginId: String) -> String { "sz.plugin.\(pluginId).star" }
+    static func slotRename(_ ownerId: String, _ index: Int) -> String { "sz.chain.\(ownerId).slot.\(index).rename" }
 
     static let matrixDevice = "sz.matrix.device"
     static let matrixMainMute = "sz.matrix.main.mute"
@@ -63,8 +69,11 @@ enum AccessibilityID {
     static let presetsSaveChanges = "sz.presets.savechanges"
     static func presetsRow(_ name: String) -> String { "sz.presets.row.\(name)" }
 
+    static func presetsDevice(_ name: String) -> String { "sz.presets.row.\(name).device" }
+
     static let settingsBuffer = "sz.settings.buffer"
     static let settingsLogin = "sz.settings.login"
+    static let settingsHeadphones = "sz.settings.headphones"
     static let settingsDriver = "sz.settings.driver"
     static let settingsUpdates = "sz.settings.updates"
     static let settingsExport = "sz.settings.export"
@@ -120,6 +129,9 @@ enum EscapePolicy {
 
 /// Preset name validation for Save As (Default is protected; duplicates rejected case-insensitively).
 enum PresetValidationPolicy {
+    /// `sz_model::device_preset::REPLACED_PRESET`: what an automatic preset replaced.
+    static let replacedPreset = "Before device change"
+
     static func validateNewName(_ raw: String, existing: [String]) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -127,6 +139,9 @@ enum PresetValidationPolicy {
         }
         if trimmed.lowercased() == "default" {
             return "Default is a built-in preset. Choose another name."
+        }
+        if trimmed.lowercased() == replacedPreset.lowercased() {
+            return "Sound Zero overwrites “\(replacedPreset)” itself. Choose another name."
         }
         if let taken = existing.first(where: { $0.lowercased() == trimmed.lowercased() }) {
             return "A preset named “\(taken)” already exists. Choose another name."
@@ -151,13 +166,15 @@ enum PresetMatchPolicy {
         a.count == b.count && zip(a, b).allSatisfy { x, y in
             x.plugin_id == y.plugin_id && x.format == y.format
                 && (x.status == "Bypassed") == (y.status == "Bypassed")
+                && x.nickname == y.nickname
         }
     }
 
     private static func sameInputs(_ a: [InputNodeModel], _ b: [InputNodeModel]) -> Bool {
         a.count == b.count && zip(a, b).allSatisfy { x, y in
             x.id == y.id && x.name == y.name && x.kind == y.kind
-                && x.isBypassed == y.isBypassed && sameChain(x.chain, y.chain)
+                && x.isBypassed == y.isBypassed && x.activeSend == y.activeSend
+                && x.activeMonitorMode == y.activeMonitorMode && sameChain(x.chain, y.chain)
         }
     }
 
@@ -202,6 +219,8 @@ enum PresetMatchPolicy {
         }
         guard state.consent == "Granted" else { return true }
         if cfg.selected_device_uid == state.selected_device_uid { return true }
+        // The device that loads this preset by itself is as good as the saved one (D52).
+        if DevicePresetPolicy.assigned(state) == .saved(preset.name) { return true }
         if ignoreMissingDevice, let savedUid = cfg.selected_device_uid,
            !connectedDeviceUids.contains(savedUid) {
             return true
@@ -363,36 +382,5 @@ enum HeaderErrorPolicy {
     static func label(_ error: String) -> String {
         if error.hasPrefix("Settings") { return "Settings problem" }
         return error.lowercased().contains("busy") ? "Driver busy" : "Audio error"
-    }
-}
-
-/// Plug-in search (⌘K) ranking and the Return rule.
-enum PluginSearchPolicy {
-    static func rank(_ catalog: [PluginCatalogItem], query raw: String) -> [PluginCatalogItem] {
-        let q = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return catalog }
-        let ranked = catalog.enumerated().compactMap { i, item -> (Int, Int, PluginCatalogItem)? in
-            let name = item.name.lowercased()
-            if name.hasPrefix(q) { return (0, i, item) }
-            let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            if words.contains(where: { $0.hasPrefix(q) }) { return (1, i, item) }
-            if name.contains(q) || item.vendor.lowercased().contains(q) { return (2, i, item) }
-            return nil
-        }
-        return ranked.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
-    }
-
-    /// What an empty result list means: still scanning, nothing installed, or nothing matching.
-    static func emptyMessage(loading: Bool, installedCount: Int) -> String {
-        if loading { return "Loading plug-ins…" }
-        return installedCount == 0 ? "No plug-ins installed" : "No matching plug-ins"
-    }
-
-    static func pickOnReturn(
-        query: String, usedArrows: Bool, highlighted: Int, resultCount: Int
-    ) -> Int? {
-        let typed = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        guard typed || usedArrows, highlighted >= 0, highlighted < resultCount else { return nil }
-        return highlighted
     }
 }

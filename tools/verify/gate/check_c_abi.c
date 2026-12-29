@@ -34,6 +34,9 @@ int main(void) {
     FIELD(sz_app_state_t, mute_seq);
     FIELD(sz_app_state_t, mute_value);
     FIELD(sz_app_state_t, mute_settable);
+    FIELD(sz_app_state_t, input_write_end);
+    FIELD(sz_app_state_t, input_valid_start);
+    FIELD(sz_app_state_t, input_active);
     FIELD(sz_app_state_t, volume_settable);
     FIELD(sz_app_state_t, reported_latency_frames);
     FIELD(sz_app_state_t, hardware_sample_rate_bits);
@@ -60,6 +63,9 @@ int main(void) {
     CONST("clients_offset", offsetof(sz_shared_block_t, clients));
     CONST("MAX_CLIENTS", SZ_MAX_CLIENTS);
     CONST("client_slot_size", sizeof(sz_client_slot_t));
+    CONST("input_ring_offset", offsetof(sz_shared_block_t, input_ring));
+    CONST("INPUT_CHANNELS", SZ_INPUT_CHANNELS);
+    CONST("INPUT_RING_FRAMES", SZ_INPUT_RING_FRAMES);
     CONST("SHARED_MAGIC", SZ_SHARED_MAGIC);
     CONST("PROTOCOL_VERSION", SZ_PROTOCOL_VERSION);
     CONST("RING_FRAMES", SZ_RING_FRAMES);

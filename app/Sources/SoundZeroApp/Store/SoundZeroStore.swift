@@ -57,6 +57,7 @@ final class SoundZeroStore {
     private(set) var driverInstalled = true
     private(set) var pluginCatalog: [PluginCatalogItem] = []
     private(set) var pluginCatalogLoading = false
+    private(set) var slotLatency: [SlotLatencyModel] = []
     /// The APPS list without its levels (those go to `meters`), so it changes only when an app
     /// starts, stops, or its volume or star changes.
     private(set) var apps: [AppRowModel] = []
@@ -104,7 +105,8 @@ final class SoundZeroStore {
         driverInstalled: Bool = true,
         lastError: String? = nil,
         selectedPreset: String? = nil,
-        pluginCatalog: [PluginCatalogItem] = []
+        pluginCatalog: [PluginCatalogItem] = [],
+        slotLatency: [SlotLatencyModel] = []
     ) {
         self.handle = nil
         self.state = fixtureState
@@ -119,6 +121,7 @@ final class SoundZeroStore {
         self.selectedPreset = selectedPreset
         self.fullPluginCatalog = pluginCatalog
         self.pluginCatalog = pluginCatalog
+        self.slotLatency = slotLatency
         self.meters.ingest(meterSnapshots, apps: apps)
     }
 
@@ -180,7 +183,9 @@ final class SoundZeroStore {
         }
         // Only assign what changed: every @Observable write invalidates dependent views.
         if let newState = payload.state {
-            let externalChange = !isDispatching && state != nil && state != newState
+            // Choosing a device can load that device's preset, even from this app.
+            let externalChange = state != nil && state != newState
+                && (!isDispatching || state?.last_device != newState.last_device)
             state = newState
             if externalChange {
                 syncSelectedPresetForExternalChange(newState)
@@ -196,6 +201,7 @@ final class SoundZeroStore {
         if lastError != payload.last_error { lastError = payload.last_error }
         if driverInstalled != payload.driver_installed { driverInstalled = payload.driver_installed }
         checkPendingBluetoothConnect(now: Date())
+        if slotLatency != payload.slot_latency { slotLatency = payload.slot_latency }
         let newHealth = HealthModel(payload.telemetry)
         let nextBaseline = DropCounterPolicy.nextBaseline(
             total: newHealth.lateCallbacks, baseline: dropCountBaseline
@@ -275,7 +281,9 @@ final class SoundZeroStore {
     var installedPluginCount: Int { fullPluginCatalog.count }
 
     private func applyPluginFilter() {
-        pluginCatalog = PluginSearchPolicy.rank(fullPluginCatalog, query: pluginQuery)
+        pluginCatalog = PluginSearchPolicy.rank(
+            fullPluginCatalog, query: pluginQuery, favorites: Set(state?.favorite_plugins ?? [])
+        )
     }
 
     private nonisolated static func loadPluginCatalog() -> [PluginCatalogItem] {
@@ -313,15 +321,24 @@ final class SoundZeroStore {
     }
 
     var effectiveError: String? {
-        if let error = lastError ?? bluetoothError { return error }
-        guard isConsentGranted, let uid = state?.selected_device_uid, uid != activeDeviceUid,
-              let headset = devices.first(where: { $0.uid == uid }),
-              headset.transport == "bluetooth", headset.output_channels == 1 else { return nil }
-        return "\(headset.name) is in mono. Release its microphone or choose another input. Sound Zero will switch when stereo returns."
+        lastError ?? bluetoothError
     }
 
     var activeDevice: DeviceModel? {
         devices.first(where: { $0.uid == (activeDeviceUid ?? state?.selected_device_uid) })
+    }
+
+    func isInputArmed(_ input: InputNodeModel) -> Bool {
+        guard let left = input.hardwareChannels else { return true }
+        return !(state?.disarmed_inputs?.contains(left) ?? false)
+    }
+
+    func isPluginFavorite(_ pluginId: String) -> Bool {
+        state?.favorite_plugins?.contains(pluginId) ?? false
+    }
+
+    func delayFrames(_ chain: ChainRef, index: Int) -> UInt32 {
+        slotLatency.first { $0.owner_id == chain.id && $0.slot_index == index }?.frames ?? 0
     }
 
     var isConsentGranted: Bool {

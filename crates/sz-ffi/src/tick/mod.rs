@@ -84,6 +84,14 @@ struct AppDto {
     favorite: bool,
 }
 
+/// The delay one plug-in adds, in frames.
+#[derive(Serialize)]
+struct SlotLatencyDto {
+    owner_id: String,
+    slot_index: usize,
+    frames: u32,
+}
+
 #[derive(Serialize)]
 pub(crate) struct TelemetryDto {
     sample_rate: f64,
@@ -184,6 +192,7 @@ struct TickPayload<'a> {
     telemetry: TelemetryDto,
     meters: Vec<MeterDto>,
     apps: Vec<AppDto>,
+    slot_latency: Vec<SlotLatencyDto>,
     recovery_events: Vec<String>,
     last_error: Option<String>,
     driver_installed: bool,
@@ -316,11 +325,11 @@ pub(crate) fn build_tick_json(
     let send_devices = !delta || devices_changed;
     if delta {
         if send_state {
-            if sync
-                .sent_state
-                .as_ref()
-                .is_some_and(|old| old.learned_safety_offsets != state.learned_safety_offsets)
-            {
+            // The controller changed these itself, so no command has saved them.
+            if sync.sent_state.as_ref().is_some_and(|old| {
+                old.learned_safety_offsets != state.learned_safety_offsets
+                    || old.last_device != state.last_device
+            }) {
                 sync.pending_save = Some(Instant::now());
             }
             sync.sent_state = Some(state.clone());
@@ -363,6 +372,7 @@ pub(crate) fn build_tick_json(
                 favorite: a.favorite,
             })
             .collect(),
+        slot_latency: slot_latency_dtos(&snap.slot_latency),
         recovery_events: snap.recovery_events,
         last_error: snap
             .last_error
@@ -372,6 +382,17 @@ pub(crate) fn build_tick_json(
         quit_requested,
     };
     serde_json::to_string(&payload).ok()
+}
+
+fn slot_latency_dtos(slots: &[sz_coreaudio::plugin_pool::SlotLatency]) -> Vec<SlotLatencyDto> {
+    slots
+        .iter()
+        .map(|s| SlotLatencyDto {
+            owner_id: s.owner.as_str().to_owned(),
+            slot_index: s.slot_index,
+            frames: s.frames,
+        })
+        .collect()
 }
 
 #[cfg(test)]

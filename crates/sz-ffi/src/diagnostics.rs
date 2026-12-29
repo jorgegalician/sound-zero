@@ -119,6 +119,7 @@ mod tests {
         let slot = PluginSlot {
             plugin_id: "id".into(),
             display_name: "Compressor".into(),
+            nickname: None,
             format: PluginFormat::AudioUnit,
             status: PluginSlotStatus::Healthy,
             bundle_path: Some("private-path".into()),

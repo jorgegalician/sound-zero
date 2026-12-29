@@ -57,6 +57,7 @@ pub struct CompiledInput {
     pub source: InputSource,
     pub bypassed: bool,
     pub chain: Vec<Box<dyn AudioProcessor>>,
+    pub monitor_mode: MonitorMode,
     pub atomic_meter: Option<Arc<AtomicOutputMeter>>,
 }
 
@@ -78,6 +79,13 @@ pub enum OutputFeed {
     /// The first output's signal after its chain ("Mirror main"). The compiler puts the primary
     /// output first; a first output set to mirror plays silence.
     MirrorFirst,
+}
+
+/// One processed input on its way to the Sound Zero input device (D56).
+#[derive(Debug)]
+pub struct CompiledSend {
+    pub channels: ChannelPair,
+    pub feed: RouteFeed,
 }
 
 pub struct CompiledOutput {
@@ -175,6 +183,7 @@ pub struct CompiledGraph {
     pub global_bypass: bool,
     pub inputs: Vec<CompiledInput>,
     pub outputs: Vec<CompiledOutput>,
+    pub sends: Vec<CompiledSend>,
     gain_step: f32,
     input_bufs: Vec<StereoBuf>,
     levels: Vec<Loudness>,
@@ -203,6 +212,7 @@ impl CompiledGraph {
                 .collect(),
             inputs,
             outputs,
+            sends: Vec::new(),
             mirror: StereoBuf::new(max_block_frames),
             scratch: StereoBuf::new(max_block_frames),
         }
@@ -247,6 +257,7 @@ impl CompiledGraph {
                 r.fill(0.0);
             }
             run_chain_and_sanitize(&mut inp.chain, active && !inp.bypassed, l, r);
+            apply_monitor_mode(inp.monitor_mode, l, r);
             publish_meter(level, inp.atomic_meter.as_ref(), l, r);
         }
 
@@ -305,6 +316,20 @@ impl CompiledGraph {
                         d.copy_from_slice(s);
                     }
                 }
+            }
+        }
+    }
+
+    /// Adds the inputs that `process_block_rt` has just run to the Sound Zero input device's
+    /// channels, which the caller has zeroed (Invariant I2).
+    pub fn render_sends_rt(&mut self, channels: &mut [&mut [f32]]) {
+        for send in &mut self.sends {
+            let Some(buf) = self.input_bufs.get(send.feed.input_index) else {
+                continue;
+            };
+            let left = usize::from(send.channels.left());
+            if let Some([l, r]) = channels.get_mut(left..left + 2) {
+                mix::add_scaled(l, r, &buf.left, &buf.right, &mut send.feed, self.gain_step);
             }
         }
     }

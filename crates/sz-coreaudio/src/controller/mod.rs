@@ -29,6 +29,7 @@ pub struct ControllerSnapshot {
     pub last_error: Option<String>,
     /// Favourites plus apps heard in the last 10 s (read-only snapshots repeat the last tick's).
     pub apps: Vec<apps::AppLevel>,
+    pub slot_latency: Vec<crate::plugin_pool::SlotLatency>,
 }
 
 #[derive(Debug)]
@@ -55,6 +56,7 @@ pub struct LiveController {
     mute_settle: crate::device::volume::MuteSettle,
     apps: apps::AppTracker,
     loudness_until: Option<Instant>,
+    headset_mic: headset_mic::HeadsetMic,
 }
 
 impl LiveController {
@@ -90,6 +92,7 @@ impl LiveController {
             mute_settle: crate::device::volume::MuteSettle::default(),
             apps: apps::AppTracker::default(),
             loudness_until: None,
+            headset_mic: headset_mic::HeadsetMic::default(),
         }
     }
 
@@ -173,6 +176,7 @@ impl LiveController {
         self.last_reconcile_attempt = Some(Instant::now());
         let mut log = Vec::new();
         let devices = list_devices();
+        self.headset_mic.note_devices(&devices);
         let observed = self.observe_world(&devices);
         let actions = reconcile(&self.state, &observed);
         for action in actions {
@@ -180,10 +184,11 @@ impl LiveController {
                 ReconcileAction::OpenHardwareDevice {
                     device_uid,
                     sample_rate,
-                    buffer_frames,
+                    ..
                 } => {
-                    let opened =
-                        self.open_device(&device_uid, sample_rate, buffer_frames, &devices);
+                    self.load_device_preset(&device_uid);
+                    let buffer = self.state.buffer_frames;
+                    let opened = self.open_device(&device_uid, sample_rate, buffer, &devices);
                     self.record_open(&opened);
                     opened?;
                     log.push(format!("opened {}", device_uid.as_str()));
@@ -224,10 +229,11 @@ impl LiveController {
         self.retry
             .note_devices(crate::device::device_list_generation());
         let mut needs_reconcile = self.retry_due(Instant::now(), |uid| {
-            crate::device::output_for_uid(uid).is_ok_and(|(_, channels)| channels >= 2)
+            crate::device::output_for_uid(uid).is_ok_and(|(_, channels)| channels > 0)
         });
 
         self.refresh_latency();
+        self.watch_headset_mic();
         if let Some(ref mut sess) = self.session {
             let flags = sess.take_world_events();
             let t = self.health.totals(sess.telemetry());
@@ -317,11 +323,13 @@ impl LiveController {
             meters,
             recovery_events: events_log,
             last_error: self.error(),
+            slot_latency: self.health.slot_latency.clone(),
         }
     }
 }
 
 pub mod apps;
+mod headset_mic;
 mod health;
 pub mod incidents;
 mod open;

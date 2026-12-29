@@ -76,7 +76,10 @@ pub struct RawAppState {
     pub mute_seq: u32,
     pub mute_value: u32,
     pub mute_settable: u32,
-    pub pad: [u8; 32],
+    pub input_write_end: i64,
+    pub input_valid_start: i64,
+    pub input_active: u32,
+    pub pad: [u8; 12],
 }
 
 impl RawAppState {
@@ -100,7 +103,10 @@ impl RawAppState {
             mute_seq: 0,
             mute_value: 0,
             mute_settable: 0,
-            pad: [0; 32],
+            input_write_end: 0,
+            input_valid_start: 0,
+            input_active: 0,
+            pad: [0; 12],
         }
     }
 }

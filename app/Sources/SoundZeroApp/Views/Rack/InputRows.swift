@@ -33,26 +33,23 @@ struct InputRows: View {
 
     private func row(_ input: InputNodeModel, device: DeviceModel, first: Bool) -> some View {
         let left = input.hardwareChannels ?? 0
-        let chainSummary: String? = input.chain.isEmpty
-            ? nil
-            : input.chain.map(\.display_name).joined(separator: " → ")
+        let armed = store.isInputArmed(input)
         return RackRowShell(
             id: input.id,
             store: store,
             ui: ui,
             meterNodeId: input.id,
-            meterDimmed: store.globalBypass || input.isBypassed,
+            meterDimmed: store.globalBypass || input.isBypassed || !armed,
             name: input.name,
-            subtitle: chainSummary,
+            subtitle: MixTarget.summary(input, outputs: store.state?.outputs ?? []),
             selectOutputOnOpen: false,
             topDivider: !first,
             control: {
-                VolumeSlider(
-                    value: nil,
-                    disabledHelp: "Set \(input.name) gain on \(device.name)",
-                    label: "\(input.name) gain",
-                    onChange: { _ in }
-                )
+                InputSwitch(name: input.name, on: armed, id: input.id) {
+                    store.setInputArmed(inputId: input.id, armed: !armed)
+                }
+                // Lines the glyph up with Main's mute button and the checkboxes above.
+                .padding(.leading, -RowMetrics.muteInset)
             },
             selector: { pairMenu(input, current: left, device: device) },
             add: {
@@ -63,6 +60,18 @@ struct InputRows: View {
                 }
             },
             drawer: {
+                TrayRow {
+                    Text("Sends to").font(SZFont.ui(12)).foregroundStyle(Palette.mut)
+                } content: {
+                    targetsStrip(input)
+                }
+                if input.activeSend.gain != nil {
+                    TrayRow {
+                        Text("Channels").font(SZFont.ui(12)).foregroundStyle(Palette.mut)
+                    } content: {
+                        sendPairMenu(input)
+                    }
+                }
                 TrayRow(alignment: .top) {
                     ChainLabelColumn(
                         ownerId: input.id,
@@ -90,8 +99,61 @@ struct InputRows: View {
                         }
                     )
                 }
+                TrayRow {
+                    Text("Monitor").font(SZFont.ui(12)).foregroundStyle(Palette.mut)
+                } content: {
+                    MonitorModeBar(
+                        outputId: input.id, outputName: input.name, selected: input.activeMonitorMode
+                    ) { store.setInputMonitorMode(inputId: input.id, mode: $0) }
+                }
             }
         )
+    }
+
+    /// The Sound Zero input device, then every output that mixes its own sources.
+    private func targetsStrip(_ input: InputNodeModel) -> some View {
+        let outputs = (store.state?.outputs ?? []).map(MixTarget.output)
+        return FlowWrap(spacing: 6) {
+            ForEach([.inputDevice] + outputs.filter { $0.locked(input) == nil }) { target in
+                let gain = target.gain(input)
+                RouteChip(
+                    name: target.name, gain: gain,
+                    accessibilityId: AccessibilityID.inputTarget(input.id, target.id)
+                ) {
+                    store.setGain(target, inputId: input.id, gain: gain == nil ? .unity : nil)
+                }
+            }
+            Button("Gain…") {
+                ui.openMatrixForOutput(MixTarget.inputDeviceId, preferredSourceId: input.id)
+            }
+            .buttonStyle(GhostButtonStyle(height: 28, horizontalPadding: 10))
+            .accessibilityLabel("Adjust where \(input.name) goes in Matrix")
+            .accessibilityIdentifier(AccessibilityID.rackGainLink(input.id))
+        }
+    }
+
+    /// Inputs may share a pair here; the device adds them up.
+    private func sendPairMenu(_ input: InputNodeModel) -> some View {
+        let current = input.sendLeft
+        let label = current.map { "\($0 + 1)/\($0 + 2)" } ?? "Choose…"
+        return HStack(spacing: 10) {
+            Menu {
+                ForEach(InputSendModel.pairs, id: \.self) { left in
+                    Toggle("\(left + 1)/\(left + 2)", isOn: Binding(
+                        get: { left == current },
+                        set: { _ in store.setInputSendChannels(inputId: input.id, leftChannel: left) }
+                    ))
+                }
+            } label: {
+                DropdownLabel(text: label, width: 108)
+            }
+            .plainMenu()
+            .accessibilityLabel("\(input.name) channels in the Sound Zero input: \(label)")
+            .accessibilityIdentifier(AccessibilityID.inputSendPair(input.id))
+            Text("of the Sound Zero input in other apps")
+                .font(SZFont.ui(12))
+                .foregroundStyle(Palette.mut)
+        }
     }
 
     private var usedLefts: [UInt16] { store.hardwareInputs.compactMap(\.hardwareChannels) }
@@ -140,226 +202,5 @@ struct InputRows: View {
         .plainMenu()
         .accessibilityLabel("\(input.name) channel pair: \(label)")
         .accessibilityIdentifier(AccessibilityID.rackPair(input.id))
-    }
-}
-
-/// System audio row (always last in Rack) with independent app disclosure.
-struct AppsRow: View {
-    let store: SoundZeroStore
-    let ui: PanelState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let system = store.state?.inputs.first(where: { $0.id == "system" })
-        let summary = summaryText
-        VStack(spacing: 0) {
-            HStack(spacing: 15) {
-                StereoMeter(
-                    nodeId: "system",
-                    dimmed: store.globalBypass || (system?.isBypassed ?? false),
-                    label: "System",
-                    feed: store.meters
-                )
-                .frame(width: RowMetrics.meterWidth, height: 32)
-
-                Button(action: toggleApps) {
-                    HStack(spacing: 14) {
-                        Text("System")
-                            .font(SZFont.ui(14, .semibold))
-                            .foregroundStyle(Palette.tx)
-                        Text(summary)
-                            .font(SZFont.ui(12))
-                            .foregroundStyle(Palette.mut)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.trailing, 100)
-                        Group {
-                            if ui.appsExpanded {
-                                ChevronDownGlyph()
-                                    .stroke(style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
-                            } else {
-                                ChevronRightGlyph()
-                                    .stroke(style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
-                            }
-                        }
-                        .frame(width: 14, height: 14)
-                        .foregroundStyle(Palette.mut)
-                        .padding(.trailing, 5)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(ui.appsExpanded ? "Collapse System apps" : "Expand System apps")
-                .accessibilityValue(summary)
-                .accessibilityIdentifier(AccessibilityID.rackSystemToggle)
-                .overlay(alignment: .trailing) {
-                    Button {
-                        ui.searchNodeId = nil
-                        ui.appsExpanded = true
-                        ui.appPickerOpen.toggle()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "plus")
-                            Text("Add app…")
-                        }
-                    }
-                    .buttonStyle(GhostButtonStyle(height: 28, horizontalPadding: 10))
-                    .accessibilityLabel("Add app to favorites")
-                    .accessibilityIdentifier(AccessibilityID.rackAddApp)
-                    .padding(.trailing, 34)
-                }
-            }
-            .padding(.leading, 20)
-            .padding(.trailing, 15)
-            .padding(.vertical, 10)
-            .frame(minHeight: 54)
-            .modifier(RackRowSurface(open: false, toggle: toggleApps))
-            .overlay(alignment: .top) { Hairline(color: Color(hex: 0x343434)) }
-
-            if ui.appsExpanded {
-                VStack(spacing: 2) {
-                    if ui.appPickerOpen {
-                        FavoriteAppPicker(store: store, ui: ui)
-                            .padding(.vertical, 4)
-                            .id(AccessibilityID.appSearch)
-                    }
-                    if store.apps.isEmpty && !ui.appPickerOpen {
-                        Text("Apps playing audio or starred appear here.")
-                            .font(SZFont.ui(12))
-                            .foregroundStyle(Palette.mut)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 6)
-                    } else {
-                        ForEach(store.apps) { app in
-                            AppLine(store: store, app: app)
-                        }
-                    }
-                }
-                .padding(.top, 6)
-                .padding(.bottom, 8)
-                .padding(.leading, 45)
-                .padding(.trailing, 21)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Palette.appsBg)
-                .overlay(alignment: .top) { Hairline(color: Color(hex: 0x2C2C2C)) }
-            }
-        }
-    }
-
-    private func toggleApps() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-            ui.appsExpanded.toggle()
-            ui.appPickerOpen = false
-        }
-    }
-
-    private var summaryText: String {
-        if store.apps.isEmpty { return "No active apps" }
-        if ui.appsExpanded {
-            return store.apps.count == 1 ? "1 app" : "\(store.apps.count) apps"
-        }
-        return store.apps.map(\.name).joined(separator: ", ")
-    }
-}
-
-private struct AppLine: View {
-    let store: SoundZeroStore
-    let app: AppRowModel
-
-    var body: some View {
-        HStack(spacing: 12) {
-            StereoMeter(
-                nodeId: MeterFeed.appKey(app.id),
-                dimmed: store.globalBypass,
-                label: app.name,
-                feed: store.meters
-            )
-            .frame(width: 8, height: 20)
-
-            Image(nsImage: AppIcons.icon(for: app.bundlePath))
-                .resizable()
-                .frame(width: 16, height: 16)
-                .opacity(app.playing ? 1 : 0.45)
-                .help(app.playing ? "Playing" : "Silent")
-                .accessibilityHidden(true)
-
-            Text(app.name)
-                .font(SZFont.ui(13, .medium))
-                .foregroundStyle(app.playing ? Palette.tx : Palette.mut)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            MuteButton(
-                name: app.name,
-                muted: app.muted,
-                accessibilityId: AccessibilityID.appMute(app.id),
-                onToggle: { store.setAppMuted(appId: app.id, muted: $0) }
-            )
-
-            VolumeSlider(
-                value: app.volume,
-                disabledHelp: "",
-                label: "\(app.name) volume",
-                sliderWidth: 186,
-                readoutWidth: 36,
-                accessibilityId: AccessibilityID.appSlider(app.id),
-                muted: app.muted,
-                onChange: { store.setAppVolume(appId: app.id, volume: $0) }
-            )
-
-            Button {
-                store.setAppFavorite(appId: app.id, favorite: !app.favorite)
-            } label: {
-                StarGlyph()
-                    .fill(app.favorite ? Color.white : .clear)
-                    .overlay(
-                        StarGlyph().stroke(app.favorite ? Color.white : Color(hex: 0x999999), lineWidth: 1.3)
-                    )
-                    .frame(width: 15, height: 15)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(app.favorite ? "Remove \(app.name) from favorites" : "Always show \(app.name)")
-            .accessibilityLabel("Always show \(app.name)")
-            .accessibilityAddTraits(.isToggle)
-            .accessibilityValue(app.favorite ? "On" : "Off")
-            .accessibilityIdentifier(AccessibilityID.appStar(app.id))
-        }
-        .frame(minHeight: 36)
-        .accessibilityElement(children: .contain)
-    }
-}
-
-@MainActor
-enum AppIcons {
-    private static var cache: [String: NSImage] = [:]
-
-    static func icon(for bundlePath: String?) -> NSImage {
-        let key = bundlePath ?? ""
-        if let hit = cache[key] { return hit }
-        let image = bundlePath.map { NSWorkspace.shared.icon(forFile: $0) }
-            ?? NSWorkspace.shared.icon(for: .unixExecutable)
-        cache[key] = image
-        return image
-    }
-}
-
-struct StarGlyph: Shape {
-    func path(in r: CGRect) -> Path {
-        let pts: [(CGFloat, CGFloat)] = [
-            (8, 1.8), (9.9, 5.7), (14.2, 6.3), (11.1, 9.3), (11.8, 13.6),
-            (8, 11.6), (4.2, 13.6), (4.9, 9.3), (1.8, 6.3), (6.1, 5.7),
-        ]
-        var p = Path()
-        for (i, (x, y)) in pts.enumerated() {
-            let pt = CGPoint(x: r.minX + x / 16 * r.width, y: r.minY + y / 16 * r.height)
-            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
-        }
-        p.closeSubpath()
-        return p
     }
 }

@@ -66,6 +66,9 @@ fn rust_table() -> BTreeMap<String, String> {
     field!(m, "sz_app_state_t", RawAppState, mute_seq);
     field!(m, "sz_app_state_t", RawAppState, mute_value);
     field!(m, "sz_app_state_t", RawAppState, mute_settable);
+    field!(m, "sz_app_state_t", RawAppState, input_write_end);
+    field!(m, "sz_app_state_t", RawAppState, input_valid_start);
+    field!(m, "sz_app_state_t", RawAppState, input_active);
     field!(m, "sz_app_state_t", RawAppState, volume_settable);
     field!(m, "sz_app_state_t", RawAppState, reported_latency_frames);
     field!(m, "sz_app_state_t", RawAppState, hardware_sample_rate_bits);
@@ -93,11 +96,25 @@ fn rust_table() -> BTreeMap<String, String> {
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, header);
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, app);
     field!(m, "sz_shared_block_t", RawSharedBlockHeader, driver);
-    let consts: [(&str, u64); 16] = [
+    m.extend(rust_consts());
+    m
+}
+
+fn rust_consts() -> BTreeMap<String, String> {
+    [
         ("ring_offset", size_of::<RawSharedBlockHeader>() as u64),
         ("clients_offset", sz_protocol::CLIENTS_OFFSET),
         ("MAX_CLIENTS", u64::from(sz_protocol::MAX_CLIENTS)),
         ("client_slot_size", 32),
+        ("input_ring_offset", sz_protocol::INPUT_RING_OFFSET),
+        (
+            "INPUT_CHANNELS",
+            u64::from(sz_protocol::INPUT_DEVICE_CHANNELS),
+        ),
+        (
+            "INPUT_RING_FRAMES",
+            u64::from(sz_protocol::INPUT_RING_FRAMES),
+        ),
         ("SHARED_MAGIC", u64::from(sz_protocol::SHARED_MAGIC)),
         ("PROTOCOL_VERSION", u64::from(sz_protocol::PROTOCOL_VERSION)),
         (
@@ -134,11 +151,10 @@ fn rust_table() -> BTreeMap<String, String> {
             "MAX_SILENCE_RECOVERY_MS",
             sz_protocol::MAX_SILENCE_RECOVERY_MS,
         ),
-    ];
-    for (k, v) in consts {
-        m.insert(k.to_owned(), v.to_string());
-    }
-    m
+    ]
+    .into_iter()
+    .map(|(k, v): (&str, u64)| (k.to_owned(), v.to_string()))
+    .collect()
 }
 
 fn c_table() -> Result<BTreeMap<String, String>, String> {

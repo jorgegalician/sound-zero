@@ -66,37 +66,8 @@ static void publish_clock_if_due(sz_ca_session_t *s, const AudioTimeStamp *out_t
 }
 
 #include "sz_ca_ring.h"
+#include "sz_ca_inputs.h"
 #include "sz_ca_incidents.h"
-
-static void capture_hardware_inputs(sz_ca_session_t *s, const AudioBufferList *in, uint32_t frames) {
-    for (uint32_t i = 0; i < s->hw_in_count; ++i) {
-        memset(s->hw_l[i], 0, (size_t)frames * sizeof(float));
-        memset(s->hw_r[i], 0, (size_t)frames * sizeof(float));
-        if (!in) continue;
-        const uint32_t ch_l = s->hw_in_lefts[i];
-        if (ch_l < s->in_map_count) {
-            const sz_chan_map_t m = s->in_map[ch_l];
-            if (m.buffer_idx < in->mNumberBuffers && m.stride > 0 && m.channel_in_buf < m.stride &&
-                in->mBuffers[m.buffer_idx].mData &&
-                (uint64_t)in->mBuffers[m.buffer_idx].mDataByteSize >=
-                    (uint64_t)frames * (uint64_t)m.stride * sizeof(float)) {
-                const float *src = (const float *)in->mBuffers[m.buffer_idx].mData;
-                for (uint32_t f = 0; f < frames; ++f) s->hw_l[i][f] = src[f * m.stride + m.channel_in_buf];
-            }
-        }
-        const uint32_t ch_r = ch_l + 1u;
-        if (ch_r < s->in_map_count) {
-            const sz_chan_map_t m = s->in_map[ch_r];
-            if (m.buffer_idx < in->mNumberBuffers && m.stride > 0 && m.channel_in_buf < m.stride &&
-                in->mBuffers[m.buffer_idx].mData &&
-                (uint64_t)in->mBuffers[m.buffer_idx].mDataByteSize >=
-                    (uint64_t)frames * (uint64_t)m.stride * sizeof(float)) {
-                const float *src = (const float *)in->mBuffers[m.buffer_idx].mData;
-                for (uint32_t f = 0; f < frames; ++f) s->hw_r[i][f] = src[f * m.stride + m.channel_in_buf];
-            }
-        }
-    }
-}
 
 static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
                            const AudioTimeStamp *in_time, AudioBufferList *out,
@@ -158,10 +129,18 @@ static OSStatus ca_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
         for (uint32_t c = 0; c < s->out_map_count; ++c) {
             out_ptrs[c] = s->out_planar[c];
         }
+        const uint32_t sends = s->feeds_input_device ? SZ_INPUT_CHANNELS : 0u;
+        float *send_ptrs[SZ_INPUT_CHANNELS];
+        for (uint32_t c = 0; c < sends; ++c) {
+            memset(s->send_planar[c], 0, (size_t)frames * sizeof(float));
+            send_ptrs[c] = s->send_planar[c];
+        }
         s->rt_callback(s->rt_ctx, s->sys_l, s->sys_r, hw_l_ptrs, hw_r_ptrs, s->hw_in_count,
-                       out_ptrs, s->out_map_count, frames);
+                       out_ptrs, s->out_map_count, send_ptrs, sends, frames);
+        if (sends) write_input_ring(s->block, s->send_planar, sample, frames);
     }
     apply_mute_ramp(s, frames);
+    if (s->mono_output) mix_to_mono(s, frames);
 
     for (uint32_t c = 0; c < s->out_map_count; ++c) {
         const sz_chan_map_t m = s->out_map[c];
@@ -220,12 +199,13 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
         return attach_res;
     }
 
-    s->out_map_count = sz_ca_count_stream_channels(
-        dev, kAudioObjectPropertyScopeOutput, s->out_map, SZ_MAX_OUT_CHANNELS);
-    if (s->out_map_count > SZ_MAX_OUT_CHANNELS) s->out_map_count = SZ_MAX_OUT_CHANNELS;
+    sz_ca_map_outputs(s);
     s->in_map_count = sz_ca_count_stream_channels(
         dev, kAudioObjectPropertyScopeInput, s->in_map, SZ_MAX_IN_CHANNELS);
     if (s->in_map_count > SZ_MAX_IN_CHANNELS) s->in_map_count = SZ_MAX_IN_CHANNELS;
+    for (uint32_t i = 0; i < s->hw_in_count; ++i) s->feeds_input_device |= s->hw_in_lefts[i] < s->in_map_count;
+    /* Touch every page now, not on the audio thread. */
+    if (s->feeds_input_device) memset(s->block->input_ring, 0, sizeof(s->block->input_ring));
     if (s->out_map_count < 2) {
         sz_link_detach_block(s);
         free(s);
@@ -315,6 +295,8 @@ int32_t sz_ca_session_start(const char *device_uid, uint32_t requested_buffer_fr
         free(s);
         return -13;
     }
+    /* Without a captured input the device would only record silence, so macOS keeps another one. */
+    atomic_store((_Atomic uint32_t *)&s->block->app.input_active, s->feeds_input_device);
     *out_session = s;
     return 0;
 }

@@ -58,9 +58,7 @@ struct PopoverView: View {
 
     @ViewBuilder private var mainBody: some View {
         let bodyContent = Group {
-            if ui.page == .settings {
-                SettingsSection(store: store, ui: ui)
-            } else if ui.page == .presets {
+            if ui.managingPresets {
                 ManagePresetsView(store: store, ui: ui)
             } else if isNormalMixVisible {
                 if ui.view == .rack {
@@ -101,13 +99,16 @@ struct PopoverView: View {
         let target: String
         if ui.view == .rack, let open = ui.openNodeId, validNodeIds.contains(open) {
             target = open
+        } else if ui.view == .matrix, ui.selectedOutputId == MixTarget.inputDeviceId,
+                  validNodeIds.contains(ui.selectedSourceId) {
+            target = ui.selectedSourceId
         } else if validNodeIds.contains(ui.selectedOutputId) {
             target = ui.selectedOutputId
         } else {
             target = primary.id
         }
         ui.view = .rack
-        ui.page = nil
+        ui.managingPresets = false
         ui.presetPickerOpen = false
         ui.openNodeId = target
         ui.appPickerOpen = false
@@ -160,17 +161,10 @@ private struct HeaderView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("View")
 
-            Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                    ui.openPage(.settings)
-                }
-            } label: {
-                GearGlyph()
-            }
-            .buttonStyle(SquareButtonStyle(size: 29, radius: 6, active: ui.page == .settings))
-            .help("Settings")
+            Button(action: ui.onOpenSettings) { GearGlyph() }
+            .buttonStyle(SquareButtonStyle(size: 29, radius: 6))
+            .help("Settings…")
             .accessibilityLabel("Settings")
-            .accessibilityAddTraits(ui.page == .settings ? .isSelected : [])
             .accessibilityIdentifier(AccessibilityID.headerSettings)
         }
         .padding(.horizontal, 13)
@@ -183,7 +177,7 @@ private struct HeaderView: View {
     private func viewTab<Icon: View>(
         _ target: MixView, title: String, id: String, @ViewBuilder icon: () -> Icon
     ) -> some View {
-        let active = ui.page == nil && ui.view == target
+        let active = !ui.managingPresets && ui.view == target
         return Button {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
                 ui.switchView(target)
@@ -272,7 +266,7 @@ private struct NoticeBand: View {
             band {
                 Text("Install the Sound Zero driver in Settings.").foregroundStyle(Palette.mut)
                 Spacer()
-                Button("Settings") { ui.openPage(.settings) }
+                Button("Settings…") { ui.onOpenSettings() }
                     .buttonStyle(GhostButtonStyle(height: 28))
             }
         } else if store.state != nil && !store.isConsentGranted {

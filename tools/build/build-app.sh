@@ -78,6 +78,7 @@ cp "$ROOT/app/.build/release/SoundZero" "$APP/Contents/MacOS/SoundZero"
 cp "$ROOT/target/release/szctl" "$APP/Contents/MacOS/szctl"
 cp "$ROOT/target/release/sz-vst3-scanner" "$APP/Contents/MacOS/sz-vst3-scanner"
 cp -R "$ROOT/driver/build/SoundZero.driver" "$APP/Contents/Resources/SoundZero.driver"
+"$ROOT/tools/build/app-intents-metadata.sh" "$APP/Contents/Resources"
 # Michroma + Schibsted Grotesk (SIL OFL 1.1, licence texts ship alongside), loaded through
 # ATSApplicationFontsPath.
 cp -R "$ROOT/app/Resources/Fonts" "$APP/Contents/Resources/Fonts"

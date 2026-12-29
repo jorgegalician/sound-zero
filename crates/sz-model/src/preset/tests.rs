@@ -9,6 +9,7 @@ fn slot(id: &str, name: &str, status: PluginSlotStatus) -> PluginSlot {
     PluginSlot {
         plugin_id: id.to_owned(),
         display_name: name.to_owned(),
+        nickname: None,
         format: PluginFormat::AudioUnit,
         status,
         bundle_path: None,

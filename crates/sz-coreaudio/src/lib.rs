@@ -26,6 +26,7 @@ pub const WORLD_EVT_STREAM_CONFIG_CHANGED: u32 = 1 << 4;
 
 const MAX_HW_INPUTS: usize = 4;
 const MAX_OUT_CHANNELS: usize = 32;
+const SEND_CHANNELS: usize = sz_protocol::INPUT_DEVICE_CHANNELS as usize;
 
 type RtProcessFn = unsafe extern "C" fn(
     user_ctx: *mut c_void,
@@ -36,6 +37,8 @@ type RtProcessFn = unsafe extern "C" fn(
     hw_in_count: u32,
     out_channels: *const *mut f32,
     out_channel_count: u32,
+    send_channels: *const *mut f32,
+    send_channel_count: u32,
     frames: u32,
 );
 
@@ -164,6 +167,8 @@ unsafe extern "C" fn rt_process_trampoline(
     hw_in_count: u32,
     out_channels: *const *mut f32,
     out_channel_count: u32,
+    send_channels: *const *mut f32,
+    send_channel_count: u32,
     frames: u32,
 ) {
     if user_ctx.is_null() || sys_left.is_null() || sys_right.is_null() || frames == 0 {
@@ -195,26 +200,43 @@ unsafe extern "C" fn rt_process_trampoline(
     }
 
     let out_n = (out_channel_count as usize).min(MAX_OUT_CHANNELS);
-    let mut out_slices: [&mut [f32]; MAX_OUT_CHANNELS] = core::array::from_fn(|_| &mut [][..]);
-    if out_n > 0 && !out_channels.is_null() {
-        let ptrs = unsafe { slice::from_raw_parts(out_channels, out_n) };
-        for i in 0..out_n {
-            if let (Some(&p), Some(dst)) = (ptrs.get(i), out_slices.get_mut(i))
-                && !p.is_null()
-            {
-                *dst = unsafe { slice::from_raw_parts_mut(p, n) };
-            }
-        }
-    }
+    let mut out_slices: [&mut [f32]; MAX_OUT_CHANNELS] =
+        unsafe { channel_slices(out_channels, out_n, n) };
+    let send_n = (send_channel_count as usize).min(SEND_CHANNELS);
+    let mut send_slices: [&mut [f32]; SEND_CHANNELS] =
+        unsafe { channel_slices(send_channels, send_n, n) };
 
     let graph_buf = unsafe { &*(user_ctx.cast::<TripleBuffer<CompiledGraph>>()) };
     if let (Some(hw_slice), Some(out_slice)) = (hw_pairs.get(..hw_n), out_slices.get_mut(..out_n)) {
         unsafe {
             let _ = graph_buf.with_current_rt(|graph| {
                 graph.process_block_rt(sys_l, sys_r, hw_slice, out_slice);
+                if let Some(sends) = send_slices.get_mut(..send_n) {
+                    graph.render_sends_rt(sends);
+                }
             });
         }
     }
+}
+
+/// # Safety
+/// `channels` is null or holds `count` pointers, each null or to `frames` floats nothing else uses.
+unsafe fn channel_slices<'a, const N: usize>(
+    channels: *const *mut f32,
+    count: usize,
+    frames: usize,
+) -> [&'a mut [f32]; N] {
+    let mut slices: [&mut [f32]; N] = core::array::from_fn(|_| &mut [][..]);
+    if channels.is_null() {
+        return slices;
+    }
+    let ptrs = unsafe { slice::from_raw_parts(channels, count) };
+    for (&p, dst) in ptrs.iter().zip(&mut slices) {
+        if !p.is_null() {
+            *dst = unsafe { slice::from_raw_parts_mut(p, frames) };
+        }
+    }
+    slices
 }
 
 /// `Drop` stops `CoreAudio` IO, restores system output, and detaches from the driver.

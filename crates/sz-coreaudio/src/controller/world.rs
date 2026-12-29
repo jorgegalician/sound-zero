@@ -66,7 +66,9 @@ impl LiveController {
             .state
             .chain(owner)
             .and_then(|c| c.get(slot_index))
-            .map_or("Plug-in", |s| s.display_name.as_str());
+            .map_or("Plug-in", |s| {
+                s.nickname.as_deref().unwrap_or(&s.display_name)
+            });
         self.plugins.open_editor(owner, slot_index, title)
     }
 
@@ -92,6 +94,7 @@ impl LiveController {
             recovery_events: self.health.events.clone(),
             apps: self.apps.current(&self.state),
             last_error: self.error(),
+            slot_latency: self.health.slot_latency.clone(),
         }
     }
 
@@ -113,31 +116,19 @@ impl LiveController {
                     self.state.buffer_frames,
                 )
             }),
+            // A headset whose microphone is open has one output channel, and still plays (D50).
             connected_devices: devices
                 .iter()
-                .filter(|d| d.output_channels >= 2)
+                .filter(|d| d.output_channels > 0)
                 .filter_map(|d| DeviceUid::new(d.uid.clone()).ok())
                 .collect(),
-            last_resort_device: last_resort(&self.state, devices),
+            last_resort_device: last_resort(devices),
         }
     }
 }
 
 /// The output to use when every device the user chose is gone, so audio stays in Sound Zero (D44).
-/// `None` while a chosen headset is connected in mono: it is on a call, and moving that call to the
-/// speakers would play it to the whole room.
-fn last_resort(state: &AppState, devices: &[AudioDeviceInfo]) -> Option<DeviceUid> {
-    let on_a_call = [&state.selected_device_uid, &state.fallback_device_uid]
-        .into_iter()
-        .flatten()
-        .any(|uid| {
-            devices
-                .iter()
-                .any(|d| d.uid == uid.as_str() && d.output_channels == 1)
-        });
-    if on_a_call {
-        return None;
-    }
+fn last_resort(devices: &[AudioDeviceInfo]) -> Option<DeviceUid> {
     devices
         .iter()
         .filter(|d| d.output_channels >= 2)
@@ -219,14 +210,9 @@ mod tests {
     }
 
     #[test]
-    fn last_resort_prefers_built_in_and_never_picks_an_output_nobody_may_hear()
-    -> Result<(), sz_model::DomainError> {
-        let mut state = AppState::initial();
-        state.selected_device_uid = Some(DeviceUid::new("AirPods")?);
-        state.fallback_device_uid = Some(DeviceUid::new("Ace")?);
-        let pick = |devices: &[AudioDeviceInfo]| {
-            last_resort(&state, devices).map(|uid| uid.as_str().to_owned())
-        };
+    fn last_resort_prefers_built_in_and_never_picks_an_output_nobody_may_hear() {
+        let pick =
+            |devices: &[AudioDeviceInfo]| last_resort(devices).map(|uid| uid.as_str().to_owned());
         let mut devices = vec![
             output("Loopback", Transport::Virtual, 2),
             output("Multi-Output", Transport::Aggregate, 2),
@@ -247,10 +233,31 @@ mod tests {
         jack.headphones = true;
         devices.push(jack);
         assert_eq!(pick(&devices).as_deref(), Some("Headphone jack"));
+    }
 
-        // A chosen headset that is still connected, in mono, is on a call.
-        devices.push(output("AirPods", Transport::Bluetooth, 1));
-        assert_eq!(pick(&devices), None);
+    /// A call opens the headset's microphone, which leaves its output one channel.
+    #[test]
+    fn a_call_stays_on_the_chosen_headset() -> Result<(), sz_model::DomainError> {
+        let ace = DeviceUid::new("Ace")?;
+        let mut state = AppState::initial();
+        state.consent = sz_model::ConsentState::Granted;
+        state.selected_device_uid = Some(ace.clone());
+        state.fallback_device_uid = Some(DeviceUid::new("Babyface")?);
+        let ctrl = LiveController::new_with_data_dir(state, false, std::env::temp_dir());
+        let opens = |channels: u32| {
+            let world = ctrl.observe_world(&[
+                output("Babyface", Transport::Usb, 14),
+                output("Ace", Transport::Bluetooth, channels),
+            ]);
+            reconcile(ctrl.state(), &world)
+                .into_iter()
+                .find_map(|a| match a {
+                    ReconcileAction::OpenHardwareDevice { device_uid, .. } => Some(device_uid),
+                    _ => None,
+                })
+        };
+        assert_eq!(opens(1), Some(ace));
+        assert_eq!(opens(0), Some(DeviceUid::new("Babyface")?));
         Ok(())
     }
 }

@@ -19,7 +19,7 @@ Use **Settings → Check for Updates…** to update. Sparkle asks on the second 
 
 ## Upgrading the audio path
 
-Use the combined installer for protocol 3. The app and HAL driver must match. Installing restarts Core Audio and can interrupt playback. The app keeps existing settings. [Audio continuity checks](docs/AUDIO-CONTINUITY.md) explains Bluetooth timing, counters and the listening test.
+Use the combined installer for protocol 4. The app and HAL driver must match. Installing restarts Core Audio and can interrupt playback. The app keeps existing settings. [Audio continuity checks](docs/AUDIO-CONTINUITY.md) explains Bluetooth timing, counters and the listening test.
 
 ## Verification gate
 

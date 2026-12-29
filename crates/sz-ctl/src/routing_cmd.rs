@@ -16,18 +16,16 @@ pub(crate) fn print_usage() {
         "output mirror <id> <on|off>       Toggle Mirror main on a secondary output",
         "output bypass <id> <on|off>       Bypass a single output's plug-in chain",
         "output monitor <id> <mode>        Set listening mode: stereo|mono|left|right|side",
-        "inputs [--json]                   List inputs (System + hardware inputs)",
-        "input add <id> <left_ch> <name>   Add hardware input pair (up to 4)",
-        "input remove <id>                 Remove a hardware input",
-        "input pair <id> <left_ch>         Change hardware input stereo pair",
-        "input bypass <id> <on|off>        Bypass an input's plug-in chain",
         "routes [--json]                   List every input -> output cell (unity|db|muted|disconnected|mirrored)",
         "route connect <out> <in>          Connect source to output at unity (0 dB)",
         "route disconnect <out> <in>       Disconnect source from output",
         "route gain <out> <in> <val>       Set route gain: -60..0 (dB), unity, or mute",
         "volume [0-100]                    Get or set hardware output device volume",
         "buffer [32|64|128|256|512]        Get or set audio buffer size in frames",
-    ] {
+    ]
+    .into_iter()
+    .chain(crate::input_cmd::USAGE)
+    {
         println!("  {line}");
     }
 }
@@ -86,7 +84,7 @@ pub(crate) fn normalized_routes(data: &Value) -> Vec<Value> {
     rows
 }
 
-fn parse_bool_flag(raw: Option<&str>, usage: &str) -> Result<bool, CliError> {
+pub(crate) fn parse_bool_flag(raw: Option<&str>, usage: &str) -> Result<bool, CliError> {
     match raw {
         Some("on" | "true") => Ok(true),
         Some("off" | "false") => Ok(false),
@@ -94,9 +92,46 @@ fn parse_bool_flag(raw: Option<&str>, usage: &str) -> Result<bool, CliError> {
     }
 }
 
-fn parse_u16(raw: Option<&str>, usage: &str) -> Result<u16, CliError> {
+pub(crate) fn parse_u16(raw: Option<&str>, usage: &str) -> Result<u16, CliError> {
     raw.and_then(|s| s.parse::<u16>().ok())
         .ok_or_else(|| CliError::usage(usage))
+}
+
+pub(crate) fn parse_monitor_mode(raw: Option<&str>, usage: &str) -> Result<String, CliError> {
+    raw.map(str::to_ascii_lowercase)
+        .filter(|m| matches!(m.as_str(), "stereo" | "mono" | "left" | "right" | "side"))
+        .ok_or_else(|| CliError::usage(usage))
+}
+
+pub(crate) fn parse_gain(raw: Option<&str>, usage: &str) -> Result<Value, CliError> {
+    let raw = raw.ok_or_else(|| CliError::usage(usage))?;
+    match raw.to_ascii_lowercase().as_str() {
+        "mute" | "muted" => Ok(json!("muted")),
+        "unity" | "0" | "0db" => Ok(json!({"db": 0})),
+        other => {
+            let db: i8 = other
+                .trim_end_matches("db")
+                .parse()
+                .map_err(|_| CliError::usage(usage))?;
+            if !(-60..=0).contains(&db) {
+                return Err(CliError::command(format!(
+                    "Route gain {db} dB is out of range (valid: -60..=0 dB or mute)."
+                )));
+            }
+            Ok(json!({"db": db}))
+        }
+    }
+}
+
+pub(crate) fn print_done(data: &Value, json_mode: bool) -> Result<(), CliError> {
+    if json_mode {
+        return print_json(data);
+    }
+    println!(
+        "OK (revision {})",
+        data.get("revision").and_then(Value::as_u64).unwrap_or(0)
+    );
+    Ok(())
 }
 
 pub(crate) fn cmd_outputs(sock: &Path, json_mode: bool) -> Result<(), CliError> {
@@ -187,11 +222,7 @@ pub(crate) fn cmd_output(sock: &Path, args: &[String], json_mode: bool) -> Resul
         Some("monitor") => {
             let usage = "Usage: szctl output monitor <id> <stereo|mono|left|right|side>";
             let id = args.get(2).ok_or_else(|| CliError::usage(usage))?;
-            let mode = args
-                .get(3)
-                .map(|s| s.to_ascii_lowercase())
-                .filter(|m| matches!(m.as_str(), "stereo" | "mono" | "left" | "right" | "side"))
-                .ok_or_else(|| CliError::usage(usage))?;
+            let mode = parse_monitor_mode(args.get(3).map(String::as_str), usage)?;
             send_command(
                 sock,
                 &json!({"cmd": "SetOutputMonitorMode", "output_id": id, "mode": mode}),
@@ -203,100 +234,7 @@ pub(crate) fn cmd_output(sock: &Path, args: &[String], json_mode: bool) -> Resul
             ));
         }
     };
-    if json_mode {
-        print_json(&data)
-    } else {
-        println!(
-            "OK (revision {})",
-            data.get("revision").and_then(Value::as_u64).unwrap_or(0)
-        );
-        Ok(())
-    }
-}
-
-pub(crate) fn cmd_inputs(sock: &Path, json_mode: bool) -> Result<(), CliError> {
-    let data = send_request(sock, &json!({"op": "status"}))?;
-    let inputs = data
-        .get("state")
-        .and_then(|s| s.get("inputs"))
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    if json_mode {
-        return print_json(&inputs);
-    }
-    for i in inputs.as_array().map_or(&[][..], Vec::as_slice) {
-        let id = i.get("id").and_then(Value::as_str).unwrap_or("?");
-        let name = i.get("name").and_then(Value::as_str).unwrap_or("?");
-        let bypass = i.get("bypassed").and_then(Value::as_bool).unwrap_or(false);
-        let kind = match i.get("kind") {
-            Some(v) if v.as_str() == Some("System") => "System".to_owned(),
-            Some(v) => {
-                let ch = v
-                    .get("Hardware")
-                    .and_then(|h| h.get("channels"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                format!("In {}/{}", ch + 1, ch + 2)
-            }
-            None => "?".to_owned(),
-        };
-        println!("{id:<14} {name:<14} {kind:<8} bypass={bypass}");
-    }
-    Ok(())
-}
-
-pub(crate) fn cmd_input(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
-    let sub = args.get(1).map(String::as_str);
-    let data = match sub {
-        Some("add") => {
-            let usage = "Usage: szctl input add <id> <left_ch> <name>";
-            let id = args.get(2).ok_or_else(|| CliError::usage(usage))?;
-            let left = parse_u16(args.get(3).map(String::as_str), usage)?;
-            let name = args.get(4).ok_or_else(|| CliError::usage(usage))?;
-            send_command(
-                sock,
-                &json!({"cmd": "AddHardwareInput", "id": id, "left_channel": left, "name": name}),
-            )?
-        }
-        Some("remove") => {
-            let id = args
-                .get(2)
-                .ok_or_else(|| CliError::usage("Usage: szctl input remove <id>"))?;
-            send_command(sock, &json!({"cmd": "RemoveInput", "id": id}))?
-        }
-        Some("pair") => {
-            let usage = "Usage: szctl input pair <id> <left_ch>";
-            let id = args.get(2).ok_or_else(|| CliError::usage(usage))?;
-            let left = parse_u16(args.get(3).map(String::as_str), usage)?;
-            send_command(
-                sock,
-                &json!({"cmd": "SetInputChannels", "input_id": id, "left_channel": left}),
-            )?
-        }
-        Some("bypass") => {
-            let usage = "Usage: szctl input bypass <id> <on|off>";
-            let id = args.get(2).ok_or_else(|| CliError::usage(usage))?;
-            let bypassed = parse_bool_flag(args.get(3).map(String::as_str), usage)?;
-            send_command(
-                sock,
-                &json!({"cmd": "SetInputBypass", "input_id": id, "bypassed": bypassed}),
-            )?
-        }
-        _ => {
-            return Err(CliError::usage(
-                "Usage: szctl input <add|remove|pair|bypass> ...",
-            ));
-        }
-    };
-    if json_mode {
-        print_json(&data)
-    } else {
-        println!(
-            "OK (revision {})",
-            data.get("revision").and_then(Value::as_u64).unwrap_or(0)
-        );
-        Ok(())
-    }
+    print_done(&data, json_mode)
 }
 
 pub(crate) fn cmd_routes(sock: &Path, json_mode: bool) -> Result<(), CliError> {
@@ -343,26 +281,7 @@ pub(crate) fn cmd_route(sock: &Path, args: &[String], json_mode: bool) -> Result
             let usage = "Usage: szctl route gain <output_id> <input_id> <-60..0|unity|mute>";
             let oid = args.get(2).ok_or_else(|| CliError::usage(usage))?;
             let iid = args.get(3).ok_or_else(|| CliError::usage(usage))?;
-            let raw = args
-                .get(4)
-                .map(String::as_str)
-                .ok_or_else(|| CliError::usage(usage))?;
-            let gain = match raw.to_ascii_lowercase().as_str() {
-                "mute" | "muted" => json!("muted"),
-                "unity" | "0" | "0db" => json!({"db": 0}),
-                other => {
-                    let db: i8 = other
-                        .trim_end_matches("db")
-                        .parse()
-                        .map_err(|_| CliError::usage(usage))?;
-                    if !(-60..=0).contains(&db) {
-                        return Err(CliError::command(format!(
-                            "Route gain {db} dB is out of range (valid: -60..=0 dB or mute)."
-                        )));
-                    }
-                    json!({"db": db})
-                }
-            };
+            let gain = parse_gain(args.get(4).map(String::as_str), usage)?;
             send_command(
                 sock,
                 &json!({"cmd": "SetRouteGain", "output_id": oid, "input_id": iid, "gain": gain}),
@@ -374,13 +293,5 @@ pub(crate) fn cmd_route(sock: &Path, args: &[String], json_mode: bool) -> Result
             ));
         }
     };
-    if json_mode {
-        print_json(&data)
-    } else {
-        println!(
-            "OK (revision {})",
-            data.get("revision").and_then(Value::as_u64).unwrap_or(0)
-        );
-        Ok(())
-    }
+    print_done(&data, json_mode)
 }

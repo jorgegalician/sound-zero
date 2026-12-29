@@ -271,6 +271,34 @@ void sz_ring_write_mix(sz_shared_block_t *block, int64_t start_sample,
     if (reset) atomic_fetch_add(epoch, 1);
 }
 
+static void read_input_bounds(const sz_shared_block_t *b, int64_t *lo, int64_t *end) {
+    *end = atomic_load((const _Atomic int64_t *)&b->app.input_write_end);
+    *lo = atomic_load((const _Atomic int64_t *)&b->app.input_valid_start);
+}
+
+void sz_ring_read_input(const sz_shared_block_t *block, int64_t start_sample, float *out, uint32_t frames) {
+    memset(out, 0, (size_t)frames * SZ_INPUT_CHANNELS * sizeof(float));
+    if (!block) return;
+    int64_t lo = 0, end = 0;
+    read_input_bounds(block, &lo, &end);
+    for (uint32_t f = 0; f < frames; ++f) {
+        const int64_t s = start_sample + f;
+        if (s < lo || s >= end) continue;
+        const float *src = &block->input_ring[((uint32_t)s & (SZ_INPUT_RING_FRAMES - 1u)) * SZ_INPUT_CHANNELS];
+        for (size_t c = 0; c < SZ_INPUT_CHANNELS; ++c) {
+            const float v = atomic_load_explicit((const _Atomic float *)&src[c], memory_order_relaxed);
+            out[f * SZ_INPUT_CHANNELS + c] = isfinite(v) ? v : 0.0f;
+        }
+    }
+    /* Drop what the app replaced while it was being copied. */
+    atomic_thread_fence(memory_order_acquire);
+    read_input_bounds(block, &lo, &end);
+    for (uint32_t f = 0; f < frames; ++f) {
+        if (start_sample + f < lo || start_sample + f >= end)
+            memset(&out[(size_t)f * SZ_INPUT_CHANNELS], 0, SZ_INPUT_CHANNELS * sizeof(float));
+    }
+}
+
 sz_shared_block_t *sz_block_acquire(sz_block_table_t *tbl, uint32_t *out_slot) {
     for (int tries = 0; tries < 2; ++tries) {
         const uint32_t idx = atomic_load_explicit(&tbl->active, memory_order_acquire) & 1u;

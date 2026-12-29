@@ -28,6 +28,7 @@ pub(super) struct Health {
     pending_tightening: Option<SafetyOffsetTuner>,
     stopped_since: Option<Instant>,
     pub(super) main_latency: u32,
+    pub(super) slot_latency: Vec<crate::plugin_pool::SlotLatency>,
     pub(super) latency_check: Option<Instant>,
 }
 
@@ -164,6 +165,7 @@ impl LiveController {
             let (main, max) = self.plugins.path_latency(&self.state, self.health.channels);
             sess.set_plugin_latency(max);
             self.health.main_latency = main;
+            self.health.slot_latency = self.plugins.slot_latencies();
             if self.claim_output && self.health.claim_failed {
                 self.health.claim_failed = !sess.claim_system_output(self.restore);
             }

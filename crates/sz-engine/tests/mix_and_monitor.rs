@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use sz_engine::meters::AtomicOutputMeter;
 use sz_engine::{
-    CompiledGraph, CompiledInput, CompiledOutput, InputSource, LinearGainProcessor, OutputFeed,
-    RouteFeed,
+    CompiledGraph, CompiledInput, CompiledOutput, CompiledSend, InputSource, LinearGainProcessor,
+    OutputFeed, RouteFeed,
 };
 use sz_protocol::{ChannelPair, MonitorMode, RouteGain, SampleRate};
 
@@ -14,6 +14,7 @@ fn sys_input() -> CompiledInput {
         source: InputSource::System,
         bypassed: false,
         chain: Vec::new(),
+        monitor_mode: MonitorMode::Stereo,
         atomic_meter: None,
     }
 }
@@ -183,4 +184,49 @@ fn monitor_modes_match_dsp_equations_and_mirror_taps_pre_monitor() {
         l[0].abs() < 1e-6 && r[0].abs() < 1e-6,
         "correlated mono cancels in Side even under global bypass"
     );
+}
+
+#[test]
+fn inputs_reach_the_input_device_processed_summed_and_on_their_own_channels() {
+    let input = |idx, gain, monitor_mode| CompiledInput {
+        source: InputSource::Hardware(idx),
+        bypassed: false,
+        chain: vec![Box::new(LinearGainProcessor { gain })],
+        monitor_mode,
+        atomic_meter: None,
+    };
+    let send = |channels, input_index, gain| CompiledSend {
+        channels,
+        feed: RouteFeed::ramped(input_index, gain, gain),
+    };
+    let mut graph = CompiledGraph::new(
+        SampleRate::HZ_48000,
+        64,
+        false,
+        vec![
+            input(0, 0.5, MonitorMode::Left),
+            input(1, 1.0, MonitorMode::Stereo),
+        ],
+        Vec::new(),
+    );
+    graph.sends = vec![
+        send(ChannelPair::PAIR_1_2, 0, 1.0),
+        send(ChannelPair::PAIR_3_4, 1, 0.5),
+        send(ChannelPair::PAIR_1_2, 1, 1.0),
+        send(ChannelPair::PAIR_5_6, 1, 1.0), // past the last channel here: dropped, not wrapped
+    ];
+    let (mic, silent, synth) = ([0.4_f32; 64], [0.0_f32; 64], [0.1_f32; 64]);
+    let mut planar = [[0.0_f32; 64]; 4];
+    let mut channels: Vec<&mut [f32]> = planar.iter_mut().map(|c| &mut c[..]).collect();
+    graph.process_block_rt(
+        &silent,
+        &silent,
+        &[(&mic, &silent), (&synth, &synth)],
+        &mut [],
+    );
+    graph.render_sends_rt(&mut channels);
+    // The microphone on the left side only is on both, at half level, with the synth added.
+    for (channel, want) in planar.iter().zip([0.3, 0.3, 0.05, 0.05]) {
+        assert!(channel.iter().all(|s| (s - want).abs() < 1e-6), "{want}");
+    }
 }

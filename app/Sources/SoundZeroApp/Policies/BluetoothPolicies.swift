@@ -109,7 +109,7 @@ enum BluetoothAudioPolicy {
         }
     }
 
-    // After setup a mounted headset can be selected while the fallback plays.
+    // A headset whose microphone is in use has one output channel and can still be chosen (D50).
     // Initial setup still requires an output that can play stereo immediately.
     static func selectableOutput(_ device: DeviceModel, consentGranted: Bool) -> Bool {
         device.output_channels >= 2 ||

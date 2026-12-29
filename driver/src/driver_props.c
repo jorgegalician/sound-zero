@@ -38,16 +38,16 @@ static OSStatus out_array(sz_prop_out_t out, const void *src, UInt32 elem_size, 
     return kAudioHardwareNoError;
 }
 
-static AudioStreamBasicDescription make_stream_format(Float64 rate) {
+static AudioStreamBasicDescription make_stream_format(Float64 rate, UInt32 channels) {
     AudioStreamBasicDescription f = {0};
     f.mSampleRate = rate;
     f.mFormatID = kAudioFormatLinearPCM;
     f.mFormatFlags =
         kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
-    f.mBytesPerPacket = SZ_CHANNELS * (UInt32)sizeof(float);
+    f.mBytesPerPacket = channels * (UInt32)sizeof(float);
     f.mFramesPerPacket = 1;
-    f.mBytesPerFrame = SZ_CHANNELS * (UInt32)sizeof(float);
-    f.mChannelsPerFrame = SZ_CHANNELS;
+    f.mBytesPerFrame = channels * (UInt32)sizeof(float);
+    f.mChannelsPerFrame = channels;
     f.mBitsPerChannel = 32;
     return f;
 }
@@ -61,15 +61,15 @@ static OSStatus get_plugin_prop(AudioObjectPropertySelector sel, UInt32 qual_siz
     case kAudioObjectPropertyManufacturer: return out_cfstr(out, CFSTR(SZ_DEVICE_NAME));
     case kAudioObjectPropertyOwnedObjects:
     case kAudioPlugInPropertyDeviceList: {
-        AudioObjectID d = SZ_OBJ_DEVICE;
-        return out_array(out, &d, sizeof(d), 1);
+        const AudioObjectID d[2] = {SZ_OBJ_DEVICE, SZ_OBJ_INPUT_DEVICE};
+        return out_array(out, d, sizeof(d[0]), 2);
     }
     case kAudioPlugInPropertyTranslateUIDToDevice: {
         if (qual_size != sizeof(CFStringRef) || !qual) return kAudioHardwareBadPropertySizeError;
         CFStringRef uid = *(const CFStringRef *)qual;
-        AudioObjectID d = (uid && CFStringCompare(uid, CFSTR(SZ_DEVICE_UID), 0) == kCFCompareEqualTo)
-                              ? (AudioObjectID)SZ_OBJ_DEVICE
-                              : kAudioObjectUnknown;
+        AudioObjectID d = kAudioObjectUnknown;
+        if (uid && CFEqual(uid, CFSTR(SZ_DEVICE_UID))) d = SZ_OBJ_DEVICE;
+        if (uid && CFEqual(uid, CFSTR(SZ_INPUT_DEVICE_UID))) d = SZ_OBJ_INPUT_DEVICE;
         return out_bytes(out, &d, sizeof(d));
     }
     case kAudioPlugInPropertyResourceBundle: return out_cfstr(out, CFSTR(""));
@@ -136,7 +136,36 @@ static OSStatus get_device_prop(const AudioObjectPropertyAddress *a, sz_prop_out
     }
 }
 
-static OSStatus get_stream_prop(AudioObjectPropertySelector sel, sz_prop_out_t out) {
+/* The input device: no controls, never the system's alert device, and only the hardware's rate. */
+static OSStatus get_input_device_prop(const AudioObjectPropertyAddress *a, sz_prop_out_t out) {
+    const AudioObjectID dev = SZ_OBJ_INPUT_DEVICE, stream = SZ_OBJ_INPUT_STREAM;
+    const bool input = a->mScope != kAudioObjectPropertyScopeOutput;
+    const Float64 r = atomic_load(&g_input_rate);
+    switch (a->mSelector) {
+    case kAudioObjectPropertyOwnedObjects:
+    case kAudioDevicePropertyStreams: return out_array(out, &stream, sizeof(stream), input ? 1u : 0u);
+    case kAudioObjectPropertyControlList: return out_array(out, NULL, sizeof(AudioObjectID), 0);
+    case kAudioDevicePropertyDeviceUID: return out_cfstr(out, CFSTR(SZ_INPUT_DEVICE_UID));
+    case kAudioDevicePropertyModelUID: return out_cfstr(out, CFSTR(SZ_INPUT_DEVICE_UID ".model"));
+    case kAudioDevicePropertyRelatedDevices: return out_array(out, &dev, sizeof(dev), 1);
+    case kAudioDevicePropertyLatency:
+    case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: return out_u32(out, 0u);
+    case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+        return out_u32(out, input && !atomic_load(&g_input_hidden) ? 1u : 0u);
+    case kAudioDevicePropertyDeviceIsRunning: return out_u32(out, atomic_load(&g_input_io_count) > 0 ? 1u : 0u);
+    case kAudioDevicePropertySafetyOffset: return out_u32(out, input ? SZ_INPUT_SAFETY_FRAMES : 0u);
+    case kAudioDevicePropertyNominalSampleRate: return out_bytes(out, &r, sizeof(r));
+    case kAudioDevicePropertyAvailableNominalSampleRates:
+        return out_array(out, &(AudioValueRange){r, r}, sizeof(AudioValueRange), 1);
+    case kAudioDevicePropertyIsHidden: return out_u32(out, atomic_load(&g_input_hidden) ? 1u : 0u);
+    case kAudioDevicePropertyZeroTimeStampPeriod: return out_u32(out, sz_zero_period_for_rate(r));
+    default: return get_device_prop(a, out);
+    }
+}
+
+static OSStatus get_stream_prop(AudioObjectPropertySelector sel, bool input, sz_prop_out_t out) {
+    const UInt32 channels = input ? SZ_INPUT_CHANNELS : SZ_CHANNELS;
+    const Float64 rate = input ? atomic_load(&g_input_rate) : atomic_load(&g_rate);
     switch (sel) {
     case kAudioObjectPropertyBaseClass: {
         AudioClassID v = kAudioObjectClassID;
@@ -147,7 +176,7 @@ static OSStatus get_stream_prop(AudioObjectPropertySelector sel, sz_prop_out_t o
         return out_bytes(out, &v, sizeof(v));
     }
     case kAudioObjectPropertyOwner: {
-        AudioObjectID v = SZ_OBJ_DEVICE;
+        AudioObjectID v = input ? SZ_OBJ_INPUT_DEVICE : SZ_OBJ_DEVICE;
         return out_bytes(out, &v, sizeof(v));
     }
     case kAudioObjectPropertyOwnedObjects:
@@ -157,26 +186,27 @@ static OSStatus get_stream_prop(AudioObjectPropertySelector sel, sz_prop_out_t o
         UInt32 v = 1;
         return out_bytes(out, &v, sizeof(v));
     }
-    case kAudioStreamPropertyDirection:
-    case kAudioStreamPropertyLatency: {
-        UInt32 v = 0;
-        return out_bytes(out, &v, sizeof(v));
-    }
+    case kAudioStreamPropertyDirection: return out_u32(out, input ? 1u : 0u);
+    case kAudioStreamPropertyLatency: return out_u32(out, 0u);
     case kAudioStreamPropertyTerminalType: {
         UInt32 v = kAudioStreamTerminalTypeLine;
         return out_bytes(out, &v, sizeof(v));
     }
     case kAudioStreamPropertyVirtualFormat:
     case kAudioStreamPropertyPhysicalFormat: {
-        AudioStreamBasicDescription f = make_stream_format(atomic_load(&g_rate));
+        AudioStreamBasicDescription f = make_stream_format(rate, channels);
         return out_bytes(out, &f, sizeof(f));
     }
     case kAudioStreamPropertyAvailableVirtualFormats:
     case kAudioStreamPropertyAvailablePhysicalFormats: {
+        if (input) {
+            const AudioStreamRangedDescription only = {make_stream_format(rate, channels), {rate, rate}};
+            return out_array(out, &only, sizeof(only), 1);
+        }
         AudioStreamRangedDescription f[11];
         for (UInt32 i = 0; i < kSzRateCount; ++i) {
             f[i] = (AudioStreamRangedDescription){
-                make_stream_format(kSzRates[i]),
+                make_stream_format(kSzRates[i], channels),
                 (AudioValueRange){kSzRates[i], kSzRates[i]},
             };
         }
@@ -255,7 +285,9 @@ OSStatus sz_get_property(AudioObjectID obj, const AudioObjectPropertyAddress *a,
                          const void *qual, sz_prop_out_t out) {
     if (obj == SZ_OBJ_PLUGIN) return get_plugin_prop(a->mSelector, qual_size, qual, out);
     if (obj == SZ_OBJ_DEVICE) return get_device_prop(a, out);
-    if (obj == SZ_OBJ_STREAM) return get_stream_prop(a->mSelector, out);
+    if (obj == SZ_OBJ_INPUT_DEVICE) return get_input_device_prop(a, out);
+    if (obj == SZ_OBJ_STREAM || obj == SZ_OBJ_INPUT_STREAM)
+        return get_stream_prop(a->mSelector, obj == SZ_OBJ_INPUT_STREAM, out);
     if (obj == SZ_OBJ_VOLUME) return get_volume_prop(a->mSelector, out);
     if (obj == SZ_OBJ_MUTE) return get_mute_prop(a->mSelector, out);
     return kAudioHardwareBadObjectError;

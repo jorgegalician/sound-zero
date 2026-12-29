@@ -8,8 +8,8 @@ use std::sync::Arc;
 use sz_engine::diag::{DiagEvent, DiagKind, DiagRing};
 use sz_engine::meters::AtomicOutputMeter;
 use sz_engine::{
-    CompiledGraph, CompiledInput, CompiledOutput, InputSource, LinearGainProcessor, OutputFeed,
-    RouteFeed,
+    CompiledGraph, CompiledInput, CompiledOutput, CompiledSend, InputSource, LinearGainProcessor,
+    OutputFeed, RouteFeed,
 };
 use sz_protocol::{ChannelPair, MonitorMode, SampleRate};
 
@@ -55,6 +55,7 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
                 source: InputSource::System,
                 bypassed: false,
                 chain: Vec::new(),
+                monitor_mode: MonitorMode::Stereo,
                 atomic_meter: None,
             },
             // Hardware input 0 runs its own -6 dB chain before any output hears it.
@@ -62,6 +63,7 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
                 source: InputSource::Hardware(0),
                 bypassed: false,
                 chain: vec![Box::new(LinearGainProcessor { gain: 0.5 })],
+                monitor_mode: MonitorMode::Stereo,
                 atomic_meter: Some(Arc::clone(&mic_meter)),
             },
         ],
@@ -96,17 +98,18 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
         ],
     );
 
+    graph.sends = vec![CompiledSend {
+        channels: ChannelPair::PAIR_3_4,
+        feed: RouteFeed::unity(1),
+    }];
+    let mut sent = [[0.0_f32; 64]; 4];
+
     let diag: DiagRing<64> = DiagRing::new();
     let sys_l = [0.4_f32; 64];
     let sys_r = [0.4_f32; 64];
     let hw_l = [0.2_f32; 64];
     let hw_r = [0.2_f32; 64];
-    let mut ch0 = [0.0_f32; 64];
-    let mut ch1 = [0.0_f32; 64];
-    let mut ch2 = [0.0_f32; 64];
-    let mut ch3 = [0.0_f32; 64];
-    let mut ch4 = [0.0_f32; 64];
-    let mut ch5 = [0.0_f32; 64];
+    let mut ch = [[0.0_f32; 64]; 6];
 
     primary_meter.want_loudness(true);
     ALLOC_COUNT.store(0, Ordering::SeqCst);
@@ -116,9 +119,10 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
     for tick in 0..2_250_u64 {
         // Starting and stopping loudness must not allocate either.
         mic_meter.want_loudness(tick.is_multiple_of(100));
-        let mut outs: [&mut [f32]; 6] =
-            [&mut ch0, &mut ch1, &mut ch2, &mut ch3, &mut ch4, &mut ch5];
+        let mut outs = ch.each_mut().map(|c| &mut c[..]);
         graph.process_block_rt(&sys_l, &sys_r, &[(&hw_l, &hw_r)], &mut outs);
+        sent = [[0.0; 64]; 4];
+        graph.render_sends_rt(&mut sent.each_mut().map(|c| &mut c[..]));
         if tick.is_multiple_of(64) {
             diag.push_rt(DiagEvent {
                 kind: DiagKind::RingUnderrun,
@@ -135,11 +139,13 @@ fn audio_callback_meters_hw_inputs_and_diag_ring_perform_zero_heap_allocations()
     );
 
     // Mic input: 0.2 * 0.5 = 0.1. Primary 1/2: (0.4 + 0.1) * 0.5 = 0.25.
-    assert!((ch0[0] - 0.25).abs() < 1e-6);
+    assert!((ch[0][0] - 0.25).abs() < 1e-6);
+    // The Sound Zero input device got the processed mic, on 3/4 only.
+    assert!((sent[2][0] - 0.1).abs() < 1e-6 && sent[0][0].abs() < 1e-6);
     // Secondary analyzer 5/6 got raw system 0.4.
-    assert!((ch4[0] - 0.4).abs() < 1e-6);
+    assert!((ch[4][0] - 0.4).abs() < 1e-6);
     // Mirror 3/4 got Main's post-chain 0.25, then its own x2.
-    assert!((ch2[0] - 0.5).abs() < 1e-6 && (ch3[0] - 0.5).abs() < 1e-6);
+    assert!((ch[2][0] - 0.5).abs() < 1e-6 && (ch[3][0] - 0.5).abs() < 1e-6);
     assert!((mic_meter.take_snapshot().peak_left - 0.1).abs() < 1e-6);
     assert!((mirror_meter.take_snapshot().peak_right - 0.5).abs() < 1e-6);
 

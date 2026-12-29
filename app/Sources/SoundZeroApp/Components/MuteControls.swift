@@ -30,6 +30,31 @@ struct MuteButton: View {
     }
 }
 
+/// Switches a hardware input on or off (D51): a microphone, crossed out while off. Never red,
+/// because an input that is off is an ordinary choice.
+struct InputSwitch: View {
+    let name: String
+    let on: Bool
+    let id: String
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            Image(systemName: on ? "mic.fill" : "mic.slash.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(on ? Palette.tx2 : Palette.faint)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(on ? "Turn \(name) off everywhere" : "Turn \(name) on")
+        .accessibilityLabel("\(name) input")
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityIdentifier(AccessibilityID.inputArm(id))
+    }
+}
+
 /// Main's mute button and volume slider: the output device's own controls (D11, D30). Both are
 /// disabled for audio interfaces, whose level lives on the hardware.
 struct MainVolumeControl: View {

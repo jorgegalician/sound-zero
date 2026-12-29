@@ -17,6 +17,7 @@ use sz_protocol::SampleRate;
 pub type SlotKey = (ChainOwner, usize, String);
 
 mod latency;
+pub use latency::SlotLatency;
 mod vst3_preflight;
 
 #[derive(Debug)]

@@ -3,8 +3,8 @@
 
 use crate::reducer::{Effect, nodes};
 use crate::{
-    AppState, ChainOwner, ChainPreset, ConsentState, DeviceUid, DomainError, OutputId, PluginSlot,
-    PluginSlotStatus, PresetData,
+    AppState, ChainOwner, ChainPreset, ConsentState, DevicePreset, DeviceUid, DomainError,
+    OutputId, PluginSlot, PluginSlotStatus, PresetConfig, PresetData,
 };
 
 pub(crate) fn chain_mut<'a>(
@@ -150,6 +150,41 @@ fn sanitize_chain(slots: &mut [PluginSlot], blocked_plugin_ids: &[String]) {
     }
 }
 
+/// Everything a preset holds except its device.
+pub(crate) fn apply_config(next: &mut AppState, mut cfg: PresetConfig) {
+    for inp in &mut cfg.inputs {
+        sanitize_chain(&mut inp.chain, &next.blocked_plugin_ids);
+        if inp.chain.is_empty() {
+            inp.bypassed = false;
+        }
+    }
+    for out in &mut cfg.outputs {
+        sanitize_chain(&mut out.chain, &next.blocked_plugin_ids);
+        if out.chain.is_empty() {
+            out.bypassed = false;
+        }
+    }
+    next.buffer_frames = cfg.buffer_frames;
+    next.global_bypass = cfg.global_bypass;
+    next.inputs = cfg.inputs;
+    next.outputs = cfg.outputs;
+}
+
+pub(crate) fn set_slot_nickname(
+    next: &mut AppState,
+    effects: &mut Vec<Effect>,
+    owner: &ChainOwner,
+    slot_index: usize,
+    nickname: &str,
+) -> Result<(), DomainError> {
+    if let Some(slot) = chain_mut(next, owner)?.get_mut(slot_index) {
+        let name = nickname.trim();
+        slot.nickname = (!name.is_empty() && name != slot.display_name).then(|| name.to_owned());
+        effects.push(Effect::PersistState);
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_preset(
     next: &mut AppState,
     effects: &mut Vec<Effect>,
@@ -175,30 +210,17 @@ pub(crate) fn apply_preset(
             }
             out.chain = slots;
         }
-        PresetData::Full(mut cfg) => {
-            for inp in &mut cfg.inputs {
-                sanitize_chain(&mut inp.chain, &next.blocked_plugin_ids);
-                if inp.chain.is_empty() {
-                    inp.bypassed = false;
-                }
-            }
-            for out in &mut cfg.outputs {
-                sanitize_chain(&mut out.chain, &next.blocked_plugin_ids);
-                if out.chain.is_empty() {
-                    out.bypassed = false;
-                }
-            }
-
-            next.buffer_frames = cfg.buffer_frames;
-            next.global_bypass = cfg.global_bypass;
-            next.inputs = cfg.inputs;
-            next.outputs = cfg.outputs;
+        PresetData::Full(cfg) => {
+            let saved_device = cfg.selected_device_uid.clone();
+            apply_config(next, cfg);
 
             // Respect Invariant I5: never select a device before consent is granted.
             // If the saved device is disconnected, keep the current device undisturbed.
             if next.consent == ConsentState::Granted
-                && let Some(want_uid) = cfg.selected_device_uid
+                && let Some(want_uid) = saved_device
             {
+                next.awaited_device =
+                    Some(want_uid.clone()).filter(|uid| next.last_device.as_ref() != Some(uid));
                 let is_connected = |uid: &DeviceUid| {
                     connected_devices.is_none_or(|devs| devs.iter().any(|d| d == uid))
                 };
@@ -234,6 +256,8 @@ pub(crate) fn delete_preset(next: &mut AppState, effects: &mut Vec<Effect>, name
     let before = next.presets.len();
     next.presets.retain(|p| p.name != name);
     if next.presets.len() != before {
+        next.device_presets
+            .retain(|_, a| !matches!(&a.preset, DevicePreset::Saved(n) if n == name));
         effects.push(Effect::PersistState);
     }
 }

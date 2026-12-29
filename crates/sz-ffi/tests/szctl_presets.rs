@@ -19,6 +19,7 @@ fn szctl_full_config_presets_roundtrip_and_handle_legacy_and_missing_device() ->
         vec![sz_model::PluginSlot {
             plugin_id: "au:eq".to_owned(),
             display_name: "EQ".to_owned(),
+            nickname: None,
             format: sz_model::PluginFormat::AudioUnit,
             status: sz_model::PluginSlotStatus::Healthy,
             bundle_path: None,

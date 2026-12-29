@@ -75,5 +75,10 @@ struct SoundZeroApp: App {
         Settings {
             EmptyView()
         }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { SoundZeroApp.panel?.showSettings() }.keyboardShortcut(",")
+            }
+        }
     }
 }

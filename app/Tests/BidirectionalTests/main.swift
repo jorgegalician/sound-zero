@@ -177,6 +177,51 @@ enum BidirectionalSuite {
         _ = runJson(bin: szctlBin, sock: sock, ["bypass", "off"])
         store.tick()
 
+        // Input arm (D51) and send (D56), slot names and favorites (D55), device presets (D52) and headphone
+        // quality (D53): set on one side, read on the other.
+        check(store.setInputArmed(inputId: "in-synth", armed: false), "UI disarms an input")
+        store.setInputSendChannels(inputId: "in-synth", leftChannel: 6)
+        store.setGain(.inputDevice, inputId: "in-synth", gain: .db(-6))
+        store.setPluginFavorite("au:room", favorite: true)
+        if let st = runJson(bin: szctlBin, sock: sock, ["state"])?["state"] as? [String: Any] {
+            check((st["disarmed_inputs"] as? [Any])?.count == 1, "CLI observes the disarmed input")
+            let synth = (st["inputs"] as? [[String: Any]])?.first { $0["id"] as? String == "in-synth" }
+            let send = synth?["send"] as? [String: Any]
+            check(send?["channels"] as? Int == 6 && (send?["gain"] as? [String: Int]) == ["db": -6],
+                  "CLI observes the input's send")
+            check(st["favorite_plugins"] as? [String] == ["au:room"], "CLI observes the favorite plug-in")
+        }
+        check(!store.setInputArmed(inputId: "system", armed: false), "System cannot be disarmed")
+        _ = runJson(bin: szctlBin, sock: sock, ["input", "arm", "in-synth", "on"])
+        _ = runJson(bin: szctlBin, sock: sock, ["input", "send", "in-synth", "off"])
+        _ = runJson(bin: szctlBin, sock: sock, ["input", "monitor", "in-synth", "left"])
+        store.tick()
+        check(store.hardwareInputs.allSatisfy(store.isInputArmed), "UI observes CLI arm")
+        let synth = store.hardwareInputs.first { $0.id == "in-synth" }
+        check(synth.map { $0.activeSend.gain == nil && $0.activeMonitorMode == .left } == true,
+              "UI observes CLI send and monitor")
+
+        _ = runJson(bin: szctlBin, sock: sock, ["headphones-hq", "on"])
+        store.tick()
+        check(store.state?.keep_headphones_hq == true, "UI observes CLI headphone quality")
+        _ = runJson(bin: szctlBin, sock: sock, ["headphones-hq", "off"])
+        if let device = store.outputDevices.first {
+            _ = runJson(bin: szctlBin, sock: sock, ["device-preset", device.uid, "Nearfield"])
+            store.tick()
+            check(store.state?.device_presets?[device.uid]
+                == DeviceAssignmentModel(preset: .saved("Nearfield"), device_name: device.name),
+                "UI decodes the preset that the CLI gave a device")
+            let (rc, _, _) = runSzctl(bin: szctlBin, sock: sock, ["device-preset", device.uid, "No such preset"])
+            check(rc == 1, "CLI rejects an unknown preset for a device")
+            store.setDevicePreset(uid: device.uid, name: device.name, preset: .standard)
+            check(store.state?.device_presets?[device.uid]?.preset == .standard, "UI gives a device Default")
+            store.setDevicePreset(uid: device.uid, name: device.name, preset: nil)
+            check(store.state?.device_presets?[device.uid] == nil, "UI clears a device's preset")
+        }
+        let (reservedRc, _, _) = runSzctl(bin: szctlBin, sock: sock, ["preset", "save", "Before device change"])
+        check(reservedRc == 1, "the automatic preset's name is reserved")
+        store.tick()
+
         // Verify wait --field succeeds immediately on matching state.
         let (waitRc, _, waitErr) = runSzctl(bin: szctlBin, sock: sock, ["--json", "wait", "--field", "state.global_bypass", "--equals", "false", "--timeout-ms", "1500"])
         check(waitRc == 0, "szctl wait --field matched: \(waitErr)")

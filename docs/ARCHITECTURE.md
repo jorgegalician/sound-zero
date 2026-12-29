@@ -28,7 +28,12 @@
               └──────────────────────────────────────────────────────────┘
 ```
 
-The version 3 shared block publishes a contiguous valid interval and a ring epoch. The producer invalidates old slots before reuse. The consumer rechecks the interval and epoch after copying atomically and conceals a failed read without waiting. The clock holds a coherent recent anchor across a busy publication and preserves timestamp order within a seed.
+The version 4 shared block publishes a contiguous valid interval and a ring epoch. The producer invalidates old slots before reuse. The consumer rechecks the interval and epoch after copying atomically and conceals a failed read without waiting. The clock holds a coherent recent anchor across a busy publication and preserves timestamp order within a seed.
+
+The block also holds a second ring, from the app to the driver, for the Sound Zero input
+device (D56). `CompiledGraph::render_sends_rt` adds the processed hardware inputs up after the
+outputs, and the callback writes them under the sample numbers of the block being played. The
+driver reads only what lies inside the published interval and checks it again after copying.
 
 The controller chooses the initial virtual safety request once the actual hardware
 block and native safety are known. At 48 kHz on a 32-frame USB output the
@@ -55,7 +60,7 @@ Every boundary is enforced by Cargo workspace dependencies **and** `tools/verify
 | **FFI Bridge** | `crates/sz-ffi` | Narrow `extern "C"` bridge (`include/sound_zero_ffi.h`) + `0600` `control.sock` server | `sz-protocol`, `sz-model`, `sz-engine`, `sz-host`, `sz-coreaudio` |
 | **Engine CLI** | `crates/sz-engine-cli` | `#![forbid(unsafe_code)]` standalone audio & plug-in diagnostic CLI | `sz-protocol`, `sz-model`, `sz-engine`, `sz-host`, `sz-coreaudio` |
 | **Remote CLI** | `crates/sz-ctl` | `#![forbid(unsafe_code)]` pure `control.sock` client (`szctl`, zero audio/driver deps) | none |
-| **HAL Driver** | `driver/` | Minimal C `AudioServerPlugIn` (<= 1,650 LOC, D14, D30), maps shared block, follows interface clock, hides on heartbeat timeout | `driver/include/sz_shared_layout.h` (ABI-verified against `sz-protocol`) |
+| **HAL Driver** | `driver/` | Minimal C `AudioServerPlugIn` (<= 1,800 LOC, D14, D30, D56), maps shared block, follows interface clock, hides on heartbeat timeout | `driver/include/sz_shared_layout.h` (ABI-verified against `sz-protocol`) |
 | **UI & Intents** | `app/` | Native macOS 15+ SwiftUI + `AppIntents` (Shortcuts) + `NSViewRepresentable` plug-in editors | `sz-ffi` C header, and Sparkle in `Platform/AppUpdates.swift` only (D48) |
 
 ## 3. The 7-layer deterministic factory

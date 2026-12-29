@@ -28,6 +28,9 @@ enum {
     SZ_OBJ_STREAM = 3,
     SZ_OBJ_VOLUME = 4,
     SZ_OBJ_MUTE = 5,
+    SZ_OBJ_INPUT_DEVICE = 6, /* the hardware inputs for other apps to record (D56) */
+    SZ_OBJ_INPUT_STREAM = 7,
+    SZ_INPUT_SAFETY_FRAMES = 128, /* the app writes each block before its time; this absorbs a late one */
     SZ_CHANGE_RATE = 0,
     SZ_CHANGE_SAFETY = 1,
 };
@@ -73,6 +76,8 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
                                                     double ticks_per_sec);
 void sz_clock_reanchor(sz_clock_state_t *clock_state, uint64_t now_ticks);
 void sz_ring_write_mix(sz_shared_block_t *block, int64_t start_sample, const float *interleaved_stereo, uint32_t frames);
+/* Fills `out` (SZ_INPUT_CHANNELS interleaved) with silence wherever the app has no valid audio. */
+void sz_ring_read_input(const sz_shared_block_t *block, int64_t start_sample, float *out, uint32_t frames);
 
 /* Per-app gain & peaks for one HAL client's interleaved stereo buffer (IO thread, lock-free).
  * The gain (clamped to 0..1, so a client is never amplified) applies only while the app set it
@@ -104,7 +109,10 @@ extern _Atomic(double) g_rate;
 extern _Atomic(uint32_t) g_safety;
 extern _Atomic(bool) g_safety_pending;
 extern _Atomic(uint32_t) g_latency;
-extern _Atomic(bool) g_hidden;
+extern _Atomic(bool) g_hidden, g_input_hidden;
+extern _Atomic(double) g_input_rate; /* follows g_rate in its own configuration change */
+extern _Atomic(bool) g_input_rate_pending;
+extern _Atomic(uint64_t) g_input_io_count;
 extern _Atomic(uint32_t) g_zero_period;
 extern _Atomic(uint64_t) g_io_count;
 extern dispatch_semaphore_t g_watch_wake;

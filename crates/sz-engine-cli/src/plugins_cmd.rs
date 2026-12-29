@@ -203,6 +203,7 @@ pub(crate) fn resolve_slot_by_query(spec: &str) -> Result<PluginSlot, String> {
     Ok(PluginSlot {
         plugin_id: chosen.id.clone(),
         display_name: chosen.name.clone(),
+        nickname: None,
         format: match chosen.format {
             HostFormat::AudioUnit => PluginFormat::AudioUnit,
             HostFormat::Vst3 => PluginFormat::Vst3,

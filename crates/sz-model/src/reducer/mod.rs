@@ -1,154 +1,14 @@
 //! Deterministic state reducer: `(AppState, Event) -> Result<(AppState, Vec<Effect>), DomainError>`.
 //! Thread: Main thread (pure function).
 
+mod device_ops;
+mod event;
 mod nodes;
 mod ops;
 
-use crate::{
-    AppState, AppVolume, ChainOwner, ChainPreset, ConsentState, DeviceUid, DomainError, InputId,
-    OutputId, PluginSlot,
-};
-use serde::{Deserialize, Serialize};
-use sz_protocol::{BufferFrames, ChannelPair, MonitorMode, RouteGain, SampleRate};
+pub use event::{Effect, Event};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Event {
-    GrantSystemAudioConsent {
-        device_uid: DeviceUid,
-    },
-    SelectDevice {
-        device_uid: DeviceUid,
-    },
-    SetSampleRate(SampleRate),
-    SetBufferFrames(BufferFrames),
-    SetGlobalBypass(bool),
-    SetOutputBypass {
-        output_id: OutputId,
-        bypassed: bool,
-    },
-    AddHardwareInput {
-        id: InputId,
-        name: String,
-        channels: ChannelPair,
-    },
-    RemoveInput {
-        id: InputId,
-    },
-    SetInputChannels {
-        input_id: InputId,
-        channels: ChannelPair,
-    },
-    SetInputBypass {
-        input_id: InputId,
-        bypassed: bool,
-    },
-    AddSecondaryOutput {
-        id: OutputId,
-        name: String,
-        channels: ChannelPair,
-        sources: Vec<InputId>,
-        mirror_primary: bool,
-    },
-    SetOutputMirror {
-        output_id: OutputId,
-        mirror_primary: bool,
-    },
-    RemoveSecondaryOutput {
-        id: OutputId,
-    },
-    SetOutputChannels {
-        output_id: OutputId,
-        channels: ChannelPair,
-    },
-    SetOutputSource {
-        output_id: OutputId,
-        input_id: InputId,
-        enabled: bool,
-    },
-    SetRouteGain {
-        output_id: OutputId,
-        input_id: InputId,
-        gain: RouteGain,
-    },
-    SetOutputMonitorMode {
-        output_id: OutputId,
-        mode: MonitorMode,
-    },
-    ClearOutputChain {
-        output_id: OutputId,
-    },
-    SavePreset(ChainPreset),
-    DeletePreset {
-        name: String,
-    },
-    DuplicatePreset {
-        source_name: String,
-        new_name: String,
-    },
-    ApplyPreset {
-        preset_name: String,
-        output_id: OutputId,
-        /// Connected output devices when known by the host; `None` applies saved device directly.
-        connected_devices: Option<Vec<DeviceUid>>,
-        /// Currently active output device (preserved as fallback when switching devices).
-        active_device_uid: Option<DeviceUid>,
-    },
-    AddPluginSlot {
-        owner: ChainOwner,
-        slot: PluginSlot,
-    },
-    RemovePluginSlot {
-        owner: ChainOwner,
-        slot_index: usize,
-    },
-    TogglePluginSlotBypass {
-        owner: ChainOwner,
-        slot_index: usize,
-    },
-    MovePluginSlot {
-        owner: ChainOwner,
-        from_index: usize,
-        to_index: usize,
-    },
-    RecordPluginCrash {
-        plugin_id: String,
-    },
-    UnblockPlugin {
-        plugin_id: String,
-    },
-    RecordLearnedSafetyOffset {
-        device_uid: DeviceUid,
-        safety_frames: u32,
-    },
-    WorldDeviceDisconnected {
-        device_uid: DeviceUid,
-    },
-    SetAppVolume {
-        app_id: String,
-        volume: AppVolume,
-    },
-    SetAppFavorite {
-        app_id: String,
-        favorite: bool,
-    },
-    SetAppMuted {
-        app_id: String,
-        muted: bool,
-    },
-    WorldCoreAudioRestarted,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Effect {
-    RetrySelectedDevice,
-    RebuildAudioGraph,
-    /// Only route gains moved: the running graph takes them live, no rebuild (D32).
-    UpdateRouteGains,
-    ClaimSystemOutput,
-    PersistState,
-    ReconnectDriver,
-    FallbackToDevice(DeviceUid),
-}
+use crate::{AppState, ConsentState, DomainError};
 
 /// The returned state always passes `AppState::validate()`.
 #[allow(clippy::too_many_lines)]
@@ -173,6 +33,7 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             } else {
                 next.fallback_device_uid = next.selected_device_uid.take();
                 next.selected_device_uid = Some(device_uid);
+                next.awaited_device = None;
                 effects.push(Effect::RebuildAudioGraph);
                 effects.push(Effect::PersistState);
             }
@@ -358,6 +219,44 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
         Event::SetAppMuted { app_id, muted } => {
             nodes::set_app_muted(&mut next, &mut effects, &app_id, muted)?;
         }
+        Event::SetInputArmed { input_id, armed } => {
+            nodes::set_input_armed(&mut next, &mut effects, &input_id, armed)?;
+        }
+        Event::SetInputSendChannels { input_id, channels } => {
+            nodes::set_input_send_channels(&mut next, &mut effects, &input_id, channels)?;
+        }
+        Event::SetInputSendGain { input_id, gain } => {
+            nodes::set_input_send_gain(&mut next, &mut effects, &input_id, gain)?;
+        }
+        Event::SetInputMonitorMode { input_id, mode } => {
+            nodes::input_mut(&mut next, &input_id)?.monitor_mode = mode;
+            effects.push(Effect::RebuildAudioGraph);
+            effects.push(Effect::PersistState);
+        }
+        Event::SetSlotNickname {
+            owner,
+            slot_index,
+            nickname,
+        } => ops::set_slot_nickname(&mut next, &mut effects, &owner, slot_index, &nickname)?,
+        Event::SetPluginFavorite {
+            plugin_id,
+            favorite,
+        } => {
+            if nodes::toggle_listed(&mut next.favorite_plugins, &plugin_id, favorite) {
+                effects.push(Effect::PersistState);
+            }
+        }
+        Event::SetKeepHeadphonesHq(keep) => {
+            next.keep_headphones_hq = keep;
+            effects.push(Effect::PersistState);
+        }
+        Event::SetDevicePreset {
+            device_uid,
+            assignment,
+        } => device_ops::assign(&mut next, &mut effects, device_uid, assignment)?,
+        Event::WorldDeviceOpening { device_uid } => {
+            device_ops::device_opening(&mut next, &mut effects, &device_uid)?;
+        }
     }
 
     next.validate()?;
@@ -366,6 +265,9 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod device_tests;
 
 #[cfg(test)]
 mod input_tests;

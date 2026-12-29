@@ -12,19 +12,19 @@ Start at the menu-bar item with a known fixture. Each ID identifies a repeatable
 | --- | --- | --- |
 | shell | Menu bar → open → pin → drag → unpin → dismiss → reopen | Main peaks, rate, latency, dropouts, top anchoring, focus and transient dismissal work. Rack opens on first visit. |
 | device | Rack → Outputs → Main → device → drawer → pair | Test speakers and an interface. The horizontal slider, mute button and volume and mute keys change supported hardware, and mute crosses out the menu bar icon. On device is disabled otherwise. Test unavailable pairs and fallback. |
-| pairs | Rack → Main + → secondary drawer → remove. Inputs → first + → add through limit → remove | Unique free pairs, four-input cap, empty and exhausted states, protected Main, no stale routes. System stays last. |
+| pairs | Rack → Main + → secondary drawer → remove. Inputs → first + → add through limit → remove | Unique free pairs, four-input cap, empty and exhausted states, protected Main, no stale routes. System stays last. A new input is on and arrives in the Sound Zero input on its own channels. Its microphone icon crosses out and silences it everywhere and survives loading a preset. Change its channels, gain, monitor mode and targets in the drawer and in Matrix. |
 | mirror | Secondary drawer → uncheck Mirror main → edit sources and gains → check → Matrix → Rack → uncheck | New secondary starts mirrored. One checkbox. Locked cells while mirrored. Main post-chain signal runs through secondary FX. Independent mix returns intact. |
 | apps | Rack → System disclosure → star app → adjust volume → mute → unmute → zero → reopen | Separate app peaks and attenuation, other app unchanged, mute silences the app and keeps its slider (unmute restores it; moving the slider unmutes), 2 s activity and 10 s retention with a test clock, favorites persist. Matrix sees one System source. |
 | meters | Feed distinct L/R peaks and a clip → clear hold → bypass → hide panel | Vertical stereo levels, hold, clip reset, dimming and spoken readings agree with signal. Updates stop while hidden. |
-| chain | Output, input and System chevrons → Chain → search → add two slots → reorder → editor → remove | One drawer plus independent app disclosure. Verify AU and VST3, editor returns to same drawer, keyboard reorder, failure, block and unblock. |
+| chain | Output, input and System chevrons → Chain → search → add two slots → reorder → editor → remove | One drawer plus independent app disclosure. Verify AU and VST3, editor returns to same drawer, keyboard reorder, failure, block and unblock. A starred plug-in is listed first, a renamed slot keeps its name in presets, and a slot shows the delay it adds. |
 | bypass | Empty chain → add slot → slot power → Chain icon → footer Bypass all → clear last slot | Separate effects on signal and state. One named icon below Chain only while populated. Empty clears chain bypass. |
 | route | Independent output → Gain… → Matrix → + → drag → arrow → slider → Mute → Disconnect → reconnect → Rack | Correct output selected. Start at 0 dB. Verify 1 dB steps, −60 dB floor, mute retains route, disconnect removes it, reconnect at unity. Other destinations unchanged. |
 | monitor | Rack → output drawer → listening mode → Matrix → switch output and return | Stereo, Mono, Left, Right and Side agree across views and affect the intended output. Verify the approved DSP equations with independent channel signals. |
 | picker | Either footer → preset name → saved preset → Default | Picker dismisses. Protected Default empties only Main FX and clears its chain bypass. Routing, gains, other chains, device, levels and modes survive. |
-| manage | Either footer → Manage presets → type draft → select several presets → save as → modify → save → duplicate → delete | Manager stays open during recall. Checkmark, footer, plug-in state and modified marker update. Draft and focus survive. Test empty list, name collisions and restart. |
+| manage | Either footer → Manage presets → type draft → select several presets → save as → modify → save → duplicate → delete | Manager stays open during recall. Checkmark, footer, plug-in state and modified marker update. Draft and focus survive. Test empty list, name collisions and restart. A preset loads by itself when audio moves to its device, and unsaved work is kept as Before device change. |
 | keys | Matrix → select output → ⌘K → search → arrows → Return. Repeat with Escape | Correct Rack drawer opens. Guard invalid selection. Escape closes innermost layer first. Test tab order, focus return and keyboard alternatives for drag. |
-| settings | Gear → Settings → return via Rack or Matrix | Buffer restrictions, login, driver status, update check, consent, diagnostics, recovery, uninstall choices and quit remain reachable. No Done or I/O & FX shortcuts. Exercise destructive flows in isolation only. |
-| recovery | First run → decline or consent in fixture → unplug → sleep/wake → relaunch | No silent consent. Check safe fallback, restoration, migration of legacy routes to unity, saved state and actionable errors. Verify preset and bypass Shortcuts. |
+| settings | Gear → Settings window → ⌘W or Escape | Buffer restrictions, login, headphone quality, driver status, update check, consent, diagnostics, recovery, uninstall choices and quit remain reachable. No Done or I/O & FX shortcuts. Exercise destructive flows in isolation only. |
+| recovery | First run → decline or consent in fixture → unplug → sleep/wake → relaunch | No silent consent. Check safe fallback, restoration, migration of legacy routes to unity, saved state and actionable errors. Verify the actions in the Shortcuts app. |
 
 ## What counts as evidence
 
@@ -65,7 +65,12 @@ szctl --socket "$SOCK" route gain out-phones in-synth -6          # -6 dB attenu
 szctl --socket "$SOCK" route gain out-phones in-synth mute        # retains connection at 0.0
 szctl --socket "$SOCK" route disconnect out-phones in-synth       # removes connection
 szctl --socket "$SOCK" output monitor primary side                # stereo|mono|left|right|side
+szctl --socket "$SOCK" input arm in-synth off                     # silent everywhere, whatever preset loads
+szctl --socket "$SOCK" input send in-synth -6                     # gain into the Sound Zero input, or off
+szctl --socket "$SOCK" input send-pair in-synth 0                 # arrive on 1/2 there, or own
 szctl --socket "$SOCK" preset save "Nearfield"
+szctl --socket "$SOCK" device-preset "AirPods Pro" "Nearfield"    # or default, or none
+szctl --socket "$SOCK" headphones-hq on
 szctl --socket "$SOCK" preset duplicate "Nearfield" "Nearfield copy"
 szctl --socket "$SOCK" preset default                             # protected empty Main chain
 

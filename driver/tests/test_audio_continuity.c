@@ -4,6 +4,7 @@
 #include <string.h>
 #include "sz_ca_ring.h"
 #include "sz_ca_incidents.h"
+#include "sz_ca_inputs.h"
 #include "sz_plugin_abi.h"
 #include <assert.h>
 #include <math.h>
@@ -41,6 +42,60 @@ static void test_incidents(void) {
     assert(sz_ca_session_incidents(s, out, 2, true, &drops) == 2 && drops == 1);
     assert(out[0].hardware_overloads == 1 && out[1].hardware_overloads == 2);
     assert(sz_ca_session_incidents(s, out, 2, false, &drops) == 2 && out[0].hardware_overloads == 3);
+}
+
+/* The app writes hardware inputs and the driver reads them for other apps (D56). */
+static float planar[SZ_INPUT_CHANNELS][SZ_MAX_BLOCK_FRAMES];
+static void write_inputs(int64_t start, uint32_t frames) {
+    for (uint32_t c = 0; c < SZ_INPUT_CHANNELS; ++c)
+        for (uint32_t f = 0; f < frames; ++f) planar[c][f] = (float)((start + f) % 1000 + 1 + (int64_t)c * 1000);
+    write_input_ring(&block, planar, start, frames);
+}
+static void expect_inputs(int64_t start, uint32_t frames, int64_t lo, int64_t end) {
+    static float got[4096 * SZ_INPUT_CHANNELS];
+    sz_ring_read_input(&block, start, got, frames);
+    for (uint32_t f = 0; f < frames; ++f)
+        for (uint32_t c = 0; c < SZ_INPUT_CHANNELS; ++c) {
+            const int64_t s = start + f;
+            const float want = s >= lo && s < end ? (float)(s % 1000 + 1 + (int64_t)c * 1000) : 0.0f;
+            assert(got[f * SZ_INPUT_CHANNELS + c] == want);
+        }
+}
+/* Interleaved device channels land in the input that asked for them; missing ones are silent. */
+static void test_capture(void) {
+    static sz_ca_session_t s;
+    float hw[4 * 3] = {1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4};
+    AudioBufferList in = {.mNumberBuffers = 1, .mBuffers = {{4, sizeof(hw), hw}}};
+    s.in_map_count = 4;
+    for (uint32_t c = 0; c < 4; ++c) s.in_map[c] = (sz_chan_map_t){0, c, 4};
+    s.hw_in_count = 2;
+    s.hw_in_lefts[0] = 2;
+    s.hw_in_lefts[1] = 4;
+    capture_hardware_inputs(&s, &in, 3);
+    assert(s.hw_l[0][2] == 3 && s.hw_r[0][2] == 4 && s.hw_l[1][0] == 0 && s.hw_r[1][0] == 0);
+    capture_hardware_inputs(&s, NULL, 3);
+    assert(s.hw_l[0][2] == 0);
+}
+
+static void test_input_device_ring(void) {
+    expect_inputs(0, 512, 0, 0); /* nothing written yet */
+    int64_t at = 100000;
+    for (unsigned i = 0; i < 1000; ++i, at += 64) write_inputs(at, 64); /* wraps several times */
+    expect_inputs(at - 512, 512, at - 512, at);
+    expect_inputs(at - 100, 512, at - 100, at); /* a reader ahead of the app hears silence, not old audio */
+    expect_inputs(at - SZ_INPUT_RING_FRAMES - 256, 512, at - SZ_INPUT_RING_FRAMES, at); /* overwritten */
+    write_inputs(at + 640, 64); /* the app skipped ten blocks */
+    expect_inputs(at, 1024, at + 640, at + 704);
+    write_inputs(5000, 64); /* another device, an earlier timeline */
+    expect_inputs(4900, 512, 5000, 5064);
+    expect_inputs(at + 640, 64, 0, 0);
+    planar[3][0] = NAN;
+    write_input_ring(&block, planar, 5064, 1);
+    float one[SZ_INPUT_CHANNELS];
+    sz_ring_read_input(&block, 5064, one, 1);
+    assert(one[3] == 0.0f && one[4] != 0.0f);
+    sz_ring_read_input(NULL, 5064, one, 1);
+    assert(one[4] == 0.0f);
 }
 
 static void test_short_gap(void) {
@@ -109,6 +164,18 @@ static void test_mute_ramp(void) {
     assert(prev == 1.0f && atomic_load(&s.rt_mute_silent_blocks) == 0u);
 }
 
+static void test_mono_output(void) {
+    static sz_ca_session_t s;
+    const float in[3][2] = {{1.0f, 1.0f}, {0.5f, 0.0f}, {0.0f, -0.5f}};
+    const float want[3] = {1.0f, 0.25f, -0.25f};
+    for (unsigned i = 0; i < 3; ++i) {
+        s.out_planar[0][i] = in[i][0];
+        s.out_planar[1][i] = in[i][1];
+    }
+    mix_to_mono(&s, 3);
+    for (unsigned i = 0; i < 3; ++i) assert(s.out_planar[0][i] == want[i] && s.out_planar[1][i] == want[i]);
+}
+
 static void test_future_start(void) {
     static sz_shared_block_t b;
     static sz_ca_session_t s;
@@ -141,6 +208,7 @@ static void test_future_start(void) {
 
 int main(void) {
     test_future_start();
+    test_mono_output();
     sz_ca_session_t *s = &session;
     s->block = &block;
     s->sample_rate = 48000;
@@ -201,6 +269,8 @@ int main(void) {
     assert(take_current_shortfall(s) == 128 && !take_current_shortfall(s));
     test_short_gap();
     test_mute_ramp();
+    test_capture();
+    test_input_device_ring();
 
     sz_clock_state_t clock = {0};
     block.app.clock_heartbeat_ticks = 10000000;

@@ -79,7 +79,6 @@ struct PresetPickerMenu: View {
             ) {
                 store.applyDefaultPreset()
                 ui.presetPickerOpen = false
-                if ui.page != .presets { ui.page = nil }
             }
 
             ForEach(presets) { preset in
@@ -91,7 +90,6 @@ struct PresetPickerMenu: View {
                     store.applyPreset(name: preset.name)
                     pruneStaleSelection()
                     ui.presetPickerOpen = false
-                    if ui.page != .presets { ui.page = nil }
                 }
             }
 
@@ -105,7 +103,7 @@ struct PresetPickerMenu: View {
                 id: AccessibilityID.presetMenuManage
             ) {
                 ui.presetPickerOpen = false
-                ui.page = .presets
+                ui.managingPresets = true
                 ui.searchNodeId = nil
                 ui.presetValidationMessage = nil
             }
@@ -138,7 +136,7 @@ struct PresetPickerMenu: View {
 }
 
 /// Checkmark that keeps its space when hidden, so selecting a row never moves its name.
-private struct SelectionMark: View {
+struct SelectionMark: View {
     let selected: Bool
 
     var body: some View {
@@ -178,147 +176,5 @@ private struct MenuRowButton: View {
         .onHover { hover = $0 }
         .accessibilityAddTraits(checked ? .isSelected : [])
         .accessibilityIdentifier(id)
-    }
-}
-
-/// In-place Manage presets subpanel (no Done button).
-/// Selecting a preset applies it and keeps Manage presets open, preserving draft name & focus.
-struct ManagePresetsView: View {
-    let store: SoundZeroStore
-    let ui: PanelState
-    @FocusState private var nameFocused: Bool
-
-    var body: some View {
-        let presets = store.state?.presets ?? []
-        let activeSaved = store.currentPreset
-        let changed = store.presetHasChanges
-
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Manage presets")
-                .font(SZFont.ui(13, .semibold))
-                .foregroundStyle(Palette.tx)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .bottom) { Hairline(color: Color(hex: 0x2B2B2B)) }
-                .accessibilityAddTraits(.isHeader)
-
-            Text("Presets save device, routing, buffer, and plug-ins. Default clears Main’s chain only.")
-                .font(SZFont.ui(12))
-                .foregroundStyle(Palette.mut)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 12)
-
-            if presets.isEmpty {
-                Text("No saved presets.")
-                    .font(SZFont.ui(12))
-                    .foregroundStyle(Palette.mut)
-                    .padding(.vertical, 8)
-            } else {
-                ForEach(presets) { preset in
-                    let isSelected = activeSaved == preset.name
-                    HStack(spacing: 10) {
-                        Button {
-                            // Keep Manage presets open & retain ui.presetDraftName and keyboard focus!
-                            store.applyPreset(name: preset.name)
-                            ui.presetValidationMessage = nil
-                        } label: {
-                            HStack(spacing: 8) {
-                                SelectionMark(selected: isSelected)
-                                Text(preset.name)
-                                    .font(SZFont.ui(13, .medium))
-                                    .foregroundStyle(Palette.tx)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 0)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        .accessibilityIdentifier(AccessibilityID.presetsRow(preset.name))
-
-                        Button("Duplicate") {
-                            let existing = presets.map(\.name)
-                            let copyName = PresetValidationPolicy.uniqueCopyName(from: preset.name, existing: existing)
-                            store.duplicatePreset(sourceName: preset.name, newName: copyName)
-                        }
-                        .buttonStyle(GhostButtonStyle(height: 30))
-
-                        Button("Delete") {
-                            store.deletePreset(name: preset.name)
-                        }
-                        .buttonStyle(GhostButtonStyle(height: 30))
-                    }
-                    .padding(.vertical, 6)
-                    .frame(minHeight: 42)
-                    .overlay(alignment: .bottom) { Hairline(color: Color(hex: 0x2B2B2B)) }
-                }
-            }
-
-            HStack(spacing: 10) {
-                TextField(
-                    "",
-                    text: Binding(
-                        get: { ui.presetDraftName },
-                        set: {
-                            ui.presetDraftName = $0
-                            ui.presetValidationMessage = nil
-                        }
-                    ),
-                    prompt: Text("New preset name").foregroundStyle(Palette.dim)
-                )
-                .textFieldStyle(.plain)
-                .font(SZFont.ui(12.5))
-                .foregroundStyle(Palette.tx)
-                .focused($nameFocused)
-                .padding(.horizontal, 10)
-                .frame(height: 32)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Palette.ctl))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.ctlBorder, lineWidth: 1))
-                .onSubmit { saveAs(presets: presets) }
-                .accessibilityLabel("Preset name")
-                .accessibilityIdentifier(AccessibilityID.presetsNewName)
-
-                Button("Save as") { saveAs(presets: presets) }
-                    .buttonStyle(GhostButtonStyle(height: 32))
-                    .accessibilityIdentifier(AccessibilityID.presetsSaveAs)
-
-                if changed, let activeSaved {
-                    Button("Save changes") {
-                        store.savePreset(name: activeSaved)
-                        ui.presetValidationMessage = nil
-                    }
-                    .buttonStyle(GhostButtonStyle(height: 32))
-                    .accessibilityIdentifier(AccessibilityID.presetsSaveChanges)
-                }
-            }
-            .padding(.top, 12)
-
-            if let msg = ui.presetValidationMessage {
-                Text(msg)
-                    .font(SZFont.ui(11.5))
-                    .foregroundStyle(Palette.red)
-                    .padding(.top, 8)
-            }
-        }
-        .padding(.top, 14)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.toolBg)
-    }
-
-    private func saveAs(presets: [ChainPresetModel]) {
-        if let err = PresetValidationPolicy.validateNewName(ui.presetDraftName, existing: presets.map(\.name)) {
-            ui.presetValidationMessage = err
-            nameFocused = true
-            return
-        }
-        let trimmed = ui.presetDraftName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if store.savePreset(name: trimmed) {
-            ui.presetDraftName = ""
-            ui.presetValidationMessage = nil
-        }
     }
 }

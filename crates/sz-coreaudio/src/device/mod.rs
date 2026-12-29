@@ -31,6 +31,8 @@ unsafe extern "C" {
         map_cap: u32,
     ) -> u32;
     fn sz_ca_list_devices(out_list: *mut RawDeviceInfo, max_count: u32) -> u32;
+    fn sz_ca_default_input_uid(out_buf: *mut c_char, cap: u32) -> bool;
+    fn sz_ca_set_default_input(uid: *const c_char) -> bool;
     fn sz_ca_device_list_generation() -> u64;
     fn sz_ca_device_details_generation() -> u64;
     fn sz_ca_get_channel_name(
@@ -75,6 +77,19 @@ pub(crate) fn output_for_uid(uid: &str) -> Result<(u32, u32), String> {
     let channels =
         unsafe { sz_ca_count_stream_channels(device_id, SCOPE_OUTPUT, core::ptr::null_mut(), 0) };
     Ok((device_id, channels))
+}
+
+/// The microphone apps get when they do not ask for a particular one.
+pub(crate) fn default_input_uid() -> Option<String> {
+    let mut buf = [0 as c_char; 256];
+    unsafe { sz_ca_default_input_uid(buf.as_mut_ptr(), 256) }.then(|| c_buf_to_string(&buf))
+}
+
+/// Does nothing when the device is gone or macOS refuses: the user keeps the input they had.
+pub(crate) fn set_default_input(uid: &str) {
+    if let Ok(c_uid) = std::ffi::CString::new(uid) {
+        unsafe { sz_ca_set_default_input(c_uid.as_ptr()) };
+    }
 }
 
 fn c_buf_to_string(buf: &[c_char]) -> String {

@@ -28,24 +28,28 @@ extension SoundZeroStore {
         ])
     }
 
-    func selectDevice(_ uid: String) {
+    @discardableResult
+    func selectDevice(_ uid: String) -> Bool {
         cancelBluetoothConnect()
-        dispatch(["cmd": "SelectDevice", "device_uid": uid])
+        return dispatch(["cmd": "SelectDevice", "device_uid": uid])
     }
 
     func setBufferFrames(_ frames: UInt32) {
         dispatch(["cmd": "SetBufferFrames", "frames": frames])
     }
 
-    func setDeviceVolume(_ scalar: Float) {
+    @discardableResult
+    func setDeviceVolume(_ scalar: Float) -> Bool {
         dispatch(["cmd": "SetDeviceVolume", "scalar": min(max(scalar, 0), 1)])
     }
 
-    func setDeviceMuted(_ muted: Bool) {
+    @discardableResult
+    func setDeviceMuted(_ muted: Bool) -> Bool {
         dispatch(["cmd": "SetDeviceMute", "muted": muted])
     }
 
-    func setGlobalBypass(_ bypassed: Bool) {
+    @discardableResult
+    func setGlobalBypass(_ bypassed: Bool) -> Bool {
         dispatch(["cmd": "SetGlobalBypass", "bypassed": bypassed])
     }
 
@@ -106,8 +110,35 @@ extension SoundZeroStore {
         dispatch(["cmd": "SetInputChannels", "input_id": inputId, "left_channel": leftChannel])
     }
 
+    /// An input that is not armed is silent everywhere, whatever preset loads (D51).
+    @discardableResult
+    func setInputArmed(inputId: String, armed: Bool) -> Bool {
+        dispatch(["cmd": "SetInputArm", "input_id": inputId, "armed": armed])
+    }
+
+    func setInputSendChannels(inputId: String, leftChannel: UInt16) {
+        dispatch(["cmd": "SetInputSendChannels", "input_id": inputId, "left_channel": leftChannel])
+    }
+
+    func setInputMonitorMode(inputId: String, mode: MonitorModeModel) {
+        dispatch(["cmd": "SetInputMonitorMode", "input_id": inputId, "mode": mode.rawValue])
+    }
+
+    /// `nil` disconnects the input from that target.
+    func setGain(_ target: MixTarget, inputId: String, gain: RouteGainModel?) {
+        switch (target, gain) {
+        case (.inputDevice, _):
+            dispatch(["cmd": "SetInputSendGain", "input_id": inputId, "gain": gain?.jsonValue ?? NSNull()])
+        case (.output(let out), let gain?):
+            setRouteGain(outputId: out.id, inputId: inputId, gain: gain)
+        case (.output(let out), nil):
+            setOutputSource(outputId: out.id, inputId: inputId, enabled: false)
+        }
+    }
+
     /// The row Chain power icon: skips that node's own plug-ins.
-    func setChainBypass(_ chain: ChainRef, bypassed: Bool) {
+    @discardableResult
+    func setChainBypass(_ chain: ChainRef, bypassed: Bool) -> Bool {
         switch chain {
         case .output(let id): dispatch(["cmd": "SetOutputBypass", "output_id": id, "bypassed": bypassed])
         case .input(let id): dispatch(["cmd": "SetInputBypass", "input_id": id, "bypassed": bypassed])
@@ -139,15 +170,28 @@ extension SoundZeroStore {
         ])
     }
 
+    /// A blank name goes back to the plug-in's own.
+    func renamePlugin(_ chain: ChainRef, index: Int, nickname: String) {
+        dispatch([
+            "cmd": "RenamePluginSlot", "chain": chain.json, "slot_index": index, "nickname": nickname,
+        ])
+    }
+
+    func setPluginFavorite(_ pluginId: String, favorite: Bool) {
+        dispatch(["cmd": "SetPluginFavorite", "plugin_id": pluginId, "favorite": favorite])
+    }
+
     func openPluginEditor(_ chain: ChainRef, index: Int) {
         dispatch(["cmd": "OpenPluginEditor", "chain": chain.json, "slot_index": index])
     }
 
-    func setAppVolume(appId: String, volume: Float) {
+    @discardableResult
+    func setAppVolume(appId: String, volume: Float) -> Bool {
         dispatch(["cmd": "SetAppVolume", "app_id": appId, "volume": min(max(volume, 0), 1)])
     }
 
-    func setAppMuted(appId: String, muted: Bool) {
+    @discardableResult
+    func setAppMuted(appId: String, muted: Bool) -> Bool {
         dispatch(["cmd": "SetAppMuted", "app_id": appId, "muted": muted])
     }
 
@@ -157,6 +201,10 @@ extension SoundZeroStore {
 
     func unblockPlugin(_ pluginId: String) {
         dispatch(["cmd": "UnblockPlugin", "plugin_id": pluginId])
+    }
+
+    func setKeepHeadphonesHq(_ keep: Bool) {
+        dispatch(["cmd": "SetKeepHeadphonesHq", "keep": keep])
     }
 
     func handleSleep() {
@@ -174,25 +222,37 @@ extension SoundZeroStore {
     // MARK: - Presets (full audio/routing config + legacy chain presets + protected Default)
 
     /// Applies the built-in protected Default (clears Main's plug-in chain and chain bypass only).
-    func applyDefaultPreset() {
-        if dispatch(["cmd": "ClearOutputChain", "output_id": "primary"]) {
-            selectedPreset = Self.defaultPresetSentinel
-        }
+    @discardableResult
+    func applyDefaultPreset() -> Bool {
+        guard dispatch(["cmd": "ClearOutputChain", "output_id": "primary"]) else { return false }
+        selectedPreset = Self.defaultPresetSentinel
+        return true
     }
 
-    func applyPreset(name: String) {
+    /// The preset that loads by itself when audio moves to this device; `nil` for none (D52).
+    func setDevicePreset(uid: String, name: String, preset: DevicePresetModel?) {
+        dispatch([
+            "cmd": "SetDevicePreset", "device_uid": uid, "device_name": name,
+            "preset": preset?.jsonValue ?? NSNull(),
+        ])
+    }
+
+    @discardableResult
+    func applyPreset(name: String) -> Bool {
         let targetPreset = state?.presets.first(where: { $0.name == name })
-        if dispatch(["cmd": "ApplyChainPreset", "name": name, "output_id": "primary"]) {
-            selectedPreset = name
-            // If the preset targets a paired-but-unconnected Bluetooth output, initiate connection.
-            if isConsentGranted,
-               let savedUid = targetPreset?.config?.selected_device_uid,
-               state?.selected_device_uid != savedUid,
-               let addr = BluetoothAudioPolicy.coreAudioBluetoothAddress(uid: savedUid),
-               let bt = connectableBluetoothDevices.first(where: { $0.address == addr }) {
-                connectBluetoothDevice(bt)
-            }
+        guard dispatch(["cmd": "ApplyChainPreset", "name": name, "output_id": "primary"]) else {
+            return false
         }
+        selectedPreset = name
+        // If the preset targets a paired-but-unconnected Bluetooth output, initiate connection.
+        if isConsentGranted,
+           let savedUid = targetPreset?.config?.selected_device_uid,
+           state?.selected_device_uid != savedUid,
+           let addr = BluetoothAudioPolicy.coreAudioBluetoothAddress(uid: savedUid),
+           let bt = connectableBluetoothDevices.first(where: { $0.address == addr }) {
+            connectBluetoothDevice(bt)
+        }
+        return true
     }
 
     /// Saves the full live audio & routing configuration (with plug-in states) under `name`,
@@ -222,6 +282,11 @@ extension SoundZeroStore {
         if let sel = selectedPreset, sel != Self.defaultPresetSentinel,
            let current = next.presets.first(where: { $0.name == sel }),
            PresetMatchPolicy.matches(current, state: next, connectedDeviceUids: connected, ignoreMissingDevice: true) {
+            return
+        }
+        if DevicePresetPolicy.assigned(next) == .standard,
+           next.outputs.first(where: \.is_primary)?.chain.isEmpty == true {
+            selectedPreset = Self.defaultPresetSentinel
             return
         }
         if let matched = next.presets.first(where: {

@@ -142,20 +142,35 @@ static bool send_reply(const mach_msg_header_t *in, sz_attach_status_t st, uint3
     return true;
 }
 
+/* Attach & watch threads race here; the CAS lets only one announce a flip. */
+static void set_visible(_Atomic(bool) *hidden, AudioObjectID dev, bool visible) {
+    bool expect_hidden = visible;
+    if (!atomic_compare_exchange_strong(hidden, &expect_hidden, !visible)) return;
+    os_log(g_log, "Sound Zero device %u %{public}s", (unsigned)dev, visible ? "visible" : "hidden");
+    if (g_host) {
+        const AudioObjectPropertyAddress changed[2] = {
+            {kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+            {kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeInput,
+             kAudioObjectPropertyElementMain}};
+        g_host->PropertiesChanged(g_host, dev, dev == SZ_OBJ_INPUT_DEVICE ? 2 : 1, changed);
+    }
+}
+
 void sz_update_visibility(void) {
+    static _Atomic(uint64_t) input_seen = 0;
     uint32_t slot = 0;
     const sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
     const uint64_t attach_t = atomic_load_explicit(&g_attach_tick, memory_order_acquire);
-    const bool alive = sz_app_is_alive(blk, mach_absolute_time(), attach_t, g_ticks_per_sec);
+    const uint64_t now = mach_absolute_time();
+    const bool alive = sz_app_is_alive(blk, now, attach_t, g_ticks_per_sec);
+    if (alive && atomic_load((const _Atomic uint32_t *)&blk->app.input_active)) atomic_store(&input_seen, now);
     if (blk) sz_block_release(&g_blocks, slot);
-    bool expect_hidden = alive; /* CAS: attach & watch threads race; only one may announce a flip */
-    if (!atomic_compare_exchange_strong(&g_hidden, &expect_hidden, !alive)) return;
-    os_log(g_log, "Sound Zero device %{public}s", alive ? "visible" : "hidden");
-    if (g_host) {
-        const AudioObjectPropertyAddress changed = {
-            kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-        g_host->PropertiesChanged(g_host, SZ_OBJ_DEVICE, 1, &changed);
-    }
+    set_visible(&g_hidden, SZ_OBJ_DEVICE, alive);
+    /* The app detaches for a moment to reopen its hardware; a recording app must not lose the
+     * device over that. */
+    const uint64_t seen = atomic_load(&input_seen);
+    const double linger = (double)SZ_HEARTBEAT_TIMEOUT_MS * 1e-3 * g_ticks_per_sec;
+    set_visible(&g_input_hidden, SZ_OBJ_INPUT_DEVICE, seen && (now <= seen || (double)(now - seen) < linger));
 }
 
 /* Replies only on send-once rights, then destroys every remaining right/descriptor in the message. */
@@ -315,7 +330,7 @@ void *sz_watch_thread(void *arg) {
         uint32_t slot = 0;
         sz_shared_block_t *peek = sz_block_acquire(&g_blocks, &slot);
         if (peek) sz_block_release(&g_blocks, slot);
-        if (!peek) {
+        if (!peek && atomic_load(&g_input_hidden)) {
             dispatch_semaphore_wait(g_watch_wake, DISPATCH_TIME_FOREVER);
         } else {
             dispatch_semaphore_wait(
@@ -323,6 +338,10 @@ void *sz_watch_thread(void *arg) {
         }
 
         sz_update_visibility();
+        if (g_host && atomic_load(&g_input_rate) != atomic_load(&g_rate) &&
+            !atomic_exchange(&g_input_rate_pending, true) &&
+            g_host->RequestDeviceConfigurationChange(g_host, SZ_OBJ_INPUT_DEVICE, SZ_CHANGE_RATE, NULL) != noErr)
+            atomic_store(&g_input_rate_pending, false);
         uint32_t req = 0, lat = 0;
         sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
         const bool has_blk = (blk != NULL);

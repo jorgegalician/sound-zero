@@ -44,6 +44,8 @@ typedef void (*sz_rt_process_fn_t)(void *user_ctx,
                                    uint32_t hw_in_count,
                                    float *const *out_channels,
                                    uint32_t out_channel_count,
+                                   float *const *send_channels, /* Sound Zero input device */
+                                   uint32_t send_channel_count,
                                    uint32_t frames);
 
 typedef struct sz_ca_device_info {
@@ -150,10 +152,12 @@ typedef struct sz_ca_session {
     /* Channel maps & Rust RT callback */
     sz_chan_map_t out_map[SZ_MAX_OUT_CHANNELS];
     uint32_t out_map_count;
+    bool mono_output; /* both sides of Main are mapped to the device's only channel */
     sz_chan_map_t in_map[SZ_MAX_IN_CHANNELS];
     uint32_t in_map_count;
     uint16_t hw_in_lefts[SZ_MAX_HW_INPUTS];
     uint32_t hw_in_count;
+    bool feeds_input_device; /* this device has at least one of the hardware inputs */
     sz_rt_process_fn_t rt_callback;
     void *rt_ctx;
 
@@ -178,6 +182,7 @@ typedef struct sz_ca_session {
     float hw_l[SZ_MAX_HW_INPUTS][SZ_MAX_BLOCK_FRAMES];
     float hw_r[SZ_MAX_HW_INPUTS][SZ_MAX_BLOCK_FRAMES];
     float out_planar[SZ_MAX_OUT_CHANNELS][SZ_MAX_BLOCK_FRAMES];
+    float send_planar[SZ_INPUT_CHANNELS][SZ_MAX_BLOCK_FRAMES];
 
     /* Atomic telemetry & lock-free hardware event flags */
     _Atomic(uint64_t) active_callbacks;
@@ -249,6 +254,7 @@ bool sz_ca_get_prop(AudioObjectID obj, AudioObjectPropertySelector sel,
                     AudioObjectPropertyScope scope, void *out, UInt32 size);
 uint32_t sz_ca_count_stream_channels(AudioObjectID dev, AudioObjectPropertyScope scope,
                                      sz_chan_map_t *map_out, uint32_t map_cap);
+void sz_ca_map_outputs(sz_ca_session_t *s);
 AudioObjectID sz_ca_find_device_by_uid(const char *uid);
 void sz_ca_install_listeners(sz_ca_session_t *s);
 void sz_ca_remove_listeners(sz_ca_session_t *s);
@@ -300,6 +306,9 @@ uint64_t sz_ca_device_list_generation(void);
 uint64_t sz_ca_device_details_generation(void);
 bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_based_channel,
                             char *out_buf, uint32_t cap);
+/* The Mac's default input (microphone). */
+bool sz_ca_default_input_uid(char *out_buf, uint32_t cap);
+bool sz_ca_set_default_input(const char *uid);
 int32_t sz_ca_probe_attach(uint32_t *out_owner_uid);
 int32_t sz_ca_session_start(const char *device_uid,
                             uint32_t requested_buffer_frames, bool protect_clients,

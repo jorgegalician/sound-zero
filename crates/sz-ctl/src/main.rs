@@ -6,6 +6,8 @@
 
 mod apps_cmd;
 mod chain_preset_cmd;
+mod device_cmd;
+mod input_cmd;
 mod routing_cmd;
 mod rpc;
 mod status;
@@ -41,6 +43,7 @@ fn print_usage() {
     apps_cmd::print_usage();
     routing_cmd::print_usage();
     chain_preset_cmd::print_usage();
+    device_cmd::print_usage();
     wait_cmd::print_usage();
     println!("  diagnostics                       Print full JSON diagnostics report");
     println!(
@@ -341,6 +344,8 @@ fn run(sock: &Path, json_mode: bool, args: &[String]) -> Result<(), CliError> {
         "bypass" => cmd_bypass(sock, args, json_mode),
         "output-bypass" => cmd_output_bypass(sock, args, json_mode),
         "device" => cmd_device(sock, args, json_mode),
+        "device-preset" => device_cmd::cmd_device_preset(sock, args, json_mode),
+        "headphones-hq" => device_cmd::cmd_headphones_hq(sock, args, json_mode),
         "start" => cmd_start(sock, args, json_mode),
         "preset" => chain_preset_cmd::cmd_preset(sock, args, json_mode),
         "apps" => apps_cmd::cmd_apps(sock, args, json_mode),
@@ -349,8 +354,8 @@ fn run(sock: &Path, json_mode: bool, args: &[String]) -> Result<(), CliError> {
         "app-mute" => apps_cmd::cmd_app_mute(sock, args, json_mode),
         "outputs" => routing_cmd::cmd_outputs(sock, json_mode),
         "output" => routing_cmd::cmd_output(sock, args, json_mode),
-        "inputs" => routing_cmd::cmd_inputs(sock, json_mode),
-        "input" => routing_cmd::cmd_input(sock, args, json_mode),
+        "inputs" => input_cmd::cmd_inputs(sock, json_mode),
+        "input" => input_cmd::cmd_input(sock, args, json_mode),
         "routes" => routing_cmd::cmd_routes(sock, json_mode),
         "route" => routing_cmd::cmd_route(sock, args, json_mode),
         "chain" => chain_preset_cmd::cmd_chain(sock, args, json_mode),

@@ -6,12 +6,12 @@ struct MatrixView: View {
 
     private var device: DeviceModel? { store.activeDevice }
 
-    private var visibleOutputs: [OutputNodeModel] {
+    /// The Sound Zero column appears with the first hardware input, because only those go there.
+    private var visibleTargets: [MixTarget] {
         let all = store.state?.outputs ?? []
-        if (device?.output_channels ?? 2) <= 2 {
-            return all.filter(\.is_primary)
-        }
-        return all
+        let outputs = (device?.output_channels ?? 2) <= 2 ? all.filter(\.is_primary) : all
+        let hasInputs = visibleInputs.contains { $0.hardwareChannels != nil }
+        return outputs.map(MixTarget.output) + (hasInputs ? [.inputDevice] : [])
     }
 
     private var visibleInputs: [InputNodeModel] {
@@ -20,8 +20,8 @@ struct MatrixView: View {
         return all.filter { $0.id == "system" || hasHw }
     }
 
-    private var selectedOutput: OutputNodeModel? {
-        visibleOutputs.first(where: { $0.id == ui.selectedOutputId }) ?? visibleOutputs.first
+    private var selectedTarget: MixTarget? {
+        visibleTargets.first(where: { $0.id == ui.selectedOutputId }) ?? visibleTargets.first
     }
 
     private var selectedInput: InputNodeModel? {
@@ -29,16 +29,12 @@ struct MatrixView: View {
     }
 
     var body: some View {
-        let outs = visibleOutputs
-        let ins = visibleInputs
         VStack(spacing: 0) {
             deviceBar
-            matrixGrid(inputs: ins, outputs: outs)
-            if let out = selectedOutput, let inp = selectedInput, !out.mirrorsPrimary {
-                gainStrip(output: out, input: inp)
-            }
-            if let out = selectedOutput {
-                monitorBar(output: out)
+            matrixGrid(inputs: visibleInputs, targets: visibleTargets)
+            if let target = selectedTarget, let input = selectedInput {
+                if target.locked(input) == nil { gainStrip(target: target, input: input) }
+                monitorBar(target: target, input: input)
             }
         }
     }
@@ -90,9 +86,9 @@ struct MatrixView: View {
 
     // MARK: - Source × Output Grid
 
-    private func matrixGrid(inputs: [InputNodeModel], outputs: [OutputNodeModel]) -> some View {
-        let labelColWidth: CGFloat = outputs.count > 3 ? 148 : 196
-        let colCount = max(outputs.count, 1)
+    private func matrixGrid(inputs: [InputNodeModel], targets: [MixTarget]) -> some View {
+        let labelColWidth: CGFloat = targets.count > 3 ? 148 : 196
+        let colCount = max(targets.count, 1)
         let cellWidth = (PopoverView.width - labelColWidth) / CGFloat(colCount)
 
         return VStack(spacing: 0) {
@@ -101,7 +97,7 @@ struct MatrixView: View {
                     Text("Gain")
                         .font(SZFont.ui(14, .semibold))
                         .foregroundStyle(Palette.tx)
-                    Text("\(inputs.count) in / \(outputs.count) out")
+                    Text("\(inputs.count) in / \(targets.count) out")
                         .font(SZFont.ui(12))
                         .foregroundStyle(Palette.mut)
                 }
@@ -110,9 +106,7 @@ struct MatrixView: View {
                 .frame(width: labelColWidth, height: 72, alignment: .leading)
                 .background(Palette.panel)
 
-                ForEach(outputs) { out in
-                    outputHeader(out, width: cellWidth)
-                }
+                ForEach(targets) { targetHeader($0, width: cellWidth) }
             }
             .overlay(alignment: .bottom) { Hairline(color: Palette.hair2) }
 
@@ -122,25 +116,16 @@ struct MatrixView: View {
                         .frame(width: labelColWidth, height: 64, alignment: .leading)
                         .background(Palette.panel)
 
-                    ForEach(outputs) { out in
+                    ForEach(targets) { target in
                         MatrixCell(
-                            output: out,
+                            target: target,
                             input: inp,
-                            isCurrent: selectedOutput?.id == out.id && selectedInput?.id == inp.id,
+                            isCurrent: selectedTarget?.id == target.id && selectedInput?.id == inp.id,
                             width: cellWidth,
-                            onSelect: {
-                                ui.selectedOutputId = out.id
-                                ui.selectedSourceId = inp.id
-                            },
-                            onConnect: {
-                                ui.selectedOutputId = out.id
-                                ui.selectedSourceId = inp.id
-                                store.setOutputSource(outputId: out.id, inputId: inp.id, enabled: true)
-                            },
+                            onSelect: { select(target, inp) },
                             onGain: { gain in
-                                ui.selectedOutputId = out.id
-                                ui.selectedSourceId = inp.id
-                                store.setRouteGain(outputId: out.id, inputId: inp.id, gain: gain)
+                                select(target, inp)
+                                store.setGain(target, inputId: inp.id, gain: gain)
                             }
                         )
                     }
@@ -150,27 +135,40 @@ struct MatrixView: View {
         }
     }
 
-    private func outputHeader(_ out: OutputNodeModel, width: CGFloat) -> some View {
-        let active = selectedOutput?.id == out.id
-        let name = out.is_primary ? "Main" : out.name
-        let baseSub = out.mirrorsPrimary ? "Mirror main" : "Out \(out.channels + 1)/\(out.channels + 2)"
-        let sub = out.activeMonitorMode == .stereo ? baseSub : "\(baseSub) · \(out.activeMonitorMode.displayName)"
+    private func select(_ target: MixTarget, _ input: InputNodeModel) {
+        ui.selectedOutputId = target.id
+        ui.selectedSourceId = input.id
+    }
+
+    private func subtitle(_ target: MixTarget) -> String {
+        guard case .output(let out) = target else { return "Input device" }
+        let base = out.mirrorsPrimary ? "Mirror main" : "Out \(out.channels + 1)/\(out.channels + 2)"
+        return out.activeMonitorMode == .stereo ? base : "\(base) · \(out.activeMonitorMode.displayName)"
+    }
+
+    private func targetHeader(_ target: MixTarget, width: CGFloat) -> some View {
+        let active = selectedTarget?.id == target.id
+        let sub = subtitle(target)
+        let tight = visibleTargets.count > 3
         return Button {
-            ui.selectedOutputId = out.id
-            if !out.mirrorsPrimary, let firstSrc = out.sources.first {
-                ui.selectedSourceId = firstSrc
+            ui.selectedOutputId = target.id
+            if let input = visibleInputs.first(where: { target.gain($0) != nil })
+                ?? visibleInputs.first(where: { target.locked($0) == nil }) {
+                ui.selectedSourceId = input.id
             }
         } label: {
-            HStack(spacing: 12) {
-                StereoMeter(
-                    nodeId: out.id,
-                    dimmed: store.globalBypass || out.bypassed,
-                    label: name,
-                    feed: store.meters
-                )
-                .frame(width: 12, height: 36)
+            HStack(spacing: tight ? 8 : 12) {
+                if case .output(let out) = target {
+                    StereoMeter(
+                        nodeId: out.id,
+                        dimmed: store.globalBypass || out.bypassed,
+                        label: target.name,
+                        feed: store.meters
+                    )
+                    .frame(width: 12, height: 36)
+                }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(name)
+                    Text(target.name)
                         .font(SZFont.ui(14, .semibold))
                         .foregroundStyle(Palette.tx)
                         .lineLimit(1)
@@ -179,10 +177,9 @@ struct MatrixView: View {
                         .foregroundStyle(active ? Color(hex: 0xBBBBBB) : Palette.mut)
                         .lineLimit(1)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
-            .frame(width: width, height: 72)
+            .padding(.horizontal, tight ? 10 : 16)
+            .frame(width: width, height: 72, alignment: .leading)
             .background(active ? Palette.focus : Palette.cellBg)
             .overlay(alignment: .leading) {
                 Rectangle().fill(Color(hex: 0x2C2C2C)).frame(width: 1)
@@ -193,21 +190,22 @@ struct MatrixView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(name), \(sub)")
+        .accessibilityLabel("\(target.name), \(sub)")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityIdentifier(AccessibilityID.matrixCol(out.id))
+        .accessibilityIdentifier(AccessibilityID.matrixCol(target.id))
     }
 
     private func sourceLabel(_ inp: InputNodeModel) -> some View {
-        let name = inp.id == "system" ? "System" : inp.name
+        let name = inp.displayName
+        let armed = store.isInputArmed(inp)
         let sub: String = {
-            if let ch = inp.hardwareChannels { return "In \(ch + 1)/\(ch + 2)" }
+            if let ch = inp.hardwareChannels { return "In \(ch + 1)/\(ch + 2)\(armed ? "" : " · Off")" }
             return "Mac audio"
         }()
         return HStack(spacing: 11) {
             StereoMeter(
                 nodeId: inp.id,
-                dimmed: store.globalBypass || inp.isBypassed,
+                dimmed: store.globalBypass || inp.isBypassed || !armed,
                 label: name,
                 feed: store.meters
             )
@@ -229,24 +227,18 @@ struct MatrixView: View {
 
     // MARK: - Shared Route Gain Strip & Output Monitor Bar
 
-    private func gainStrip(output: OutputNodeModel, input: InputNodeModel) -> some View {
-        let outName = output.is_primary ? "Main" : output.name
-        let inName = input.id == "system" ? "System" : input.name
-        let routeTitle = "\(inName) → \(outName)"
-        let currentGain = output.routeGain(for: input.id)
+    private func gainStrip(target: MixTarget, input: InputNodeModel) -> some View {
+        let routeTitle = "\(input.displayName) → \(target.name)"
+        func set(_ gain: RouteGainModel?) { store.setGain(target, inputId: input.id, gain: gain) }
         return HStack(spacing: 12) {
             Text(routeTitle)
                 .font(SZFont.ui(13, .semibold))
                 .foregroundStyle(Palette.tx)
                 .lineLimit(1)
 
-            if let gain = currentGain {
-                RouteGainSlider(gain: gain, label: "\(routeTitle) gain") { next in
-                    store.setRouteGain(outputId: output.id, inputId: input.id, gain: next)
-                }
-                Button("Disconnect") {
-                    store.setOutputSource(outputId: output.id, inputId: input.id, enabled: false)
-                }
+            if let gain = target.gain(input) {
+                RouteGainSlider(gain: gain, label: "\(routeTitle) gain") { set($0) }
+                Button("Disconnect") { set(nil) }
                 .buttonStyle(GhostButtonStyle(height: 30))
                 .accessibilityIdentifier(AccessibilityID.matrixGainDisconnect)
             } else {
@@ -254,9 +246,7 @@ struct MatrixView: View {
                     .font(SZFont.ui(12))
                     .foregroundStyle(Palette.mut)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Connect at 0 dB") {
-                    store.setOutputSource(outputId: output.id, inputId: input.id, enabled: true)
-                }
+                Button("Connect at 0 dB") { set(.unity) }
                 .buttonStyle(GhostButtonStyle(height: 30))
                 .accessibilityIdentifier(AccessibilityID.matrixGainConnect)
             }
@@ -268,21 +258,33 @@ struct MatrixView: View {
         .overlay(alignment: .bottom) { Hairline(color: Palette.line) }
     }
 
-    private func monitorBar(output: OutputNodeModel) -> some View {
-        let outName = output.is_primary ? "Main" : output.name
-        return HStack(spacing: 12) {
+    /// The Sound Zero device has no monitor mode of its own, so its column shows the input's.
+    @ViewBuilder
+    private func monitorBar(target: MixTarget, input: InputNodeModel) -> some View {
+        switch target {
+        case .output(let out):
+            monitorBar(id: out.id, name: target.name, mode: out.activeMonitorMode) {
+                store.setOutputMonitorMode(outputId: out.id, mode: $0)
+            }
+        case .inputDevice where input.hardwareChannels != nil:
+            monitorBar(id: input.id, name: input.name, mode: input.activeMonitorMode) {
+                store.setInputMonitorMode(inputId: input.id, mode: $0)
+            }
+        case .inputDevice:
+            EmptyView()
+        }
+    }
+
+    private func monitorBar(
+        id: String, name: String, mode: MonitorModeModel, onSelect: @escaping (MonitorModeModel) -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
             HStack(spacing: 9) {
-                Text(outName).font(SZFont.ui(13, .semibold)).foregroundStyle(Palette.tx)
+                Text(name).font(SZFont.ui(13, .semibold)).foregroundStyle(Palette.tx).lineLimit(1)
                 Text("Monitor").font(SZFont.ui(12)).foregroundStyle(Palette.mut)
             }
             Spacer(minLength: 8)
-            MonitorModeBar(
-                outputId: output.id,
-                outputName: outName,
-                selected: output.activeMonitorMode
-            ) { mode in
-                store.setOutputMonitorMode(outputId: output.id, mode: mode)
-            }
+            MonitorModeBar(outputId: id, outputName: name, selected: mode, onSelect: onSelect)
         }
         .padding(.vertical, 12)
         .padding(.horizontal, 20)
@@ -293,46 +295,45 @@ struct MatrixView: View {
 
 /// Interactive Matrix grid cell: `+` connects at 0 dB; connected cell supports click, vertical drag (4 pt/dB), and arrows (±1 dB).
 private struct MatrixCell: View {
-    let output: OutputNodeModel
+    let target: MixTarget
     let input: InputNodeModel
     let isCurrent: Bool
     let width: CGFloat
     let onSelect: () -> Void
-    let onConnect: () -> Void
     let onGain: (RouteGainModel) -> Void
 
     @State private var dragStart: RouteGainModel?
 
     var body: some View {
-        let outName = output.is_primary ? "Main" : output.name
-        let inName = input.id == "system" ? "System" : input.name
-        let mirrored = output.mirrorsPrimary
-        let gain = output.routeGain(for: input.id)
-        let desc = mirrored ? "Mirrors Main" : (gain?.displayText ?? "Connect at 0 dB")
+        let lockedReason = target.locked(input)
+        let locked = lockedReason != nil
+        let gain = target.gain(input)
+        let desc = lockedReason ?? gain?.displayText ?? "Connect at 0 dB"
 
         Button {
-            guard !mirrored else { return }
-            if gain == nil { onConnect() } else { onSelect() }
+            guard !locked else { return }
+            if gain == nil { onGain(.unity) } else { onSelect() }
         } label: {
-            cellContent(mirrored: mirrored, gain: gain)
+            cellContent(locked: locked, gain: gain)
                 .frame(width: width, height: 64)
-                .background(cellBackground(mirrored: mirrored, connected: gain != nil))
+                .background(cellBackground(locked: locked, connected: gain != nil))
                 .overlay(alignment: .leading) {
                     Rectangle().fill(Color(hex: 0x2C2C2C)).frame(width: 1)
                 }
                 .overlay {
-                    if isCurrent && !mirrored {
+                    if isCurrent && !locked {
                         Rectangle().strokeBorder(Color(hex: 0x999999), lineWidth: 1)
                     }
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(mirrored)
+        .disabled(locked)
+        .help(lockedReason ?? "")
         .simultaneousGesture(
             DragGesture(minimumDistance: 3)
                 .onChanged { g in
-                    guard !mirrored, let current = gain else { return }
+                    guard !locked, let current = gain else { return }
                     if dragStart == nil { dragStart = current }
                     let base = dragStart ?? current
                     let next = RouteGainPolicy.dragged(from: base, translationY: g.translation.height)
@@ -344,26 +345,26 @@ private struct MatrixCell: View {
         .onKeyPress(.rightArrow) { nudge(gain, +1) }
         .onKeyPress(.downArrow) { nudge(gain, -1) }
         .onKeyPress(.leftArrow) { nudge(gain, -1) }
-        .accessibilityLabel("\(inName) to \(outName), \(desc)")
+        .accessibilityLabel("\(input.displayName) to \(target.name), \(desc)")
         .accessibilityAddTraits(gain != nil ? .isSelected : [])
-        .accessibilityIdentifier(AccessibilityID.matrixCell(output.id, input.id))
+        .accessibilityIdentifier(AccessibilityID.matrixCell(target.id, input.id))
     }
 
     private func nudge(_ gain: RouteGainModel?, _ delta: Int) -> KeyPress.Result {
-        guard !output.mirrorsPrimary, let gain else { return .ignored }
+        guard let gain else { return .ignored }
         onGain(RouteGainPolicy.step(from: gain, delta: delta))
         return .handled
     }
 
-    private func cellBackground(mirrored: Bool, connected: Bool) -> Color {
-        if isCurrent && !mirrored { return Palette.cellCurrent }
-        if connected && !mirrored { return Palette.cellActive }
+    private func cellBackground(locked: Bool, connected: Bool) -> Color {
+        if isCurrent && !locked { return Palette.cellCurrent }
+        if connected && !locked { return Palette.cellActive }
         return Palette.cellBg
     }
 
     @ViewBuilder
-    private func cellContent(mirrored: Bool, gain: RouteGainModel?) -> some View {
-        if mirrored {
+    private func cellContent(locked: Bool, gain: RouteGainModel?) -> some View {
+        if locked {
             Text("—").font(SZFont.ui(13)).foregroundStyle(Palette.mut)
         } else if let gain {
             VStack(spacing: 7) {

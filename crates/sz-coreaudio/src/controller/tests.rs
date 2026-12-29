@@ -3,6 +3,7 @@ use crate::plugin_pool::PluginPool;
 use std::sync::Arc;
 use sz_engine::AudioProcessor;
 use sz_host::scanner::list_au_plugins;
+use sz_model::reducer::{Effect, Event, reduce};
 use sz_model::{AppState, ChainOwner, OutputId, PluginFormat, PluginSlot, PluginSlotStatus};
 use sz_protocol::SampleRate;
 
@@ -17,6 +18,7 @@ fn apple_lowpass_slot() -> Result<PluginSlot, &'static str> {
     Ok(PluginSlot {
         plugin_id: desc.id,
         display_name: desc.name,
+        nickname: None,
         format: PluginFormat::AudioUnit,
         status: PluginSlotStatus::Healthy,
         bundle_path: None,
@@ -216,6 +218,10 @@ fn compile_graph_sweeps_removed_secondary_outputs_and_excludes_bypassed_latency(
     assert!(pool.get_live(&primary_owner, 0).is_some());
     assert!(pool.get_live(&sec_owner, 0).is_some());
     assert!(!data_dir.join("active_plugins.txt").exists());
+    let mut delays = pool.slot_latencies();
+    delays.sort_by_key(|d| d.owner != primary_owner);
+    let owners: Vec<_> = delays.iter().map(|d| (&d.owner, d.slot_index)).collect();
+    assert_eq!(owners, [(&primary_owner, 0), (&sec_owner, 0)]);
 
     // Global bypass reports 0 active latency.
     state.global_bypass = true;
@@ -314,5 +320,80 @@ fn live_settings_are_never_captured_into_a_slot_they_do_not_belong_to() -> TestR
     }
     drop(ctrl);
     let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
+}
+
+/// Main's level with a steady 0.5 on hardware input 1/2: the first sample, and one 100 ms later.
+/// The Sound Zero input device must carry the same level at the end, on the same channels.
+fn main_level(graph: &mut sz_engine::CompiledGraph) -> (f32, f32) {
+    let mic = [0.5_f32; 64];
+    let mut first = None;
+    let mut last = 0.0;
+    let mut send = [0.0_f32; 4];
+    for _ in 0..75 {
+        let (mut left, mut right) = ([0.0_f32; 64], [0.0_f32; 64]);
+        let mut outs: [&mut [f32]; 2] = [&mut left, &mut right];
+        graph.process_block_rt(&[0.0; 64], &[0.0; 64], &[(&mic, &mic)], &mut outs);
+        first = first.or(left.first().copied());
+        last = left.last().copied().unwrap_or(f32::NAN);
+        let mut device = [[0.0_f32; 64]; 4];
+        let mut channels: Vec<&mut [f32]> = device.iter_mut().map(|c| &mut c[..]).collect();
+        graph.render_sends_rt(&mut channels);
+        send = device.map(|c| c.last().copied().unwrap_or(f32::NAN));
+    }
+    assert!((send[0] - last).abs() < 1e-3 && (send[1] - last).abs() < 1e-3);
+    assert_eq!(send[2..], [0.0; 2]);
+    (first.unwrap_or(f32::NAN), last)
+}
+
+#[test]
+fn a_disarmed_input_fades_out_and_stays_silent_across_a_rebuild()
+-> Result<(), sz_model::DomainError> {
+    let mic = sz_model::InputId::new("in-mic")?;
+    let mut open = AppState::initial();
+    for event in [
+        Event::AddHardwareInput {
+            id: mic.clone(),
+            channels: sz_protocol::ChannelPair::PAIR_1_2,
+            name: "Mic".to_owned(),
+        },
+        Event::SetOutputSource {
+            output_id: OutputId::primary(),
+            input_id: mic.clone(),
+            enabled: true,
+        },
+    ] {
+        open = reduce(&open, event)?.0;
+    }
+    let (disarmed, effects) = reduce(
+        &open,
+        Event::SetInputArmed {
+            input_id: mic,
+            armed: false,
+        },
+    )?;
+    assert!(
+        !effects.contains(&Effect::RebuildAudioGraph),
+        "disarming must not interrupt the audio"
+    );
+
+    let mut pool = PluginPool::with_data_dir(temp_data_dir("input-arm"));
+    let rate = SampleRate::HZ_48000;
+    let (mut graph, _, routes) = LiveController::compile_graph(&open, &mut pool, rate);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    assert!(near(main_level(&mut graph).1, 0.5));
+    for route in &routes {
+        route.apply(&disarmed);
+    }
+    let (first, last) = main_level(&mut graph);
+    assert!(
+        first > 0.4 && near(last, 0.0),
+        "ramps from {first} to {last}"
+    );
+
+    // A preset or device change rebuilds the graph; the disarmed input must not leak a single block.
+    let (mut graph, _, _) = LiveController::compile_graph(&disarmed, &mut pool, rate);
+    let (first, last) = main_level(&mut graph);
+    assert!(near(first, 0.0) && near(last, 0.0));
     Ok(())
 }

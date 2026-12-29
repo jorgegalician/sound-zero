@@ -61,7 +61,7 @@ struct OutputRow: View {
         )
     }
 
-    private var displayName: String { output.is_primary ? "Main" : output.name }
+    private var displayName: String { output.displayName }
 
     private var rowSubtitle: String? {
         if output.mirrorsPrimary { return nil }
@@ -142,21 +142,12 @@ struct OutputRow: View {
         return FlowWrap(spacing: 6) {
             ForEach(inputs) { input in
                 let gain = output.routeGain(for: input.id)
-                let connected = gain != nil
-                let labelBase = input.id == "system" ? "System" : input.name
-                let title = gain.map { "\(labelBase) \($0.displayText)" } ?? labelBase
-                Button {
-                    store.setOutputSource(outputId: output.id, inputId: input.id, enabled: !connected)
-                } label: {
-                    HStack(spacing: 4) {
-                        steady(labelBase, widest: labelBase, .leading)
-                        steady(gain?.displayText ?? "", widest: RouteGainModel.db(-60).displayText, .trailing)
-                    }
+                RouteChip(
+                    name: input.displayName, gain: gain,
+                    accessibilityId: AccessibilityID.rackSource(output.id, input.id)
+                ) {
+                    store.setOutputSource(outputId: output.id, inputId: input.id, enabled: gain == nil)
                 }
-                .buttonStyle(ChipButtonStyle(selected: connected))
-                .accessibilityLabel(title)
-                .accessibilityAddTraits(connected ? .isSelected : [])
-                .accessibilityIdentifier(AccessibilityID.rackSource(output.id, input.id))
             }
             Button("Gain…") {
                 let preferred = inputs.first {
@@ -169,14 +160,6 @@ struct OutputRow: View {
             .accessibilityLabel("Adjust route gains for \(displayName) in Matrix")
             .accessibilityIdentifier(AccessibilityID.rackGainLink(output.id))
         }
-    }
-
-    /// Text as wide as `widest` in the selected weight, so connecting a source never moves the next chip.
-    private func steady(_ text: String, widest: String, _ alignment: Alignment) -> some View {
-        Text(widest)
-            .fontWeight(.semibold)
-            .hidden()
-            .overlay(alignment: alignment) { Text(text).fixedSize() }
     }
 
     private func effectiveMain(_ device: DeviceModel?) -> UInt16 {
@@ -293,7 +276,7 @@ struct OutputDeviceMenu: View {
 
         Menu {
             ForEach(store.outputDevices) { d in
-                Toggle(d.output_channels == 1 ? "\(d.name) (waiting for stereo)" : d.name, isOn: Binding(
+                Toggle(d.name, isOn: Binding(
                     get: { d.uid == activeUid && connecting == nil },
                     set: { _ in onSelectConnected(d.uid) }
                 ))

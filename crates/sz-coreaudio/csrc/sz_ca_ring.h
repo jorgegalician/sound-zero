@@ -31,6 +31,13 @@ static inline void apply_mute_ramp(sz_ca_session_t *s, uint32_t frames) {
     atomic_store_explicit(&s->rt_mute_silent_blocks, 0u, memory_order_release);
 }
 
+/* A headset on a call has one output channel. Halving the sum keeps full scale from clipping. */
+static inline void mix_to_mono(sz_ca_session_t *s, uint32_t frames) {
+    for (uint32_t f = 0; f < frames; ++f) {
+        s->out_planar[0][f] = s->out_planar[1][f] = 0.5f * (s->out_planar[0][f] + s->out_planar[1][f]);
+    }
+}
+
 /* Included by the IOProc and its deterministic harness. Single reader and writer.
  * The writer advances valid_start before overwriting, write_end after copying,
  * and brackets timeline changes with an odd epoch. Never spin on a late writer. */

@@ -25,9 +25,7 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-if [[ ! -f "$ROOT/target/release/libsz_ffi.a" ]]; then
-    cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi
-fi
+cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sz-ffi
 
 # Compile the exact shipping SwiftUI views (excluding @main SoundZeroApp.swift, AppIntents and Sparkle)
 # together with VisualSnapshots/main.swift.
@@ -86,6 +84,7 @@ diff_dir = pathlib.Path(sys.argv[3])
 REQUIRED = [
     "rack",
     "matrix",
+    "input",
     "main",
     "speakers",
     "picker",

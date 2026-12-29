@@ -5,7 +5,27 @@ use super::PluginPool;
 use sz_engine::AudioProcessor;
 use sz_model::{AppState, ChainOwner, InputId, OutputNode, PluginSlot, PluginSlotStatus};
 
+/// The delay one loaded plug-in adds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotLatency {
+    pub owner: ChainOwner,
+    pub slot_index: usize,
+    pub frames: u32,
+}
+
 impl PluginPool {
+    /// Every loaded plug-in, bypassed ones too: the figure says what turning it on costs.
+    pub(crate) fn slot_latencies(&self) -> Vec<SlotLatency> {
+        self.live
+            .iter()
+            .map(|((owner, slot_index, _), entry)| SlotLatency {
+                owner: owner.clone(),
+                slot_index: *slot_index,
+                frames: entry.plugin.latency_frames(),
+            })
+            .collect()
+    }
+
     pub(crate) fn render_error(&self) -> Option<String> {
         self.live
             .iter()

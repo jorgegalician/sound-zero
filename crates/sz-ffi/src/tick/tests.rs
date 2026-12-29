@@ -39,6 +39,7 @@ fn payload_json(devices: &[DeviceDto], device_volume: Option<f32>) -> serde_json
         telemetry: TelemetryDto::from_session(&SessionTelemetry::default()),
         meters: Vec::new(),
         apps: Vec::new(),
+        slot_latency: Vec::new(),
         recovery_events: Vec::new(),
         last_error: None,
         driver_installed: true,
@@ -96,6 +97,18 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
     state
         .presets
         .push(sz_model::ChainPreset::from_state("Babyface", &state));
+    state.disarmed_inputs = vec![sz_protocol::ChannelPair::PAIR_3_4];
+    let assignment = |preset| sz_model::DeviceAssignment {
+        preset,
+        device_name: "Name".to_owned(),
+    };
+    for (uid, preset) in [
+        ("a", sz_model::DevicePreset::Default),
+        ("b", sz_model::DevicePreset::Saved("HD650".to_owned())),
+    ] {
+        let uid = sz_model::DeviceUid::new(uid).map_err(|e| format!("{e:?}"))?;
+        state.device_presets.insert(uid, assignment(preset));
+    }
     let devices = [
         device("Babyface", 12, None),
         device("AirPods", 2, Some(HardwareVolume::Stereo)),
@@ -128,6 +141,11 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
             playing: true,
             favorite: false,
         }],
+        slot_latency: vec![SlotLatencyDto {
+            owner_id: "primary".to_owned(),
+            slot_index: 1,
+            frames: 240,
+        }],
         recovery_events: vec!["ok".to_owned()],
         last_error: None,
         driver_installed: true,
@@ -136,7 +154,7 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
     let json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let models_path = root.join("app/Sources/SoundZeroApp/Store/SoundZeroModels.swift");
+    let store = root.join("app/Sources/SoundZeroApp/Store");
     let pid = std::process::id();
     let harness_src = std::env::temp_dir().join(format!("sz_swift_schema_{pid}.swift"));
     let harness_bin = std::env::temp_dir().join(format!("sz_swift_schema_{pid}"));
@@ -166,6 +184,10 @@ struct VerifySchema {
         precondition(decoded.apps.first?.playing == true, "app playing mismatch")
         precondition(decoded.state?.inputs[0].isBypassed == true, "input bypass mismatch")
         precondition(decoded.state?.outputs[0].mirrorsPrimary == false, "mirror default mismatch")
+        precondition(decoded.state?.disarmed_inputs == [2], "disarmed inputs mismatch")
+        precondition(decoded.state?.device_presets?["a"]?.preset == .standard, "Default device preset mismatch")
+        precondition(decoded.state?.device_presets?["b"]?.preset == .saved("HD650"), "saved device preset mismatch")
+        precondition(decoded.slot_latency.first?.frames == 240, "slot delay mismatch")
         precondition(decoded.state?.presets.count == 2, "presets count mismatch")
         precondition(decoded.state?.presets[0].name == "HD650" && decoded.state?.presets[0].config == nil, "legacy preset decode mismatch")
         precondition(decoded.state?.presets[1].name == "Babyface" && decoded.state?.presets[1].config?.buffer_frames == 64, "full preset decode mismatch")
@@ -175,7 +197,9 @@ struct VerifySchema {
     std::fs::write(&harness_src, driver_swift).map_err(|e| e.to_string())?;
 
     let compile = Command::new("swiftc")
-        .arg(&models_path)
+        .arg(store.join("SoundZeroModels.swift"))
+        .arg(store.join("DevicePresetModels.swift"))
+        .arg(store.join("InputSendModels.swift"))
         .arg(&harness_src)
         .arg("-o")
         .arg(&harness_bin)

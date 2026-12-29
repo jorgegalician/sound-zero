@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Driver globals normally defined in `driver_plugin.c`. */
 os_log_t g_log = NULL;
@@ -23,7 +24,10 @@ sz_block_table_t g_blocks = {0};
 _Atomic(double) g_rate = 48000.0;
 _Atomic(uint32_t) g_safety = SZ_DEFAULT_SAFETY_OFFSET_FRAMES;
 _Atomic(uint32_t) g_latency = 0;
-_Atomic(bool) g_hidden = true;
+_Atomic(bool) g_hidden = true, g_input_hidden = true;
+_Atomic(double) g_input_rate = 48000.0;
+_Atomic(uint64_t) g_input_io_count = 0;
+_Atomic(bool) g_input_rate_pending = false;
 _Atomic(uint32_t) g_zero_period = 4096;
 _Atomic(uint64_t) g_io_count = 0;
 dispatch_semaphore_t g_watch_wake = NULL;
@@ -232,6 +236,8 @@ static void test_volume_and_props(void) {
     free(blk);
 }
 
+#include "input_device_tests.h"
+
 static void test_security_visibility(void) {
     sz_shared_block_t *blk = calloc(1, sizeof(*blk));
     assert(blk != NULL);
@@ -379,6 +385,8 @@ int main(void) {
     test_clock_p0_p1_hardening();
     test_volume_and_props();
     test_security_visibility();
+    test_input_device_props();
+    test_input_device_visibility();
     test_clients();
     printf("driver_volume, driver_props, driver_security, driver_clients & clock unit tests passed.\n");
     return 0;

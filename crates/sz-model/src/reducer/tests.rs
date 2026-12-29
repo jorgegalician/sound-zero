@@ -1,6 +1,9 @@
-use super::*;
-use crate::PluginSlotStatus;
+use super::{Effect, Event, reduce};
+use crate::{
+    AppState, ChainOwner, DeviceUid, DomainError, InputId, OutputId, PluginSlot, PluginSlotStatus,
+};
 use proptest::prelude::*;
+use sz_protocol::{BufferFrames, ChannelPair, SampleRate};
 
 fn apply(state: &mut AppState, event: Event) -> Result<Vec<Effect>, DomainError> {
     let (next, effects) = reduce(state, event)?;
@@ -165,6 +168,7 @@ fn a_crash_blocks_the_plugin_until_it_is_unblocked() -> Result<(), DomainError> 
             slot: PluginSlot {
                 plugin_id: plugin_id.clone(),
                 display_name: "EQ".to_owned(),
+                nickname: None,
                 format: crate::PluginFormat::AudioUnit,
                 status: PluginSlotStatus::Healthy,
                 bundle_path: None,
@@ -285,6 +289,7 @@ proptest! {
                         slot: PluginSlot {
                             plugin_id: if idx % 3 == 0 { "au.bad.plugin" } else { "au.ok" }.to_owned(),
                             display_name: "P".to_owned(),
+                            nickname: None,
                             format: crate::PluginFormat::AudioUnit,
                             status: PluginSlotStatus::Healthy,
                             bundle_path: None,

@@ -48,9 +48,9 @@ impl LiveController {
         self.last_error.as_deref()
     }
 
-    // A headset can regain stereo without a device-list event. Stream listeners
+    // A headset can get its output channels back without a device-list event. Stream listeners
     // follow the active fallback, so probe only the pending UID at the retry cadence.
-    pub(super) fn retry_due(&mut self, now: Instant, stereo: impl FnOnce(&str) -> bool) -> bool {
+    pub(super) fn retry_due(&mut self, now: Instant, playable: impl FnOnce(&str) -> bool) -> bool {
         if self.sleeping
             || self.state.consent != sz_model::ConsentState::Granted
             || self
@@ -69,7 +69,7 @@ impl LiveController {
             return false;
         }
         self.last_reconcile_attempt = Some(now);
-        stereo(selected.as_str())
+        playable(selected.as_str())
     }
 }
 
@@ -111,6 +111,7 @@ mod tests {
         let slot = PluginSlot {
             plugin_id: "au:61756678:6c706173:6170706c".to_owned(),
             display_name: "AULowpass".to_owned(),
+            nickname: None,
             format: sz_model::PluginFormat::AudioUnit,
             status: sz_model::PluginSlotStatus::Healthy,
             bundle_path: None,

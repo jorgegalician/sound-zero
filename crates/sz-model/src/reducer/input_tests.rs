@@ -1,5 +1,8 @@
-use super::*;
-use crate::PluginSlotStatus;
+use super::{Effect, Event, reduce};
+use crate::{
+    AppState, AppVolume, ChainOwner, DomainError, InputId, OutputId, PluginSlot, PluginSlotStatus,
+};
+use sz_protocol::{ChannelPair, RouteGain};
 
 fn pair(left: u16) -> ChannelPair {
     ChannelPair::new(left).unwrap_or(ChannelPair::PAIR_1_2)
@@ -11,6 +14,7 @@ fn input_chains_mirror_and_hardware_input_limits() -> Result<(), DomainError> {
     let slot = PluginSlot {
         plugin_id: "au:gate".to_owned(),
         display_name: "Gate".to_owned(),
+        nickname: None,
         format: crate::PluginFormat::AudioUnit,
         status: PluginSlotStatus::Healthy,
         bundle_path: None,
@@ -241,5 +245,79 @@ fn muting_an_app_silences_it_in_the_driver_and_unmuting_restores_its_slider()
         ),
         Err(DomainError::EmptyIdentifier("app_id"))
     );
+    Ok(())
+}
+
+#[test]
+fn an_input_passes_through_to_the_same_channels_until_told_otherwise() -> Result<(), DomainError> {
+    let mic = InputId::new("mic")?;
+    let mut state = AppState::initial();
+    let mut apply = |event| -> Result<(AppState, Vec<Effect>), DomainError> {
+        let (next, effects) = reduce(&state, event)?;
+        state = next.clone();
+        Ok((next, effects))
+    };
+    let sent = |s: &AppState| {
+        let input = s.inputs.iter().find(|i| i.id.as_str() == "mic")?;
+        Some((input.send_channels()?.left(), s.sent_gain(input)?))
+    };
+    let channels = |channels| Event::SetInputSendChannels {
+        input_id: InputId(String::from("mic")),
+        channels,
+    };
+    let gain = |gain| Event::SetInputSendGain {
+        input_id: InputId(String::from("mic")),
+        gain,
+    };
+    let own = |left| Event::SetInputChannels {
+        input_id: InputId(String::from("mic")),
+        channels: pair(left),
+    };
+    let add = Event::AddHardwareInput {
+        id: mic.clone(),
+        name: "Mic".to_owned(),
+        channels: pair(2),
+    };
+    assert_eq!(sent(&apply(add)?.0), Some((2, RouteGain::UNITY)));
+    assert_eq!(sent(&apply(own(4))?.0), Some((4, RouteGain::UNITY)));
+
+    // A chosen pair stays when the input moves; choosing its own pair follows it again.
+    apply(channels(Some(pair(0))))?;
+    assert_eq!(sent(&apply(own(6))?.0), Some((0, RouteGain::UNITY)));
+    apply(channels(Some(pair(6))))?;
+    assert_eq!(sent(&apply(own(8))?.0), Some((8, RouteGain::UNITY)));
+    // Pairs past the device's 16 channels are not sent anywhere the user did not ask for.
+    assert_eq!(sent(&apply(own(16))?.0), None);
+    assert_eq!(
+        apply(channels(Some(pair(16)))),
+        Err(DomainError::SendChannelsOutOfRange(pair(16)))
+    );
+    apply(own(0))?;
+
+    let (_, effects) = apply(gain(Some(RouteGain::from_db(-6).unwrap_or_default())))?;
+    assert!(
+        !effects.contains(&Effect::RebuildAudioGraph),
+        "a level moves live"
+    );
+    let (disarmed, _) = apply(Event::SetInputArmed {
+        input_id: mic.clone(),
+        armed: false,
+    })?;
+    assert_eq!(sent(&disarmed), Some((0, RouteGain::Muted)));
+    let (cut, effects) = apply(gain(None))?;
+    assert_eq!(sent(&cut), None);
+    assert!(effects.contains(&Effect::RebuildAudioGraph));
+
+    // System audio never goes there, and a state saved before D56 passes straight through.
+    let system = Event::SetInputSendGain {
+        input_id: InputId::system(),
+        gain: Some(RouteGain::UNITY),
+    };
+    assert_eq!(apply(system), Err(DomainError::HardwareInputOnly));
+    let old = r#"{"id":"mic","name":"Mic","kind":{"Hardware":{"channels":2}},"chain":[]}"#;
+    let old: crate::InputNode =
+        serde_json::from_str(old).map_err(|_| DomainError::ConsentRequired)?;
+    assert_eq!(old.send_channels(), Some(pair(2)));
+    assert_eq!(old.send.gain, Some(RouteGain::UNITY));
     Ok(())
 }

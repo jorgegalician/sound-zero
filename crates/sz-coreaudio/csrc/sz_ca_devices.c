@@ -50,6 +50,14 @@ uint32_t sz_ca_count_stream_channels(AudioObjectID dev, AudioObjectPropertyScope
     return total;
 }
 
+void sz_ca_map_outputs(sz_ca_session_t *s) {
+    s->out_map_count = sz_ca_count_stream_channels(s->device_id, kAudioObjectPropertyScopeOutput,
+                                                   s->out_map, SZ_MAX_OUT_CHANNELS);
+    if (s->out_map_count > SZ_MAX_OUT_CHANNELS) s->out_map_count = SZ_MAX_OUT_CHANNELS;
+    s->mono_output = s->out_map_count == 1;
+    if (s->mono_output) s->out_map[s->out_map_count++] = s->out_map[0];
+}
+
 AudioObjectID sz_ca_find_device_by_uid(const char *uid) {
     if (!uid || uid[0] == '\0') return kAudioObjectUnknown;
     CFStringRef cf = CFStringCreateWithCString(NULL, uid, kCFStringEncodingUTF8);
@@ -82,6 +90,26 @@ bool sz_ca_get_channel_name(uint32_t device_id, bool is_input, uint32_t one_base
     const bool ok = CFStringGetCString(s, out_buf, (CFIndex)cap, kCFStringEncodingUTF8);
     CFRelease(s);
     return ok && out_buf[0] != '\0';
+}
+
+bool sz_ca_default_input_uid(char *out_buf, uint32_t cap) {
+    AudioObjectID dev = kAudioObjectUnknown;
+    if (!sz_ca_get_prop(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultInputDevice,
+                        kAudioObjectPropertyScopeGlobal, &dev, sizeof(dev)) ||
+        dev == kAudioObjectUnknown) {
+        return false;
+    }
+    get_device_str(dev, kAudioDevicePropertyDeviceUID, out_buf, cap);
+    return out_buf[0] != '\0';
+}
+
+bool sz_ca_set_default_input(const char *uid) {
+    const AudioObjectID dev = sz_ca_find_device_by_uid(uid);
+    if (dev == kAudioObjectUnknown) return false;
+    const AudioObjectPropertyAddress a = {kAudioHardwarePropertyDefaultInputDevice,
+                                          kAudioObjectPropertyScopeGlobal,
+                                          kAudioObjectPropertyElementMain};
+    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, sizeof(dev), &dev) == noErr;
 }
 
 /* Bumped when a listed device changes in a way the UI shows. Separate from the device-list
@@ -153,7 +181,7 @@ uint32_t sz_ca_list_devices(sz_ca_device_info_t *out_list, uint32_t max_count) {
     for (uint32_t i = 0; i < n && written < max_count; ++i) {
         char uid[256];
         get_device_str(ids[i], kAudioDevicePropertyDeviceUID, uid, sizeof(uid));
-        if (strcmp(uid, SZ_DEVICE_UID) == 0) continue;
+        if (strcmp(uid, SZ_DEVICE_UID) == 0 || strcmp(uid, SZ_INPUT_DEVICE_UID) == 0) continue;
         const uint32_t out_ch =
             sz_ca_count_stream_channels(ids[i], kAudioObjectPropertyScopeOutput, NULL, 0);
         const uint32_t in_ch =
@@ -201,6 +229,11 @@ static void install_device_list_listeners(void) {
                                         kAudioObjectPropertyElementMain};
         (void)AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, ca_device_list_listener, NULL);
     }
+    /* The default input must not reset the open-retry backoff, so it counts as a detail. */
+    const AudioObjectPropertyAddress input = {kAudioHardwarePropertyDefaultInputDevice,
+                                              kAudioObjectPropertyScopeGlobal,
+                                              kAudioObjectPropertyElementMain};
+    (void)AudioObjectAddPropertyListener(kAudioObjectSystemObject, &input, ca_device_details_listener, NULL);
 }
 
 uint64_t sz_ca_device_list_generation(void) {
