@@ -35,11 +35,18 @@ final class PanelState {
     var availableUpdate: String? = nil
     var appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 
-    @ObservationIgnored var onTogglePin: () -> Void = {}
-    @ObservationIgnored var onContentHeight: (CGFloat) -> Void = { _ in }
-    @ObservationIgnored var onDismiss: () -> Void = {}
-    @ObservationIgnored var onOpenSettings: () -> Void = {}
-    @ObservationIgnored var onCheckForUpdates: () -> Void = {}
+    /// Attached by `PanelController` after the first draw. Views call the methods below: a view that
+    /// kept one of these closures would keep the empty one.
+    @ObservationIgnored fileprivate var onTogglePin: () -> Void = {}
+    @ObservationIgnored fileprivate var onContentHeight: (CGFloat) -> Void = { _ in }
+    @ObservationIgnored fileprivate var onDismiss: () -> Void = {}
+    @ObservationIgnored fileprivate var onOpenSettings: () -> Void = {}
+    @ObservationIgnored fileprivate var onCheckForUpdates: () -> Void = {}
+
+    func togglePin() { onTogglePin() }
+    func contentHeightChanged(_ height: CGFloat) { onContentHeight(height) }
+    func openSettings() { onOpenSettings() }
+    func checkForUpdates() { onCheckForUpdates() }
 
     func toggleDrawer(_ nodeId: String, selectOutput: Bool = false) {
         searchNodeId = nil

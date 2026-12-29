@@ -36,7 +36,7 @@ struct PopoverView: View {
             RoundedRectangle(cornerRadius: 15)
                 .strokeBorder(ui.pinned ? Palette.accl : Palette.panelBorder, lineWidth: 1)
         )
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { ui.onContentHeight($0) }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { ui.contentHeightChanged($0) }
         .frame(maxHeight: .infinity, alignment: .top)
         .font(SZFont.ui(13))
         .foregroundStyle(Palette.tx)
@@ -124,7 +124,7 @@ private struct HeaderView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Button(action: ui.onTogglePin) {
+            Button(action: ui.togglePin) {
                 PinGlyph()
                     .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                     .frame(width: 16, height: 16)
@@ -161,7 +161,7 @@ private struct HeaderView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("View")
 
-            Button(action: ui.onOpenSettings) { GearGlyph() }
+            Button(action: ui.openSettings) { GearGlyph() }
             .buttonStyle(SquareButtonStyle(size: 29, radius: 6))
             .help("Settings…")
             .accessibilityLabel("Settings")
@@ -266,7 +266,7 @@ private struct NoticeBand: View {
             band {
                 Text("Install the Sound Zero driver in Settings.").foregroundStyle(Palette.mut)
                 Spacer()
-                Button("Settings…") { ui.onOpenSettings() }
+                Button("Settings…") { ui.openSettings() }
                     .buttonStyle(GhostButtonStyle(height: 28))
             }
         } else if store.state != nil && !store.isConsentGranted {
@@ -281,7 +281,7 @@ private struct NoticeBand: View {
             band {
                 Text("Sound Zero \(version) is available.").foregroundStyle(Palette.mut)
                 Spacer()
-                Button("Update…") { ui.onCheckForUpdates() }
+                Button("Update…") { ui.checkForUpdates() }
                     .buttonStyle(GhostButtonStyle(height: 28))
             }
         }

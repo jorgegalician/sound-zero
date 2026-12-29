@@ -97,7 +97,7 @@ struct SettingsSection: View {
                     .font(SZFont.ui(13))
                     .foregroundStyle(Palette.tx)
                 Spacer(minLength: 8)
-                Button("Check for Updates…") { ui.onCheckForUpdates() }
+                Button("Check for Updates…") { ui.checkForUpdates() }
                     .buttonStyle(GhostButtonStyle(height: 30))
                     .disabled(driverBusy)
                     .accessibilityIdentifier(AccessibilityID.settingsUpdates)
