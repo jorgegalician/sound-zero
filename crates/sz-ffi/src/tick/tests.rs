@@ -40,6 +40,7 @@ fn payload_json(devices: &[DeviceDto], device_volume: Option<f32>) -> serde_json
         meters: Vec::new(),
         apps: Vec::new(),
         slot_latency: Vec::new(),
+        mics: Vec::new(),
         recovery_events: Vec::new(),
         last_error: None,
         driver_installed: true,
@@ -98,6 +99,26 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
         .presets
         .push(sz_model::ChainPreset::from_state("Babyface", &state));
     state.disarmed_inputs = vec![sz_protocol::ChannelPair::PAIR_3_4];
+    let airpods = sz_model::DeviceUid::new("20-52:input").map_err(|e| format!("{e:?}"))?;
+    state.inputs.push(sz_model::InputNode {
+        id: sz_model::InputId::new("in-air").map_err(|e| format!("{e:?}"))?,
+        name: "AirPods".to_owned(),
+        kind: sz_model::InputKind::Hardware {
+            channels: sz_protocol::ChannelPair::PAIR_1_2,
+        },
+        device: Some(sz_model::InputDevice {
+            uid: airpods.clone(),
+            name: "AirPods".to_owned(),
+        }),
+        chain: Vec::new(),
+        bypassed: false,
+        send: sz_model::InputSend::default(),
+        monitor_mode: sz_protocol::MonitorMode::Stereo,
+    });
+    state.disarmed_mics = vec![sz_model::DisarmedMic {
+        device_uid: airpods,
+        channels: sz_protocol::ChannelPair::PAIR_1_2,
+    }];
     let assignment = |preset| sz_model::DeviceAssignment {
         preset,
         device_name: "Name".to_owned(),
@@ -146,6 +167,12 @@ fn swift_models_decode_real_tick_payload_json() -> Result<(), String> {
             slot_index: 1,
             frames: 240,
         }],
+        mics: mic_dtos(vec![MicReading {
+            input_id: "in-air".to_owned(),
+            status: sz_coreaudio::controller::mics::MicStatus::KeptClosed,
+            latency_us: 21_000,
+            misses: 1,
+        }]),
         recovery_events: vec!["ok".to_owned()],
         last_error: None,
         driver_installed: true,
@@ -185,6 +212,9 @@ struct VerifySchema {
         precondition(decoded.state?.inputs[0].isBypassed == true, "input bypass mismatch")
         precondition(decoded.state?.outputs[0].mirrorsPrimary == false, "mirror default mismatch")
         precondition(decoded.state?.disarmed_inputs == [2], "disarmed inputs mismatch")
+        precondition(decoded.state?.inputs[1].device?.uid == "20-52:input" && decoded.state?.inputs[0].device == nil, "input device mismatch")
+        precondition(decoded.state?.disarmed_mics?.first?.channels == 0, "disarmed mics mismatch")
+        precondition(decoded.mics.first?.status == .keptClosed && decoded.mics.first?.latency_us == 21_000, "mic status mismatch")
         precondition(decoded.state?.device_presets?["a"]?.preset == .standard, "Default device preset mismatch")
         precondition(decoded.state?.device_presets?["b"]?.preset == .saved("HD650"), "saved device preset mismatch")
         precondition(decoded.slot_latency.first?.frames == 240, "slot delay mismatch")
@@ -200,6 +230,7 @@ struct VerifySchema {
         .arg(store.join("SoundZeroModels.swift"))
         .arg(store.join("DevicePresetModels.swift"))
         .arg(store.join("InputSendModels.swift"))
+        .arg(store.join("MicModels.swift"))
         .arg(&harness_src)
         .arg("-o")
         .arg(&harness_bin)

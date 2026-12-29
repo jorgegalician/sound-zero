@@ -95,8 +95,15 @@ extension SoundZeroStore {
     }
 
     @discardableResult
-    func addHardwareInput(id: String = "in-\(UUID().uuidString.prefix(8).lowercased())", leftChannel: UInt16, name: String) -> String? {
-        if dispatch(["cmd": "AddHardwareInput", "id": id, "left_channel": leftChannel, "name": name]) {
+    func addHardwareInput(
+        id: String = "in-\(UUID().uuidString.prefix(8).lowercased())", leftChannel: UInt16, name: String,
+        device: InputDeviceModel? = nil
+    ) -> String? {
+        let added = dispatch([
+            "cmd": "AddHardwareInput", "id": id, "left_channel": leftChannel, "name": name,
+            "device": device?.json ?? NSNull(),
+        ])
+        if added {
             return id
         }
         return nil
@@ -108,6 +115,15 @@ extension SoundZeroStore {
 
     func setInputChannels(inputId: String, leftChannel: UInt16) {
         dispatch(["cmd": "SetInputChannels", "input_id": inputId, "left_channel": leftChannel])
+    }
+
+    /// Moves an input to a pair of another device and names it after that one.
+    @discardableResult
+    func setInputDevice(inputId: String, to choice: InputChoice) -> Bool {
+        dispatch([
+            "cmd": "SetInputDevice", "input_id": inputId, "name": choice.inputName,
+            "left_channel": choice.left, "device": choice.device?.json ?? NSNull(),
+        ])
     }
 
     /// An input that is not armed is silent everywhere, whatever preset loads (D51).

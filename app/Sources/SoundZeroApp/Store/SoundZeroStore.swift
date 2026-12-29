@@ -58,6 +58,8 @@ final class SoundZeroStore {
     private(set) var pluginCatalog: [PluginCatalogItem] = []
     private(set) var pluginCatalogLoading = false
     private(set) var slotLatency: [SlotLatencyModel] = []
+    /// Status by input id, for inputs that are not on the playing device.
+    private(set) var micStatus: [String: MicStatusModel] = [:]
     /// The APPS list without its levels (those go to `meters`), so it changes only when an app
     /// starts, stops, or its volume or star changes.
     private(set) var apps: [AppRowModel] = []
@@ -106,7 +108,8 @@ final class SoundZeroStore {
         lastError: String? = nil,
         selectedPreset: String? = nil,
         pluginCatalog: [PluginCatalogItem] = [],
-        slotLatency: [SlotLatencyModel] = []
+        slotLatency: [SlotLatencyModel] = [],
+        micStatus: [String: MicStatusModel] = [:]
     ) {
         self.handle = nil
         self.state = fixtureState
@@ -122,6 +125,7 @@ final class SoundZeroStore {
         self.fullPluginCatalog = pluginCatalog
         self.pluginCatalog = pluginCatalog
         self.slotLatency = slotLatency
+        self.micStatus = micStatus
         self.meters.ingest(meterSnapshots, apps: apps)
     }
 
@@ -157,7 +161,8 @@ final class SoundZeroStore {
             panelVisible: panelVisible, now: Date(), boostUntil: boostUntil,
             appVolumesSet: !(state?.app_volumes ?? [:]).isEmpty,
             meterActive: onMainPeaks != nil && (driverIoRunning || Date() < meterActiveUntil),
-            connectingBluetooth: connectingBluetooth != nil
+            connectingBluetooth: connectingBluetooth != nil,
+            microphoneWaiting: micStatus.values.contains(.idle)
         )
         guard wanted != timerInterval || timer == nil else { return }
         timer?.invalidate()
@@ -202,6 +207,8 @@ final class SoundZeroStore {
         if driverInstalled != payload.driver_installed { driverInstalled = payload.driver_installed }
         checkPendingBluetoothConnect(now: Date())
         if slotLatency != payload.slot_latency { slotLatency = payload.slot_latency }
+        let newMics = Dictionary(payload.mics.map { ($0.input_id, $0.status) }) { first, _ in first }
+        if micStatus != newMics { micStatus = newMics }
         let newHealth = HealthModel(payload.telemetry)
         let nextBaseline = DropCounterPolicy.nextBaseline(
             total: newHealth.lateCallbacks, baseline: dropCountBaseline
@@ -330,6 +337,9 @@ final class SoundZeroStore {
 
     func isInputArmed(_ input: InputNodeModel) -> Bool {
         guard let left = input.hardwareChannels else { return true }
+        if let uid = input.device?.uid {
+            return !(state?.disarmed_mics ?? []).contains { $0.device_uid == uid && $0.channels == left }
+        }
         return !(state?.disarmed_inputs?.contains(left) ?? false)
     }
 
@@ -351,5 +361,10 @@ final class SoundZeroStore {
 
     var hardwareInputs: [InputNodeModel] {
         state?.inputs.filter { $0.hardwareChannels != nil } ?? []
+    }
+
+    /// System, and the inputs there is something to do with while this device plays.
+    var visibleInputs: [InputNodeModel] {
+        state?.inputs.filter { InputChoicePolicy.isShown($0, active: activeDevice) } ?? []
     }
 }

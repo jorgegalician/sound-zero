@@ -8,9 +8,10 @@ use std::path::Path;
 /// `sz_protocol::INPUT_DEVICE_CHANNELS`; this crate depends on no other.
 const INPUT_DEVICE_CHANNELS: u64 = 16;
 
-pub(crate) const USAGE: [&str; 9] = [
+pub(crate) const USAGE: [&str; 10] = [
     "inputs [--json]                   List inputs (System + hardware inputs)",
-    "input add <id> <left_ch> <name>   Add hardware input pair (up to 4)",
+    "input add <id> <left_ch> <name> [device]  Add an input pair of the playing interface, or of a device",
+    "input device <id> <left_ch> <device>      Move an input to another device's microphone",
     "input remove <id>                 Remove a hardware input",
     "input pair <id> <left_ch>         Change hardware input stereo pair",
     "input bypass <id> <on|off>        Bypass an input's plug-in chain",
@@ -35,6 +36,44 @@ fn sent_to(input: &Value, own_left: u64) -> String {
     format!("{}/{}", left + 1, left + 2)
 }
 
+/// A connected device with a microphone, by uid or part of its name. A headset is listed twice,
+/// once as an output, so devices without inputs do not count.
+fn input_device(sock: &Path, query: &str) -> Result<Value, CliError> {
+    let data = send_request(sock, &json!({"op": "status"}))?;
+    let text = |d: &Value, key: &str| {
+        d.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let devices: Vec<Value> = data
+        .get("devices")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|d| d.get("input_channels").and_then(Value::as_u64) > Some(0))
+        .cloned()
+        .collect();
+    let wanted = query.to_lowercase();
+    let found = devices
+        .iter()
+        .find(|d| text(d, "uid") == query)
+        .or_else(|| {
+            devices
+                .iter()
+                .find(|d| text(d, "name").to_lowercase().contains(&wanted))
+        });
+    let names: Vec<String> = devices.iter().map(|d| text(d, "name")).collect();
+    found
+        .map(|d| json!({"uid": text(d, "uid"), "name": text(d, "name")}))
+        .ok_or_else(|| {
+            CliError::usage(format!(
+                "No microphone matches '{query}'. Connected: {}",
+                names.join(", ")
+            ))
+        })
+}
+
 pub(crate) fn cmd_inputs(sock: &Path, json_mode: bool) -> Result<(), CliError> {
     let data = send_request(sock, &json!({"op": "status"}))?;
     let state = data.get("state");
@@ -50,6 +89,8 @@ pub(crate) fn cmd_inputs(sock: &Path, json_mode: bool) -> Result<(), CliError> {
         return print_json(&Value::Array(inputs));
     }
     let disarmed = list("disarmed_inputs");
+    let disarmed_mics = list("disarmed_mics");
+    let mics = data.get("mics").and_then(Value::as_array);
     for i in inputs {
         let id = i.get("id").and_then(Value::as_str).unwrap_or("?");
         let name = i.get("name").and_then(Value::as_str).unwrap_or("?");
@@ -63,17 +104,40 @@ pub(crate) fn cmd_inputs(sock: &Path, json_mode: bool) -> Result<(), CliError> {
             continue;
         };
         let left = channels.as_u64().unwrap_or(0);
-        let armed = !disarmed.contains(channels);
+        let device = i.pointer("/device/uid");
+        let armed = match device {
+            None => !disarmed.contains(channels),
+            Some(uid) => !disarmed_mics
+                .iter()
+                .any(|d| d.get("device_uid") == Some(uid) && d.get("channels") == Some(channels)),
+        };
         let kind = format!("In {}/{}", left + 1, left + 2);
         let send = sent_to(&i, left);
-        println!("{id:<14} {name:<14} {kind:<8} bypass={bypass:<5} armed={armed:<5} send={send}");
+        print!("{id:<14} {name:<14} {kind:<8} bypass={bypass:<5} armed={armed:<5} send={send}");
+        if let Some(label) = i.pointer("/device/name").and_then(Value::as_str) {
+            // Absent while its device is also the one that plays.
+            let mic = mics
+                .into_iter()
+                .flatten()
+                .find(|m| m.get("input_id") == i.get("id"));
+            let status = mic
+                .and_then(|m| m.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("playing-device");
+            let delay = mic
+                .and_then(|m| m.get("latency_us"))
+                .and_then(Value::as_u64);
+            let delay = delay.unwrap_or(0) / 1000;
+            print!(" device=\"{label}\" mic={status} delay={delay}ms");
+        }
+        println!();
     }
     Ok(())
 }
 
 pub(crate) fn cmd_input(sock: &Path, args: &[String], json_mode: bool) -> Result<(), CliError> {
     const SUBCOMMANDS: &str =
-        "Usage: szctl input <add|remove|pair|bypass|arm|monitor|send|send-pair> ...";
+        "Usage: szctl input <add|remove|pair|device|bypass|arm|monitor|send|send-pair> ...";
     let sub = args
         .get(1)
         .map(String::as_str)
@@ -90,7 +154,20 @@ pub(crate) fn cmd_input(sock: &Path, args: &[String], json_mode: bool) -> Result
         "add" => {
             let left = parse_u16(value, &usage)?;
             let name = args.get(4).ok_or_else(|| CliError::usage(&usage))?;
-            json!({"cmd": "AddHardwareInput", "id": id, "left_channel": left, "name": name})
+            let device = args.get(5).map(|d| input_device(sock, d)).transpose()?;
+            json!({
+                "cmd": "AddHardwareInput", "id": id, "left_channel": left, "name": name,
+                "device": device,
+            })
+        }
+        "device" => {
+            let left = parse_u16(value, &usage)?;
+            let query = args.get(4).ok_or_else(|| CliError::usage(&usage))?;
+            let device = input_device(sock, query)?;
+            json!({
+                "cmd": "SetInputDevice", "input_id": id, "left_channel": left,
+                "name": device.get("name"), "device": device,
+            })
         }
         "remove" => json!({"cmd": "RemoveInput", "id": id}),
         "pair" => {

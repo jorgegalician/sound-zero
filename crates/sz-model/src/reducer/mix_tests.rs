@@ -13,6 +13,7 @@ fn route_gain_mute_disconnect_mirror_monitor_and_default_clear() -> Result<(), D
         Event::AddHardwareInput {
             id: synth.clone(),
             name: "Synth".to_owned(),
+            device: None,
             channels: ChannelPair::PAIR_3_4,
         },
     )?;

@@ -25,6 +25,7 @@ pub(crate) const ALLOWED_CONTROL_COMMANDS: &[&str] = &[
     "AddHardwareInput",
     "RemoveInput",
     "SetInputChannels",
+    "SetInputDevice",
     "SetInputBypass",
     "RemovePluginSlot",
     "TogglePluginSlotBypass",
@@ -71,6 +72,7 @@ pub(crate) fn is_allowed_over_control_sock(cmd: &UiCommand) -> bool {
             | UiCommand::AddHardwareInput { .. }
             | UiCommand::RemoveInput { .. }
             | UiCommand::SetInputChannels { .. }
+            | UiCommand::SetInputDevice { .. }
             | UiCommand::SetInputBypass { .. }
             | UiCommand::RemovePluginSlot { .. }
             | UiCommand::TogglePluginSlotBypass { .. }

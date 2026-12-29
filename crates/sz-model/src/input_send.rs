@@ -53,11 +53,10 @@ impl InputNode {
 
 impl AppState {
     pub fn is_input_armed(&self, id: &InputId) -> bool {
-        !self.inputs.iter().any(|i| {
-            &i.id == id
-                && i.hardware_channels()
-                    .is_some_and(|c| self.disarmed_inputs.contains(&c))
-        })
+        !self
+            .inputs
+            .iter()
+            .any(|i| &i.id == id && i.socket().is_some_and(|s| self.is_socket_disarmed(&s)))
     }
 
     fn while_armed(&self, input: &InputId, gain: RouteGain) -> RouteGain {

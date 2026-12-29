@@ -75,11 +75,7 @@ struct OutputRow: View {
         }.joined(separator: " + ")
     }
 
-    private var visibleInputs: [InputNodeModel] {
-        let all = store.state?.inputs ?? []
-        let hasHw = (store.activeDevice?.input_channels ?? 0) >= 2
-        return all.filter { $0.id == "system" || hasHw }
-    }
+    private var visibleInputs: [InputNodeModel] { store.visibleInputs }
 
     @ViewBuilder
     private func outputDrawer(device: DeviceModel?) -> some View {

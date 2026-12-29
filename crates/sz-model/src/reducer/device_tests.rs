@@ -182,6 +182,7 @@ fn a_disarmed_input_is_silent_everywhere_and_no_preset_opens_it() -> Result<(), 
     let add = |id: InputId, channels| Event::AddHardwareInput {
         id,
         name: "Mic".to_owned(),
+        device: None,
         channels,
     };
     apply(&mut s, add(mic.clone(), ChannelPair::PAIR_1_2))?;

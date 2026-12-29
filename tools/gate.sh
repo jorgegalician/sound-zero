@@ -40,7 +40,7 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-fram
 "$BIN"/driver_tests
 
 step "Layer 3: Production ring continuity, anchor races, corrupt plug-in audio and soak counters"
-clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+clang -O1 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I driver/include -I driver/src -I crates/sz-coreaudio/csrc -I crates/sz-host/csrc \
     driver/src/driver_clock.c driver/tests/test_audio_continuity.c -o "$BIN"/continuity
 "$BIN"/continuity

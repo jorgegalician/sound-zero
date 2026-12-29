@@ -10,6 +10,7 @@ use serde::Serialize;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use sz_coreaudio::controller::LiveController;
+use sz_coreaudio::controller::mics::MicReading;
 use sz_coreaudio::device::volume::{HardwareMute, HardwareVolume, VolumeScalar};
 use sz_coreaudio::{device_info_generation, list_devices};
 use sz_engine::meters::linear_to_dbfs;
@@ -92,85 +93,15 @@ struct SlotLatencyDto {
     frames: u32,
 }
 
+/// An input on another device than the playing one (D58).
 #[derive(Serialize)]
-pub(crate) struct TelemetryDto {
-    sample_rate: f64,
-    buffer_frames: u32,
-    applied_safety_frames: u32,
-    callbacks: u64,
-    late_callbacks: u64,
-    driver_holding: bool,
-    driver_io_running: bool,
-    is_wireless: bool,
-    active_callbacks: u64,
-    startup_missing_frames: u64,
-    invalid_blocks: u64,
-    output_gaps: u64,
-    overloads: u64,
-    render_overruns: u64,
-    max_render_us: u64,
-    max_block_frames: u64,
-    min_block_frames: u64,
-    clock_retries: u64,
-    clock_resets: u64,
-    plugin_latency_frames: u64,
-    deadline_misses: u64,
-    min_slack_us: u64,
-    margin_histogram: [u64; 16],
-    driver_sample_rate: f64,
-    hardware_safety_frames: u64,
-    session_id: u64,
-    recovery_count: u64,
-    total_missing_frames: u64,
-    total_invalid_blocks: u64,
-    total_deadline_misses: u64,
-    total_output_gaps: u64,
-    main_latency_frames: u64,
-    silent_frames: u64,
-    requested_safety_frames: u32,
-    min_margin_frames: i64,
-}
-
-impl TelemetryDto {
-    pub(crate) fn from_session(t: &sz_coreaudio::SessionTelemetry) -> Self {
-        Self {
-            sample_rate: t.sample_rate,
-            buffer_frames: t.buffer_frames,
-            applied_safety_frames: t.applied_safety_frames,
-            callbacks: t.callbacks,
-            late_callbacks: t.late_callbacks,
-            driver_holding: t.driver_holding != 0,
-            driver_io_running: t.driver_io_running != 0,
-            is_wireless: t.is_wireless != 0,
-            active_callbacks: t.active_callbacks,
-            startup_missing_frames: t.startup_missing_frames,
-            invalid_blocks: t.invalid_blocks,
-            output_gaps: t.output_gaps,
-            overloads: t.overloads,
-            render_overruns: t.render_overruns,
-            max_render_us: t.max_render_us,
-            max_block_frames: t.max_block_frames,
-            min_block_frames: t.min_block_frames,
-            clock_retries: t.clock_retries,
-            clock_resets: t.clock_resets,
-            plugin_latency_frames: t.plugin_latency_frames,
-            deadline_misses: t.deadline_misses,
-            min_slack_us: t.min_slack_us,
-            margin_histogram: t.margin_histogram,
-            driver_sample_rate: t.driver_sample_rate,
-            hardware_safety_frames: t.hardware_safety_frames,
-            session_id: t.session_id,
-            recovery_count: t.recovery_count,
-            total_missing_frames: t.total_missing_frames,
-            total_invalid_blocks: t.total_invalid_blocks,
-            total_deadline_misses: t.total_deadline_misses,
-            total_output_gaps: t.total_output_gaps,
-            main_latency_frames: t.main_latency_frames,
-            silent_frames: t.silent_frames,
-            requested_safety_frames: t.requested_safety_frames,
-            min_margin_frames: t.min_margin_frames,
-        }
-    }
+struct MicDto {
+    input_id: String,
+    /// `sz_coreaudio::controller::mics::MicStatus` wire name.
+    status: &'static str,
+    /// Delay added so that two clocks can run side by side.
+    latency_us: u32,
+    misses: u64,
 }
 
 pub(crate) const CONTROL_PROTOCOL_VERSION: u32 = 2;
@@ -193,6 +124,7 @@ struct TickPayload<'a> {
     meters: Vec<MeterDto>,
     apps: Vec<AppDto>,
     slot_latency: Vec<SlotLatencyDto>,
+    mics: Vec<MicDto>,
     recovery_events: Vec<String>,
     last_error: Option<String>,
     driver_installed: bool,
@@ -373,6 +305,7 @@ pub(crate) fn build_tick_json(
             })
             .collect(),
         slot_latency: slot_latency_dtos(&snap.slot_latency),
+        mics: mic_dtos(snap.mics),
         recovery_events: snap.recovery_events,
         last_error: snap
             .last_error
@@ -382,6 +315,17 @@ pub(crate) fn build_tick_json(
         quit_requested,
     };
     serde_json::to_string(&payload).ok()
+}
+
+fn mic_dtos(mics: Vec<MicReading>) -> Vec<MicDto> {
+    mics.into_iter()
+        .map(|m| MicDto {
+            input_id: m.input_id,
+            status: m.status.as_str(),
+            latency_us: m.latency_us,
+            misses: m.misses,
+        })
+        .collect()
 }
 
 fn slot_latency_dtos(slots: &[sz_coreaudio::plugin_pool::SlotLatency]) -> Vec<SlotLatencyDto> {
@@ -394,6 +338,9 @@ fn slot_latency_dtos(slots: &[sz_coreaudio::plugin_pool::SlotLatency]) -> Vec<Sl
         })
         .collect()
 }
+
+mod telemetry;
+pub(crate) use telemetry::TelemetryDto;
 
 #[cfg(test)]
 mod tests;

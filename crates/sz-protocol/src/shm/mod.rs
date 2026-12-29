@@ -79,7 +79,8 @@ pub struct RawAppState {
     pub input_write_end: i64,
     pub input_valid_start: i64,
     pub input_active: u32,
-    pub pad: [u8; 12],
+    pub input_sample_rate: u32,
+    pub pad: [u8; 8],
 }
 
 impl RawAppState {
@@ -106,7 +107,8 @@ impl RawAppState {
             input_write_end: 0,
             input_valid_start: 0,
             input_active: 0,
-            pad: [0; 12],
+            input_sample_rate: 0,
+            pad: [0; 8],
         }
     }
 }

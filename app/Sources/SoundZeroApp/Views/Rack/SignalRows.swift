@@ -6,17 +6,13 @@ struct RackView: View {
 
     var body: some View {
         let outputs = store.state?.outputs ?? []
-        let device = store.activeDevice
-        let showHardwareInputs = (device?.input_channels ?? 0) >= 2
         VStack(spacing: 0) {
             CategoryBar(title: "Outputs", topBorder: false)
             ForEach(Array(outputs.enumerated()), id: \.element.id) { idx, output in
                 OutputRow(store: store, ui: ui, output: output, isFirst: idx == 0)
             }
-            if showHardwareInputs {
-                CategoryBar(title: "Inputs", topBorder: true)
-                InputRows(store: store, ui: ui)
-            }
+            CategoryBar(title: "Inputs", topBorder: true)
+            InputRows(store: store, ui: ui)
             AppsRow(store: store, ui: ui)
         }
     }

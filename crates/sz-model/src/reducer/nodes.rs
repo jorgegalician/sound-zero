@@ -2,14 +2,11 @@
 //! Thread: Main thread (pure functions).
 
 use crate::reducer::Effect;
-use crate::{
-    AppState, AppVolume, DomainError, InputId, InputKind, InputNode, InputSend, OutputId,
-    OutputNode,
-};
+use crate::{AppState, AppVolume, DomainError, InputId, InputNode, OutputId, OutputNode};
 use std::collections::BTreeMap;
 use sz_protocol::{ChannelPair, MonitorMode, RouteGain};
 
-fn changed(effects: &mut Vec<Effect>) {
+pub(crate) fn changed(effects: &mut Vec<Effect>) {
     effects.push(Effect::RebuildAudioGraph);
     effects.push(Effect::PersistState);
 }
@@ -24,29 +21,6 @@ pub(crate) fn input_mut<'a>(
         .ok_or_else(|| DomainError::UnknownInput(id.as_str().to_owned()))
 }
 
-pub(crate) fn add_hardware_input(
-    next: &mut AppState,
-    effects: &mut Vec<Effect>,
-    id: InputId,
-    name: String,
-    channels: ChannelPair,
-) -> Result<(), DomainError> {
-    if next.inputs.iter().any(|i| i.id == id) {
-        return Err(DomainError::DuplicateInputId(id.as_str().to_owned()));
-    }
-    next.inputs.push(InputNode {
-        id,
-        name,
-        kind: InputKind::Hardware { channels },
-        chain: Vec::new(),
-        bypassed: false,
-        send: InputSend::default(),
-        monitor_mode: MonitorMode::Stereo,
-    });
-    changed(effects);
-    Ok(())
-}
-
 pub(crate) fn remove_input(
     next: &mut AppState,
     effects: &mut Vec<Effect>,
@@ -55,8 +29,8 @@ pub(crate) fn remove_input(
     if *id == InputId::system() {
         return Err(DomainError::CannotRemoveSystemInput);
     }
-    if let InputKind::Hardware { channels } = input_mut(next, id)?.kind {
-        next.disarmed_inputs.retain(|c| *c != channels);
+    if let Some(socket) = input_mut(next, id)?.socket() {
+        next.set_socket_disarmed(&socket, false);
     }
     next.inputs.retain(|i| &i.id != id);
     for out in &mut next.outputs {
@@ -64,91 +38,6 @@ pub(crate) fn remove_input(
         out.source_gains.remove(id);
     }
     changed(effects);
-    Ok(())
-}
-
-pub(crate) fn set_input_channels(
-    next: &mut AppState,
-    effects: &mut Vec<Effect>,
-    id: &InputId,
-    channels: ChannelPair,
-) -> Result<(), DomainError> {
-    let input = input_mut(next, id)?;
-    match &mut input.kind {
-        InputKind::Hardware { channels: current } => {
-            // A disarmed input stays disarmed on its new pair.
-            let previous = core::mem::replace(current, channels);
-            for disarmed in next.disarmed_inputs.iter_mut().filter(|c| **c == previous) {
-                *disarmed = channels;
-            }
-        }
-        InputKind::System => return Err(DomainError::UnknownInput(id.as_str().to_owned())),
-    }
-    changed(effects);
-    Ok(())
-}
-
-/// Moves the same live gains as a route fader, so it neither clicks nor rebuilds the graph.
-pub(crate) fn set_input_armed(
-    next: &mut AppState,
-    effects: &mut Vec<Effect>,
-    id: &InputId,
-    armed: bool,
-) -> Result<(), DomainError> {
-    let channels = hardware_input_mut(next, id)?.1;
-    next.disarmed_inputs.retain(|c| *c != channels);
-    if !armed {
-        next.disarmed_inputs.push(channels);
-    }
-    effects.push(Effect::UpdateRouteGains);
-    effects.push(Effect::PersistState);
-    Ok(())
-}
-
-/// System audio has no arm button and never reaches the Sound Zero input device: a call would
-/// hear itself.
-fn hardware_input_mut<'a>(
-    next: &'a mut AppState,
-    id: &InputId,
-) -> Result<(&'a mut InputNode, ChannelPair), DomainError> {
-    let input = input_mut(next, id)?;
-    let channels = input
-        .hardware_channels()
-        .ok_or(DomainError::HardwareInputOnly)?;
-    Ok((input, channels))
-}
-
-pub(crate) fn set_input_send_channels(
-    next: &mut AppState,
-    effects: &mut Vec<Effect>,
-    id: &InputId,
-    channels: Option<ChannelPair>,
-) -> Result<(), DomainError> {
-    let (input, own) = hardware_input_mut(next, id)?;
-    if let Some(bad) = channels.filter(|c| !InputSend::fits(*c)) {
-        return Err(DomainError::SendChannelsOutOfRange(bad));
-    }
-    // Picking the input's own pair keeps following it.
-    input.send.channels = channels.filter(|c| *c != own);
-    changed(effects);
-    Ok(())
-}
-
-/// `None` disconnects. A level change moves the live gain; connecting rebuilds the graph.
-pub(crate) fn set_input_send_gain(
-    next: &mut AppState,
-    effects: &mut Vec<Effect>,
-    id: &InputId,
-    gain: Option<RouteGain>,
-) -> Result<(), DomainError> {
-    let (input, _) = hardware_input_mut(next, id)?;
-    let previous = core::mem::replace(&mut input.send.gain, gain);
-    if previous.is_some() == gain.is_some() {
-        effects.push(Effect::UpdateRouteGains);
-        effects.push(Effect::PersistState);
-    } else {
-        changed(effects);
-    }
     Ok(())
 }
 

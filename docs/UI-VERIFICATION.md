@@ -12,7 +12,7 @@ Start at the menu-bar item with a known fixture. Each ID identifies a repeatable
 | --- | --- | --- |
 | shell | Menu bar → open → pin → drag → unpin → dismiss → reopen | Main peaks, rate, latency, dropouts, top anchoring, focus and transient dismissal work. Rack opens on first visit. |
 | device | Rack → Outputs → Main → device → drawer → pair | Test speakers and an interface. The horizontal slider, mute button and volume and mute keys change supported hardware, and mute crosses out the menu bar icon. On device is disabled otherwise. Test unavailable pairs and fallback. |
-| pairs | Rack → Main + → secondary drawer → remove. Inputs → first + → add through limit → remove | Unique free pairs, four-input cap, empty and exhausted states, protected Main, no stale routes. System stays last. A new input is on and arrives in the Sound Zero input on its own channels. Its microphone icon crosses out and silences it everywhere and survives loading a preset. Change its channels, gain, monitor mode and targets in the drawer and in Matrix. |
+| pairs | Rack → Main + → secondary drawer → remove. Inputs → first + → add through limit → remove | Unique free pairs, four-input cap, empty and exhausted states, protected Main, no stale routes. System stays last. A new input is on and arrives in the Sound Zero input on its own channels. Its microphone icon crosses out and silences it everywhere and survives loading a preset. Change its channels, gain, monitor mode and targets in the drawer and in Matrix. With another microphone connected, **+** lists every device; a microphone chosen there reaches no output until connected, and says when it waits, is missing or is kept off (D58). |
 | mirror | Secondary drawer → uncheck Mirror main → edit sources and gains → check → Matrix → Rack → uncheck | New secondary starts mirrored. One checkbox. Locked cells while mirrored. Main post-chain signal runs through secondary FX. Independent mix returns intact. |
 | apps | Rack → System disclosure → star app → adjust volume → mute → unmute → zero → reopen | Separate app peaks and attenuation, other app unchanged, mute silences the app and keeps its slider (unmute restores it; moving the slider unmutes), 2 s activity and 10 s retention with a test clock, favorites persist. Matrix sees one System source. |
 | meters | Feed distinct L/R peaks and a clip → clear hold → bypass → hide panel | Vertical stereo levels, hold, clip reset, dimming and spoken readings agree with signal. Updates stop while hidden. |
@@ -79,6 +79,8 @@ szctl --socket "$SOCK" --json wait --field state.global_bypass --equals false --
 
 # Cleanup (restores initial state in disposable test fixture)
 szctl --socket "$SOCK" output remove out-phones
+szctl --socket "$SOCK" input add in-mic 0 "Desk mic" MacBook          # a microphone of another device
+szctl --socket "$SOCK" inputs                                        # its state and delay
 szctl --socket "$SOCK" input remove in-synth
 ```
 

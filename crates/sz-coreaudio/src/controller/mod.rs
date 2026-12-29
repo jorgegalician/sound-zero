@@ -30,6 +30,8 @@ pub struct ControllerSnapshot {
     /// Favourites plus apps heard in the last 10 s (read-only snapshots repeat the last tick's).
     pub apps: Vec<apps::AppLevel>,
     pub slot_latency: Vec<crate::plugin_pool::SlotLatency>,
+    /// One per input that is not on the playing device.
+    pub mics: Vec<mics::MicReading>,
 }
 
 #[derive(Debug)]
@@ -56,7 +58,11 @@ pub struct LiveController {
     mute_settle: crate::device::volume::MuteSettle,
     apps: apps::AppTracker,
     loudness_until: Option<Instant>,
+    /// Declared before `headset_mic`: on quit it first gives back the input it replaced.
+    input_claim: input_claim::InputClaim,
     headset_mic: headset_mic::HeadsetMic,
+    /// Declared after `session`: its audio thread reads them until it stops.
+    mics: mics::Mics,
 }
 
 impl LiveController {
@@ -92,7 +98,9 @@ impl LiveController {
             mute_settle: crate::device::volume::MuteSettle::default(),
             apps: apps::AppTracker::default(),
             loudness_until: None,
+            input_claim: input_claim::InputClaim::default(),
             headset_mic: headset_mic::HeadsetMic::default(),
+            mics: mics::Mics::default(),
         }
     }
 
@@ -134,7 +142,9 @@ impl LiveController {
         next: AppState,
         claim_output: Option<bool>,
     ) -> Result<(), CoreAudioError> {
-        let hw_inputs_changed = hardware_input_pairs(&self.state) != hardware_input_pairs(&next);
+        let playing = self.active_uid.as_ref();
+        let hw_inputs_changed =
+            hardware_input_pairs(&self.state, playing) != hardware_input_pairs(&next, playing);
         let device_changed = self.state.selected_device_uid != next.selected_device_uid;
         let device_or_buf_changed = device_changed
             || self.state.buffer_frames != next.buffer_frames
@@ -161,6 +171,7 @@ impl LiveController {
         if need_graph_publish {
             self.publish_graph(Some(&prev_state));
         }
+        self.sync_mics();
         Ok(())
     }
 
@@ -301,6 +312,8 @@ impl LiveController {
             self.last_error = None;
         }
 
+        self.sync_mics();
+        self.sync_input_claim();
         if self.plugins.take_late_scans() {
             self.publish_graph(None);
         }
@@ -324,6 +337,7 @@ impl LiveController {
             recovery_events: events_log,
             last_error: self.error(),
             slot_latency: self.health.slot_latency.clone(),
+            mics: self.mics.readings.clone(),
         }
     }
 }
@@ -332,6 +346,8 @@ pub mod apps;
 mod headset_mic;
 mod health;
 pub mod incidents;
+mod input_claim;
+pub mod mics;
 mod open;
 mod retry;
 mod volume_keys;

@@ -95,6 +95,7 @@ impl LiveController {
             apps: self.apps.current(&self.state),
             last_error: self.error(),
             slot_latency: self.health.slot_latency.clone(),
+            mics: self.mics.readings.clone(),
         }
     }
 

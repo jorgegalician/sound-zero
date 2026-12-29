@@ -173,6 +173,15 @@ void sz_update_visibility(void) {
     set_visible(&g_input_hidden, SZ_OBJ_INPUT_DEVICE, seen && (now <= seen || (double)(now - seen) < linger));
 }
 
+/* The rate of the input device: the app's choice while it is attached, and no change in between. */
+double sz_wanted_input_rate(void) {
+    uint32_t slot = 0;
+    const sz_shared_block_t *blk = sz_block_acquire(&g_blocks, &slot);
+    const uint32_t hz = blk ? atomic_load((const _Atomic uint32_t *)&blk->app.input_sample_rate) : 0u;
+    if (blk) sz_block_release(&g_blocks, slot);
+    return hz >= SZ_MIN_SAMPLE_RATE_HZ && hz <= SZ_MAX_SAMPLE_RATE_HZ ? (double)hz : atomic_load(&g_input_rate);
+}
+
 /* Replies only on send-once rights, then destroys every remaining right/descriptor in the message. */
 static void finish_msg(sz_attach_receive_t *m, sz_attach_status_t st, uint32_t owner_uid) {
     if (send_reply(&m->msg.header, st, owner_uid)) {
@@ -338,7 +347,7 @@ void *sz_watch_thread(void *arg) {
         }
 
         sz_update_visibility();
-        if (g_host && atomic_load(&g_input_rate) != atomic_load(&g_rate) &&
+        if (g_host && atomic_load(&g_input_rate) != sz_wanted_input_rate() &&
             !atomic_exchange(&g_input_rate_pending, true) &&
             g_host->RequestDeviceConfigurationChange(g_host, SZ_OBJ_INPUT_DEVICE, SZ_CHANGE_RATE, NULL) != noErr)
             atomic_store(&g_input_rate_pending, false);

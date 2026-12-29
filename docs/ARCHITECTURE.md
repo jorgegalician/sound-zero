@@ -28,12 +28,18 @@
               └──────────────────────────────────────────────────────────┘
 ```
 
-The version 4 shared block publishes a contiguous valid interval and a ring epoch. The producer invalidates old slots before reuse. The consumer rechecks the interval and epoch after copying atomically and conceals a failed read without waiting. The clock holds a coherent recent anchor across a busy publication and preserves timestamp order within a seed.
+The version 5 shared block publishes a contiguous valid interval and a ring epoch. The producer invalidates old slots before reuse. The consumer rechecks the interval and epoch after copying atomically and conceals a failed read without waiting. The clock holds a coherent recent anchor across a busy publication and preserves timestamp order within a seed.
 
 The block also holds a second ring, from the app to the driver, for the Sound Zero input
 device (D56). `CompiledGraph::render_sends_rt` adds the processed hardware inputs up after the
 outputs, and the callback writes them under the sample numbers of the block being played. The
 driver reads only what lies inside the published interval and checks it again after copying.
+
+A microphone of another device runs on its own clock (D58). Its callback writes a ring, and the
+output callback reads that ring through a windowed-sinc resampler whose speed is corrected by at
+most 0.5 % to keep their distance constant (`csrc/sz_ca_mic.h`). `controller/mics.rs` decides which
+microphones are open, and `controller/input_claim.rs` which input the Mac uses. System audio and the
+playing interface's own inputs never pass through a resampler.
 
 The controller chooses the initial virtual safety request once the actual hardware
 block and native safety are known. At 48 kHz on a 32-frame USB output the

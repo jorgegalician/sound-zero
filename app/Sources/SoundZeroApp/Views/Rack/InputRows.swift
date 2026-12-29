@@ -1,38 +1,33 @@
 import SwiftUI
 
-/// Hardware input rows in Rack (hidden when the active device has < 2 input channels).
+/// Inputs of the playing interface and any other microphone the user added.
 struct InputRows: View {
     let store: SoundZeroStore
     let ui: PanelState
 
-    private static let maxInputs = 4
-
     var body: some View {
-        if let device = store.activeDevice, device.input_channels >= 2 {
-            let inputs = store.hardwareInputs
-            if inputs.isEmpty {
-                HStack {
-                    Text("No hardware inputs")
-                        .font(SZFont.ui(12))
-                        .foregroundStyle(Palette.mut)
-                    Spacer()
-                    addButton(device)
-                }
-                .padding(.vertical, 10)
-                .padding(.leading, 20)
-                .padding(.trailing, 50)
-                .frame(minHeight: 48)
-                .background(Palette.panel)
-            } else {
-                ForEach(Array(inputs.enumerated()), id: \.element.id) { index, input in
-                    row(input, device: device, first: index == 0)
-                }
+        let inputs = store.visibleInputs.filter { $0.hardwareChannels != nil }
+        if inputs.isEmpty {
+            HStack {
+                Text("No inputs. Add a microphone to use it with plug-ins.")
+                    .font(SZFont.ui(12))
+                    .foregroundStyle(Palette.mut)
+                Spacer()
+                addButton
+            }
+            .padding(.vertical, 10)
+            .padding(.leading, 20)
+            .padding(.trailing, 50)
+            .frame(minHeight: 48)
+            .background(Palette.panel)
+        } else {
+            ForEach(Array(inputs.enumerated()), id: \.element.id) { index, input in
+                row(input, first: index == 0)
             }
         }
     }
 
-    private func row(_ input: InputNodeModel, device: DeviceModel, first: Bool) -> some View {
-        let left = input.hardwareChannels ?? 0
+    private func row(_ input: InputNodeModel, first: Bool) -> some View {
         let armed = store.isInputArmed(input)
         return RackRowShell(
             id: input.id,
@@ -41,7 +36,8 @@ struct InputRows: View {
             meterNodeId: input.id,
             meterDimmed: store.globalBypass || input.isBypassed || !armed,
             name: input.name,
-            subtitle: MixTarget.summary(input, outputs: store.state?.outputs ?? []),
+            subtitle: store.micStatus[input.id]?.note
+                ?? MixTarget.summary(input, outputs: store.state?.outputs ?? []),
             selectOutputOnOpen: false,
             topDivider: !first,
             control: {
@@ -51,10 +47,10 @@ struct InputRows: View {
                 // Lines the glyph up with Main's mute button and the checkboxes above.
                 .padding(.leading, -RowMetrics.muteInset)
             },
-            selector: { pairMenu(input, current: left, device: device) },
+            selector: { sourceMenu(input) },
             add: {
                 if first {
-                    addButton(device)
+                    addButton
                 } else {
                     Color.clear.frame(width: RowMetrics.actionWidth, height: 1)
                 }
@@ -156,51 +152,92 @@ struct InputRows: View {
         }
     }
 
-    private var usedLefts: [UInt16] { store.hardwareInputs.compactMap(\.hardwareChannels) }
-
-    private func freePairs(_ device: DeviceModel, except: UInt16? = nil) -> [UInt16] {
-        let count = min(Int(device.input_channels / 2), 16)
-        return (0..<count).map { UInt16($0 * 2) }
-            .filter { $0 == except || !usedLefts.contains($0) }
+    private func choices(editing: InputNodeModel? = nil) -> [InputChoiceGroup] {
+        InputChoicePolicy.groups(
+            devices: store.devices, activeUid: store.activeDevice?.uid,
+            inputs: store.hardwareInputs, editing: editing
+        )
     }
 
-    private func addButton(_ device: DeviceModel) -> some View {
-        let free = freePairs(device).first
-        let full = store.hardwareInputs.count >= Self.maxInputs
+    /// With only the playing interface to choose from, one click takes its next free pair.
+    @ViewBuilder
+    private var addButton: some View {
+        let groups = choices()
+        let full = store.hardwareInputs.count >= InputChoicePolicy.maxInputs
         let help = full
-            ? "Sound Zero handles up to \(Self.maxInputs) inputs"
-            : free == nil ? "No free input pair" : "Add input"
-        return Button {
-            guard let left = free, !full else { return }
-            let label = device.inputPairLabel(leftChannel: left)
-            if let newId = store.addHardwareInput(leftChannel: left, name: label) {
-                ui.openNodeId = newId
+            ? "Sound Zero handles up to \(InputChoicePolicy.maxInputs) inputs"
+            : groups.isEmpty ? "No free input" : "Add input"
+        Group {
+            if !full, groups.contains(where: { $0.choices.contains { $0.device != nil } }) {
+                Menu {
+                    sections(groups) { choice in
+                        Button(choice.title) { add(choice) }
+                    }
+                } label: {
+                    plus
+                        .frame(width: 28, height: 28)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Palette.slot))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.ctlBorder, lineWidth: 1))
+                        .contentShape(Rectangle())
+                }
+                .plainMenu()
+            } else {
+                Button { groups.first?.choices.first.map(add) } label: {
+                    plus.opacity(groups.isEmpty || full ? 0.35 : 1)
+                }
+                    .buttonStyle(SquareButtonStyle(size: 28, radius: 6, bordered: true, fill: Palette.slot))
+                    .disabled(groups.isEmpty || full)
             }
-        } label: {
-            Text("+").font(SZFont.ui(16, .regular)).foregroundStyle(Color.white)
         }
-        .buttonStyle(SquareButtonStyle(size: 28, radius: 6, bordered: true, fill: Palette.slot))
-        .disabled(free == nil || full)
         .absorbsRowClicks()
         .help(help)
         .accessibilityLabel("Add input")
         .accessibilityIdentifier(AccessibilityID.rackAddInput)
     }
 
-    private func pairMenu(_ input: InputNodeModel, current: UInt16, device: DeviceModel) -> some View {
-        let label = "In \(current + 1)/\(current + 2)"
+    private var plus: some View {
+        Text("+").font(SZFont.ui(16, .regular)).foregroundStyle(Color.white)
+    }
+
+    private func add(_ choice: InputChoice) {
+        let id = store.addHardwareInput(
+            leftChannel: choice.left, name: choice.inputName, device: choice.device
+        )
+        if let id { ui.openNodeId = id }
+    }
+
+    private func sections<Item: View>(
+        _ groups: [InputChoiceGroup], @ViewBuilder item: @escaping (InputChoice) -> Item
+    ) -> some View {
+        ForEach(groups) { group in
+            Section(group.title) {
+                ForEach(group.choices) { item($0) }
+            }
+        }
+    }
+
+    private func sourceMenu(_ input: InputNodeModel) -> some View {
+        let label = InputChoicePolicy.label(input, devices: store.devices)
         return Menu {
-            ForEach(freePairs(device, except: current), id: \.self) { left in
-                Toggle(device.inputPairLabel(leftChannel: left), isOn: Binding(
-                    get: { left == current },
-                    set: { _ in store.setInputChannels(inputId: input.id, leftChannel: left) }
+            sections(choices(editing: input)) { choice in
+                Toggle(choice.title, isOn: Binding(
+                    get: { choice.left == input.hardwareChannels && choice.device?.uid == input.device?.uid },
+                    set: { _ in move(input, to: choice) }
                 ))
             }
         } label: {
             DropdownLabel(text: label)
         }
         .plainMenu()
-        .accessibilityLabel("\(input.name) channel pair: \(label)")
+        .accessibilityLabel("\(input.name) microphone or channel pair: \(label)")
         .accessibilityIdentifier(AccessibilityID.rackPair(input.id))
+    }
+
+    private func move(_ input: InputNodeModel, to choice: InputChoice) {
+        if choice.device?.uid == input.device?.uid {
+            store.setInputChannels(inputId: input.id, leftChannel: choice.left)
+        } else {
+            store.setInputDevice(inputId: input.id, to: choice)
+        }
     }
 }

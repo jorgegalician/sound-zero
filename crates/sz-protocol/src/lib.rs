@@ -22,7 +22,7 @@ pub use types::{
 /// Shared memory magic bytes: `"SZRO"` in little-endian.
 pub const SHARED_MAGIC: u32 = 0x4F52_5A53;
 /// Shared memory ABI version. Bump on any layout change.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 pub const SERVICE_NAME: &str = "com.soundzero.driver";
 pub const DEVICE_UID: &str = "com.soundzero.device";

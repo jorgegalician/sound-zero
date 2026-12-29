@@ -220,6 +220,8 @@ struct InputNodeModel: Codable, Identifiable, Equatable {
     var send: InputSendModel? = nil
     /// Omitted by the engine when Stereo.
     var monitor_mode: MonitorModeModel? = nil
+    /// `nil` = the interface that is playing.
+    var device: InputDeviceModel? = nil
     var isBypassed: Bool { bypassed ?? false }
     var hardwareChannels: UInt16? {
         if case .hardware(let channels) = kind { return channels }
@@ -337,6 +339,7 @@ struct AppStateModel: Codable, Equatable {
     let favorite_apps: [String]?
     /// Left channels of the hardware pairs that are not armed (D51).
     var disarmed_inputs: [UInt16]? = nil
+    var disarmed_mics: [DisarmedMicModel]? = nil
     var favorite_plugins: [String]? = nil
     var keep_headphones_hq: Bool? = nil
     var device_presets: [String: DeviceAssignmentModel]? = nil
@@ -367,6 +370,7 @@ struct TickPayloadModel: Codable {
     let meters: [MeterModel]
     let apps: [AppLevelModel]
     let slot_latency: [SlotLatencyModel]
+    let mics: [MicModel]
     let recovery_events: [String]
     let last_error: String?
     let driver_installed: Bool

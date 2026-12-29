@@ -192,6 +192,10 @@ impl LiveController {
                 .collect(&s, self.active_uid.as_ref(), &self.health.previous, true);
             self.incidents.end_session();
         }
+        self.mics.session_closed();
+        if reason == Close::Release {
+            self.mics.close();
+        }
         self.health.claim_failed = false;
     }
     pub(super) fn error(&self) -> Option<String> {

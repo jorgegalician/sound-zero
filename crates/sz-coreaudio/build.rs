@@ -7,6 +7,9 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc/sz_ca_ring.h");
     println!("cargo:rerun-if-changed=csrc/sz_ca_inputs.h");
     println!("cargo:rerun-if-changed=csrc/sz_ca_incidents.h");
+    println!("cargo:rerun-if-changed=csrc/sz_ca_resample.h");
+    println!("cargo:rerun-if-changed=csrc/sz_ca_mic.h");
+    println!("cargo:rerun-if-changed=csrc/sz_ca_mic.c");
     println!("cargo:rerun-if-changed=csrc/sz_ca_volume.c");
     println!("cargo:rerun-if-changed=csrc/sz_ca_clients.c");
     println!("cargo:rerun-if-changed=../../driver/include/sz_shared_layout.h");
@@ -17,6 +20,7 @@ fn main() {
         .file("csrc/sz_ca_listeners.c")
         .file("csrc/sz_ca_engine.c")
         .file("csrc/sz_ca_volume.c")
+        .file("csrc/sz_ca_mic.c")
         .file("csrc/sz_ca_clients.c")
         .include("csrc")
         .include("../../driver/include")

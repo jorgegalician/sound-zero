@@ -8,9 +8,11 @@
 #include "sz_plugin_abi.h"
 #include <assert.h>
 #include <math.h>
+#include <stdlib.h>
 
 static sz_shared_block_t block;
 static sz_ca_session_t session;
+#include "mic_tests.h"
 
 static void test_incidents(void) {
     sz_ca_session_t *s = &session;
@@ -209,6 +211,9 @@ static void test_future_start(void) {
 int main(void) {
     test_future_start();
     test_mono_output();
+    test_microphone_clock();
+    test_microphone_alias();
+    test_input_device_keeps_its_rate();
     sz_ca_session_t *s = &session;
     s->block = &block;
     s->sample_rate = 48000;

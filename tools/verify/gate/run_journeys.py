@@ -81,6 +81,9 @@ JOURNEYS: tuple[JourneySpec, ...] = (
         cli_commands=("outputs", "output", "inputs", "input"),
         checks=(
             ("model-input-limits", ("cargo", "test", "-p", "sz-model", "hardware_input_limits_and_mirror_main")),
+            ("model-input-devices", ("cargo", "test", "-p", "sz-model", "mic_tests")),
+            ("audio-input-devices", ("cargo", "test", "-p", "sz-coreaudio", "a_bluetooth_microphone_opens_only")),
+            ("audio-input-claim", ("cargo", "test", "-p", "sz-coreaudio", "holds_the_input_until")),
             ("audio-input-arm", ("cargo", "test", "-p", "sz-coreaudio", "a_disarmed_input_fades_out")),
             ("audio-input-device", ("cargo", "test", "-p", "sz-engine", "inputs_reach_the_input_device")),
             ("szctl-pairs", ("cargo", "test", "-p", "sz-ffi", "--test", "szctl_cli")),
@@ -317,7 +320,7 @@ def check_map() -> int:
                 errors.append(f"Journey '{j.id}' AccessibilityID.{aid} is not bound in any SwiftUI view")
 
     # Verify all 8 reference screen baselines + 2 edge cases exist.
-    for screen in ("rack", "matrix", "input", "main", "speakers", "picker", "presets", "settings", "long-names", "constrained-height"):
+    for screen in ("rack", "matrix", "input", "microphones", "main", "speakers", "picker", "presets", "settings", "long-names", "constrained-height"):
         if not (VISUAL_BASELINES / f"{screen}.png").is_file():
             errors.append(f"Missing native visual baseline: app/Tests/VisualSnapshots/baselines/{screen}.png")
 

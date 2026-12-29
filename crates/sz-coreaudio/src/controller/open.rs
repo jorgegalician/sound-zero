@@ -56,7 +56,7 @@ impl LiveController {
         let mut sess = AudioSession::start(
             device_uid.as_str(),
             buffer_frames,
-            &hardware_input_pairs(&self.state),
+            &hardware_input_pairs(&self.state, Some(device_uid)),
             CompiledGraph::new(sample_rate, 0, false, Vec::new(), Vec::new()),
             !self.state.driver_app_volumes().is_empty(),
         )?;
@@ -108,7 +108,10 @@ impl LiveController {
         if self.claim_output {
             self.health.claim_failed = !sess.claim_system_output(self.restore);
             // A stand-in output leaves the microphone alone: the headset may be mid-call.
-            if self.state.selected_device_uid.as_ref() == Some(device_uid) {
+            // With a microphone added, apps record the Sound Zero input instead (D58).
+            if self.state.selected_device_uid.as_ref() == Some(device_uid)
+                && !self.input_claim.active()
+            {
                 let keep_hq = self.state.keep_headphones_hq;
                 self.headset_mic.follow(device_uid, keep_hq, devices);
             }
@@ -118,6 +121,7 @@ impl LiveController {
 
         self.health.open();
         self.session = Some(sess);
+        self.sync_mics();
         self.configure_session_volume(devices, device_uid.as_str());
         Ok(())
     }

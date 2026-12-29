@@ -23,7 +23,7 @@
 #define SZ_DRIVER_BUNDLE_ID "com.soundzero.driver"
 
 #define SZ_SHARED_MAGIC 0x4F525A53u /* "SZRO" little-endian */
-#define SZ_PROTOCOL_VERSION 4u
+#define SZ_PROTOCOL_VERSION 5u
 
 #define SZ_RING_FRAMES 32768u /* 1 << 15 (~682 ms at 48 kHz) */
 #define SZ_CHANNELS 2u
@@ -80,7 +80,8 @@ typedef struct sz_app_state {
     int64_t input_write_end;
     int64_t input_valid_start;
     uint32_t input_active; /* 1 while the app captures hardware inputs: shows the input device */
-    uint8_t _pad[12];
+    uint32_t input_sample_rate; /* Hz; may differ from the hardware's (D58) */
+    uint8_t _pad[8];
 } sz_app_state_t;
 
 /* Driver-written. */

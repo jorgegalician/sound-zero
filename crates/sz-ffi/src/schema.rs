@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 use std::path::PathBuf;
-use sz_model::{ChainOwner, DevicePreset, PluginFormat};
+use sz_model::{ChainOwner, DevicePreset, InputDevice, PluginFormat};
 use sz_protocol::{MonitorMode, RouteGain};
 
 fn default_primary_output_id() -> String {
@@ -65,11 +65,21 @@ pub(crate) enum UiCommand {
     ClearOutputChain {
         output_id: String,
     },
-    /// Adds a hardware input pair; it plays through the primary output until unticked there.
+    /// Adds a hardware input pair. One of the playing interface also plays through the primary
+    /// output; a microphone of another `device` does not, because the user would hear themselves.
     AddHardwareInput {
         id: String,
         left_channel: u16,
         name: String,
+        #[serde(default)]
+        device: Option<InputDevice>,
+    },
+    /// Moves an input to a pair of another device; `device: null` is whatever interface plays.
+    SetInputDevice {
+        input_id: String,
+        name: String,
+        device: Option<InputDevice>,
+        left_channel: u16,
     },
     RemoveInput {
         id: String,

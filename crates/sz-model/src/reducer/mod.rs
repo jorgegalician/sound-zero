@@ -3,6 +3,9 @@
 
 mod device_ops;
 mod event;
+mod input_ops;
+#[cfg(test)]
+mod mic_tests;
 mod nodes;
 mod ops;
 
@@ -61,12 +64,24 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             effects.push(Effect::RebuildAudioGraph);
             effects.push(Effect::PersistState);
         }
-        Event::AddHardwareInput { id, name, channels } => {
-            nodes::add_hardware_input(&mut next, &mut effects, id, name, channels)?;
-        }
+        Event::AddHardwareInput {
+            id,
+            name,
+            device,
+            channels,
+        } => input_ops::add_hardware_input(&mut next, &mut effects, id, name, device, channels)?,
         Event::RemoveInput { id } => nodes::remove_input(&mut next, &mut effects, &id)?,
         Event::SetInputChannels { input_id, channels } => {
-            nodes::set_input_channels(&mut next, &mut effects, &input_id, channels)?;
+            input_ops::set_input_channels(&mut next, &mut effects, &input_id, channels)?;
+        }
+        Event::SetInputDevice {
+            input_id,
+            name,
+            device,
+            channels,
+        } => {
+            input_ops::set_input_device(&mut next, &mut effects, &input_id, device, channels)?;
+            nodes::input_mut(&mut next, &input_id)?.name = name;
         }
         Event::SetInputBypass { input_id, bypassed } => {
             nodes::input_mut(&mut next, &input_id)?.bypassed = bypassed;
@@ -220,13 +235,13 @@ pub fn reduce(state: &AppState, event: Event) -> Result<(AppState, Vec<Effect>),
             nodes::set_app_muted(&mut next, &mut effects, &app_id, muted)?;
         }
         Event::SetInputArmed { input_id, armed } => {
-            nodes::set_input_armed(&mut next, &mut effects, &input_id, armed)?;
+            input_ops::set_input_armed(&mut next, &mut effects, &input_id, armed)?;
         }
         Event::SetInputSendChannels { input_id, channels } => {
-            nodes::set_input_send_channels(&mut next, &mut effects, &input_id, channels)?;
+            input_ops::set_input_send_channels(&mut next, &mut effects, &input_id, channels)?;
         }
         Event::SetInputSendGain { input_id, gain } => {
-            nodes::set_input_send_gain(&mut next, &mut effects, &input_id, gain)?;
+            input_ops::set_input_send_gain(&mut next, &mut effects, &input_id, gain)?;
         }
         Event::SetInputMonitorMode { input_id, mode } => {
             nodes::input_mut(&mut next, &input_id)?.monitor_mode = mode;

@@ -38,6 +38,7 @@ fn build_babyface_state() -> Result<AppState, DomainError> {
         Event::AddHardwareInput {
             id: mic.clone(),
             name: "Mic 1/2".to_owned(),
+            device: None,
             channels: ChannelPair::PAIR_1_2,
         },
     )?;

@@ -360,6 +360,40 @@ do {
     check(detail(0) == "AU" && detail(64) == "AU · 1.3 ms" && detail(1) == "AU · <0.1 ms", "slot delay")
 }
 
+// MARK: Which microphones an input can use (D58)
+do {
+    func dev(_ uid: String, _ channels: UInt32, _ names: [String] = []) -> DeviceModel {
+        DeviceModel(
+            uid: uid, name: uid, output_channels: 2, input_channels: channels, output_pair_names: [],
+            input_pair_names: names, nominal_sample_rate: 48_000, is_default_output: false,
+            is_built_in: false, transport: "usb", headphones: false, has_volume: false
+        )
+    }
+    func input(_ id: String, _ left: UInt16, _ uid: String?) -> InputNodeModel {
+        InputNodeModel(
+            id: id, name: id, kind: .hardware(channels: left), chain: [], bypassed: false,
+            device: uid.map { InputDeviceModel(uid: $0, name: $0) }
+        )
+    }
+    let devices = [dev("Speakers", 0), dev("AirPods", 1), dev("Babyface", 4, ["In 1/2", "In 3/4"]), dev("Cam", 3)]
+    let own = input("own", 0, nil), airpods = input("air", 0, "AirPods")
+    func offered(_ inputs: [InputNodeModel], editing: InputNodeModel? = nil) -> [String] {
+        InputChoicePolicy.groups(devices: devices, activeUid: "Babyface", inputs: inputs, editing: editing)
+            .flatMap(\.choices).map(\.id)
+    }
+    check(offered([]) == ["#0", "#2", "AirPods#0", "Cam#0", "Cam#2"], "every device with a microphone, the playing one first")
+    check(offered([own, airpods]) == ["#2", "Cam#0", "Cam#2"], "pairs in use are left out")
+    check(offered([own, airpods], editing: airpods).contains("AirPods#0"), "but an input can keep its own")
+    check(!offered([input("x", 0, "Babyface")]).contains("#0"), "a pair taken by name is not offered twice")
+    check(InputChoicePolicy.label(own, devices: devices) == "In 1/2"
+        && InputChoicePolicy.label(airpods, devices: []) == "AirPods"
+        && InputChoicePolicy.label(input("c", 2, "Cam"), devices: devices) == "Cam 3/4", "the row says which one it uses")
+    check(InputChoicePolicy.isShown(airpods, active: devices[0]) && !InputChoicePolicy.isShown(own, active: devices[0]),
+          "only inputs of the playing interface hide with it")
+    check(TickPolicy.interval(panelVisible: false, now: Date(), boostUntil: .distantPast, microphoneWaiting: true) == 0.1,
+          "a waiting microphone is watched closely")
+}
+
 // MARK: Where an input goes (D56)
 do {
     func input(_ kind: InputKindModel, _ send: InputSendModel? = nil) -> InputNodeModel {

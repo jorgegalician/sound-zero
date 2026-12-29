@@ -142,6 +142,11 @@ sz_zero_timestamp_t sz_clock_compute_zero_timestamp(const sz_shared_block_t *blo
                 a_host = atomic_load_explicit((const _Atomic uint64_t *)&a->anchor_host_ticks, memory_order_relaxed);
                 tpf = sz_u64_to_f64(atomic_load_explicit((const _Atomic uint64_t *)&a->ticks_per_frame_bits, memory_order_relaxed));
                 epoch = atomic_load_explicit((const _Atomic uint32_t *)&a->epoch, memory_order_relaxed);
+                const double hw = sz_u64_to_f64(atomic_load((const _Atomic uint64_t *)&a->hardware_sample_rate_bits));
+                if (st->scaled && hw >= (double)SZ_MIN_SAMPLE_RATE_HZ && hw <= (double)SZ_MAX_SAMPLE_RATE_HZ) {
+                    a_sample *= rate / hw;
+                    tpf *= hw / rate;
+                }
                 atomic_thread_fence(memory_order_acquire);
                 const uint32_t s2 = atomic_load_explicit(seq_ptr, memory_order_relaxed);
 

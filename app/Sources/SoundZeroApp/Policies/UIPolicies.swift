@@ -173,6 +173,7 @@ enum PresetMatchPolicy {
     private static func sameInputs(_ a: [InputNodeModel], _ b: [InputNodeModel]) -> Bool {
         a.count == b.count && zip(a, b).allSatisfy { x, y in
             x.id == y.id && x.name == y.name && x.kind == y.kind
+                && x.device?.uid == y.device?.uid
                 && x.isBypassed == y.isBypassed && x.activeSend == y.activeSend
                 && x.activeMonitorMode == y.activeMonitorMode && sameChain(x.chain, y.chain)
         }
@@ -303,10 +304,12 @@ enum TickPolicy {
 
     static func interval(
         panelVisible: Bool, now: Date, boostUntil: Date, appVolumesSet: Bool = false,
-        meterActive: Bool = false, connectingBluetooth: Bool = false
+        meterActive: Bool = false, connectingBluetooth: Bool = false,
+        microphoneWaiting: Bool = false
     ) -> TimeInterval {
         if panelVisible || meterActive || connectingBluetooth || now < boostUntil { return visibleInterval }
-        return appVolumesSet ? appVolumeInterval : closedInterval
+        // A waiting microphone opens when an app starts to record: half a second would cost a word.
+        return appVolumesSet || microphoneWaiting ? appVolumeInterval : closedInterval
     }
 
     static func boostUntil(

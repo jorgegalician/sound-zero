@@ -1,8 +1,8 @@
 //! What a routing must satisfy, live or saved in a preset.
 //! Thread: Main thread (pure).
 
+use crate::input_device::Socket;
 use crate::{DomainError, InputId, InputKind, InputNode, MAX_HARDWARE_INPUTS, OutputNode};
-use sz_protocol::ChannelPair;
 
 pub(crate) fn validate_routing(
     inputs: &[InputNode],
@@ -61,21 +61,16 @@ pub(crate) fn validate_routing(
         }
     }
 
-    let hardware: Vec<ChannelPair> = inputs
-        .iter()
-        .filter_map(|i| match i.kind {
-            InputKind::Hardware { channels } => Some(channels),
-            InputKind::System => None,
-        })
-        .collect();
+    let hardware: Vec<_> = inputs.iter().filter_map(InputNode::socket).collect();
     if hardware.len() > MAX_HARDWARE_INPUTS {
         return Err(DomainError::TooManyHardwareInputs(hardware.len()));
     }
     for (i, a) in hardware.iter().enumerate() {
-        if let Some(b) = hardware.iter().skip(i + 1).find(|b| a.overlaps(**b)) {
+        let clash = |b: &&Socket| a.device == b.device && a.channels.overlaps(b.channels);
+        if let Some(b) = hardware.iter().skip(i + 1).find(clash) {
             return Err(DomainError::OverlappingInputChannels {
-                first: *a,
-                second: *b,
+                first: a.channels,
+                second: b.channels,
             });
         }
     }

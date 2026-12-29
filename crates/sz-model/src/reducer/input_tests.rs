@@ -61,6 +61,7 @@ fn hardware_input_limits_and_mirror_main() -> Result<(), DomainError> {
             Event::AddHardwareInput {
                 id: InputId::new(format!("hw-in-{n}"))?,
                 name: format!("In {n}"),
+                device: None,
                 channels: pair(left),
             },
         )?;
@@ -71,6 +72,7 @@ fn hardware_input_limits_and_mirror_main() -> Result<(), DomainError> {
             Event::AddHardwareInput {
                 id: InputId::new("hw-in-9")?,
                 name: "In 9".to_owned(),
+                device: None,
                 channels: pair(8),
             },
         ),
@@ -100,6 +102,7 @@ fn hardware_input_limits_and_mirror_main() -> Result<(), DomainError> {
             Event::AddHardwareInput {
                 id: InputId::new("primary")?,
                 name: "Clash".to_owned(),
+                device: None,
                 channels: pair(6),
             }
         )),
@@ -276,6 +279,7 @@ fn an_input_passes_through_to_the_same_channels_until_told_otherwise() -> Result
     let add = Event::AddHardwareInput {
         id: mic.clone(),
         name: "Mic".to_owned(),
+        device: None,
         channels: pair(2),
     };
     assert_eq!(sent(&apply(add)?.0), Some((2, RouteGain::UNITY)));

@@ -73,6 +73,7 @@ fn a_hardware_input_can_feed_a_secondary_output() -> Result<(), DomainError> {
         Event::AddHardwareInput {
             id: mic.clone(),
             name: "Mic 1/2".to_owned(),
+            device: None,
             channels: ChannelPair::PAIR_1_2,
         },
     )?;
@@ -255,6 +256,7 @@ proptest! {
                     Event::AddHardwareInput {
                         id,
                         name: "Mic".to_owned(),
+                        device: None,
                         channels: ChannelPair::PAIR_1_2,
                     }
                 }

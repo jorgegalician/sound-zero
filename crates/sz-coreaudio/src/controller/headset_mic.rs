@@ -127,7 +127,11 @@ impl LiveController {
         let now = (keep_hq, device_info_generation());
         let before = self.headset_mic.seen.replace(now);
         let setting_changed = before.is_some_and(|(keep, _)| keep != keep_hq);
-        if before == Some(now) || !(keep_hq || setting_changed) || !self.claim_output {
+        if before == Some(now)
+            || !(keep_hq || setting_changed)
+            || !self.claim_output
+            || self.input_claim.active()
+        {
             return;
         }
         if let Some(uid) = self.active_uid.clone()
@@ -150,7 +154,7 @@ impl Drop for HeadsetMic {
 }
 
 /// macOS lists a Bluetooth headset as two devices, `<address>:output` and `<address>:input`.
-fn headset_mic<'a>(output: &str, devices: &'a [AudioDeviceInfo]) -> Option<&'a str> {
+pub(super) fn headset_mic<'a>(output: &str, devices: &'a [AudioDeviceInfo]) -> Option<&'a str> {
     let address = output.strip_suffix(":output")?;
     devices
         .iter()

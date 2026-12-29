@@ -14,11 +14,7 @@ struct MatrixView: View {
         return outputs.map(MixTarget.output) + (hasInputs ? [.inputDevice] : [])
     }
 
-    private var visibleInputs: [InputNodeModel] {
-        let all = store.state?.inputs ?? []
-        let hasHw = (device?.input_channels ?? 0) >= 2
-        return all.filter { $0.id == "system" || hasHw }
-    }
+    private var visibleInputs: [InputNodeModel] { store.visibleInputs }
 
     private var selectedTarget: MixTarget? {
         visibleTargets.first(where: { $0.id == ui.selectedOutputId }) ?? visibleTargets.first

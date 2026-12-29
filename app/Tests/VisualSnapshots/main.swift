@@ -58,6 +58,45 @@ enum VisualHarness {
         )
     }
 
+    static func microphone(_ uid: String, _ name: String, transport: String) -> DeviceModel {
+        DeviceModel(
+            uid: uid, name: name, output_channels: 0, input_channels: 1, output_pair_names: [],
+            input_pair_names: [], nominal_sample_rate: 48_000, is_default_output: false,
+            is_built_in: transport == "builtin", transport: transport, headphones: false, has_volume: false
+        )
+    }
+
+    /// Speakers play while two microphones of other devices are added (D58).
+    static func microphonesStore() -> SoundZeroStore {
+        var state = baseState(deviceUid: "macbook-speakers", singleOutput: true)
+        func mic(_ id: String, _ uid: String, _ name: String) -> InputNodeModel {
+            InputNodeModel(
+                id: id, name: name, kind: .hardware(channels: 0),
+                chain: id == "in-air" ? [slot("au:gate", "Noise Gate", "AudioUnit")] : [],
+                bypassed: false, device: InputDeviceModel(uid: uid, name: name)
+            )
+        }
+        state = AppStateModel(
+            schema_version: 1, consent: "Granted", selected_device_uid: "macbook-speakers",
+            fallback_device_uid: nil, sample_rate: 48_000, buffer_frames: 64, global_bypass: false,
+            inputs: state.inputs + [
+                mic("in-air", "airpods:input", "AirPods Pro"),
+                mic("in-mic", "macbook-mic", "MacBook Pro Microphone"),
+            ],
+            outputs: state.outputs, presets: state.presets, blocked_plugin_ids: [],
+            learned_safety_offsets: nil, app_volumes: nil, favorite_apps: nil
+        )
+        return makeStore(
+            state: state, activeUid: "macbook-speakers", deviceVolume: 0.68, deviceMuted: false,
+            moreDevices: [
+                microphone("airpods:input", "AirPods Pro", transport: "bluetooth"),
+                microphone("macbook-mic", "MacBook Pro Microphone", transport: "builtin"),
+                microphone("webcam", "Studio Webcam", transport: "usb"),
+            ],
+            micStatus: ["in-air": .idle, "in-mic": .live]
+        )
+    }
+
     static func sampleApps() -> [AppLevelModel] {
         [
             AppLevelModel(
@@ -195,11 +234,13 @@ enum VisualHarness {
         activeUid: String = "fireface-ucx-ii",
         deviceVolume: Float? = nil,
         deviceMuted: Bool? = nil,
-        selectedPreset: String? = "Nearfield"
+        selectedPreset: String? = "Nearfield",
+        moreDevices: [DeviceModel] = [],
+        micStatus: [String: MicStatusModel] = [:]
     ) -> SoundZeroStore {
         SoundZeroStore(
             fixtureState: state,
-            devices: [firefaceDevice(), speakersDevice()],
+            devices: [firefaceDevice(), speakersDevice()] + moreDevices,
             activeDeviceUid: activeUid,
             deviceVolume: deviceVolume,
             deviceMuted: deviceMuted,
@@ -209,7 +250,8 @@ enum VisualHarness {
             driverInstalled: true,
             lastError: nil,
             selectedPreset: selectedPreset,
-            slotLatency: [SlotLatencyModel(owner_id: "primary", slot_index: 1, frames: 240)]
+            slotLatency: [SlotLatencyModel(owner_id: "primary", slot_index: 1, frames: 240)],
+            micStatus: micStatus
         )
     }
 
@@ -304,6 +346,10 @@ enum VisualHarness {
         inputUi.openNodeId = "in-synth"
         inputUi.appsExpanded = false
 
+        let micUi = PanelState()
+        micUi.openNodeId = "in-air"
+        micUi.appsExpanded = false
+
         let longUi = PanelState()
         longUi.view = .matrix
         longUi.selectedOutputId = "primary"
@@ -318,6 +364,7 @@ enum VisualHarness {
             CaptureSpec(name: "rack", store: makeStore(state: baseState()), ui: rackUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "matrix", store: makeStore(state: baseState()), ui: matrixUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "input", store: makeStore(state: baseState()), ui: inputUi, maxBodyHeight: .infinity),
+            CaptureSpec(name: "microphones", store: microphonesStore(), ui: micUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "main", store: makeStore(state: baseState()), ui: mainUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "speakers", store: makeStore(state: baseState(deviceUid: "macbook-speakers", singleOutput: true), activeUid: "macbook-speakers", deviceVolume: 0.68, deviceMuted: false), ui: speakersUi, maxBodyHeight: .infinity),
             CaptureSpec(name: "picker", store: makeStore(state: baseState()), ui: pickerUi, maxBodyHeight: .infinity),

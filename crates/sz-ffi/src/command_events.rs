@@ -192,14 +192,17 @@ pub(crate) fn events_for(
             id,
             left_channel,
             name,
+            device,
         } => {
             let id = input(id)?;
+            let separate = device.is_some();
             let mut events = vec![Event::AddHardwareInput {
                 id: id.clone(),
                 name,
+                device,
                 channels: pair(left_channel)?,
             }];
-            if let Some(primary) = state.outputs.iter().find(|o| o.is_primary) {
+            if let Some(primary) = state.outputs.iter().find(|o| o.is_primary && !separate) {
                 events.push(Event::SetOutputSource {
                     output_id: primary.id.clone(),
                     input_id: id,
@@ -214,6 +217,17 @@ pub(crate) fn events_for(
             left_channel,
         } => one(Event::SetInputChannels {
             input_id: input(input_id)?,
+            channels: pair(left_channel)?,
+        }),
+        UiCommand::SetInputDevice {
+            input_id,
+            name,
+            device,
+            left_channel,
+        } => one(Event::SetInputDevice {
+            input_id: input(input_id)?,
+            name,
+            device,
             channels: pair(left_channel)?,
         }),
         UiCommand::SetInputBypass { input_id, bypassed } => one(Event::SetInputBypass {

@@ -9,7 +9,7 @@ use sz_engine::{
     CompiledGraph, CompiledInput, CompiledOutput, CompiledSend, InputSource, OutputFeed, RouteFeed,
     RouteTarget,
 };
-use sz_model::{AppState, ChainOwner, InputId, InputKind, InputNode, OutputId};
+use sz_model::{AppState, ChainOwner, DeviceUid, InputId, InputKind, OutputId};
 use sz_protocol::{ChannelPair, RouteGain, SampleRate};
 
 /// Live meter handle for one input or output node, keyed by the node's id.
@@ -205,11 +205,20 @@ pub fn compile_graph_transition(
     (graph, meters, routes)
 }
 
-pub fn hardware_input_pairs(state: &AppState) -> Vec<ChannelPair> {
+/// One entry per hardware input: the channels of the `playing` device it takes, or `None` when it
+/// comes from another device (D58).
+pub fn hardware_input_pairs(
+    state: &AppState,
+    playing: Option<&DeviceUid>,
+) -> Vec<Option<ChannelPair>> {
     state
         .inputs
         .iter()
-        .filter_map(InputNode::hardware_channels)
+        .filter_map(|i| {
+            let channels = i.hardware_channels()?;
+            let own = i.device_uid().is_none_or(|uid| Some(uid) == playing);
+            Some(own.then_some(channels))
+        })
         .collect()
 }
 

@@ -1,7 +1,8 @@
 //! What can happen to the state, and what the host must do about it.
 
 use crate::{
-    AppVolume, ChainOwner, ChainPreset, DeviceAssignment, DeviceUid, InputId, OutputId, PluginSlot,
+    AppVolume, ChainOwner, ChainPreset, DeviceAssignment, DeviceUid, InputDevice, InputId,
+    OutputId, PluginSlot,
 };
 use serde::{Deserialize, Serialize};
 use sz_protocol::{BufferFrames, ChannelPair, MonitorMode, RouteGain, SampleRate};
@@ -24,6 +25,8 @@ pub enum Event {
     AddHardwareInput {
         id: InputId,
         name: String,
+        /// `None` = the interface that is playing.
+        device: Option<InputDevice>,
         channels: ChannelPair,
     },
     RemoveInput {
@@ -31,6 +34,12 @@ pub enum Event {
     },
     SetInputChannels {
         input_id: InputId,
+        channels: ChannelPair,
+    },
+    SetInputDevice {
+        input_id: InputId,
+        name: String,
+        device: Option<InputDevice>,
         channels: ChannelPair,
     },
     SetInputBypass {

@@ -121,7 +121,7 @@ cat > "$APP/Contents/Info.plist" << EOF
     <key>SURequireFeedBundleIdentifier</key><true/>
     <key>SUAllowsAutomaticUpdates</key><false/>
     <key>ATSApplicationFontsPath</key><string>Fonts</string>
-    <key>NSMicrophoneUsageDescription</key><string>Sound Zero captures audio from your hardware audio interface inputs so you can route and process them.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Sound Zero uses the microphones and interface inputs you add, so you can process them and send them to other apps.</string>
     <key>NSBluetoothAlwaysUsageDescription</key><string>Sound Zero lists paired Bluetooth audio devices such as AirPods so you can connect and select them as your output.</string>
 </dict>
 </plist>

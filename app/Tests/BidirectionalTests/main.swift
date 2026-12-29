@@ -192,6 +192,25 @@ enum BidirectionalSuite {
             check(st["favorite_plugins"] as? [String] == ["au:room"], "CLI observes the favorite plug-in")
         }
         check(!store.setInputArmed(inputId: "system", armed: false), "System cannot be disarmed")
+
+        // A microphone of another device (D58): added in the UI, off the outputs, seen by the CLI.
+        let mic = InputDeviceModel(uid: "no-such-mic", name: "Desk Mic")
+        check(store.addHardwareInput(id: "in-desk", leftChannel: 0, name: "Desk", device: mic) == "in-desk",
+              "UI adds a microphone of another device")
+        check(store.state?.outputs.allSatisfy { !$0.sources.contains("in-desk") } == true,
+              "a separate microphone is not heard until asked")
+        if let st = runJson(bin: szctlBin, sock: sock, ["state"])?["state"] as? [String: Any] {
+            let desk = (st["inputs"] as? [[String: Any]])?.first { $0["id"] as? String == "in-desk" }
+            check((desk?["device"] as? [String: Any])?["uid"] as? String == "no-such-mic", "CLI observes its device")
+        }
+        _ = runJson(bin: szctlBin, sock: sock, ["input", "arm", "in-desk", "off"])
+        store.tick()
+        check(store.hardwareInputs.first { $0.id == "in-desk" }.map(store.isInputArmed) == false,
+              "UI observes CLI disarm of that microphone")
+        let choice = InputChoice(device: nil, left: 4, title: "In 5/6", inputName: "In 5/6")
+        check(store.setInputDevice(inputId: "in-desk", to: choice), "UI moves it to the playing interface")
+        check(store.hardwareInputs.first { $0.id == "in-desk" }?.device == nil, "and it follows that one")
+        store.removeInput(id: "in-desk")
         _ = runJson(bin: szctlBin, sock: sock, ["input", "arm", "in-synth", "on"])
         _ = runJson(bin: szctlBin, sock: sock, ["input", "send", "in-synth", "off"])
         _ = runJson(bin: szctlBin, sock: sock, ["input", "monitor", "in-synth", "left"])

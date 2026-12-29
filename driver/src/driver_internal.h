@@ -41,6 +41,7 @@ typedef struct sz_clock_state {
     uint64_t seed;
     uint32_t last_epoch;
     bool was_slaved;
+    bool scaled; /* runs at its own rate, in step with the hardware's (D58) */
     double last_sample, anchor_sample, anchor_tpf;
     uint64_t last_host, anchor_host, retries, resets;
 } sz_clock_state_t;
@@ -110,7 +111,8 @@ extern _Atomic(uint32_t) g_safety;
 extern _Atomic(bool) g_safety_pending;
 extern _Atomic(uint32_t) g_latency;
 extern _Atomic(bool) g_hidden, g_input_hidden;
-extern _Atomic(double) g_input_rate; /* follows g_rate in its own configuration change */
+extern _Atomic(double) g_input_rate; /* set in its own configuration change */
+double sz_wanted_input_rate(void);
 extern _Atomic(bool) g_input_rate_pending;
 extern _Atomic(uint64_t) g_input_io_count;
 extern _Atomic(uint32_t) g_zero_period;

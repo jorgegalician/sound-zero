@@ -9,8 +9,10 @@ pub use app_list::AppVolume;
 pub mod device_preset;
 pub use device_preset::{DeviceAssignment, DevicePreset};
 mod error;
+pub mod input_device;
 mod input_send;
 pub use error::DomainError;
+pub use input_device::{DisarmedMic, InputDevice};
 pub use input_send::InputSend;
 pub mod preset;
 pub use preset::{ChainPreset, PresetConfig, PresetData};
@@ -153,6 +155,9 @@ pub struct InputNode {
     pub id: InputId,
     pub name: String,
     pub kind: InputKind,
+    /// Set for an input of a device other than the playing one (D58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<InputDevice>,
     pub chain: Vec<PluginSlot>,
     /// Skips this input's own chain (the outputs still receive its raw signal).
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
@@ -232,6 +237,8 @@ pub struct AppState {
     /// so loading one never opens a microphone (D51).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disarmed_inputs: Vec<ChannelPair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disarmed_mics: Vec<DisarmedMic>,
     /// Plug-in ids listed first in the plug-in search.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorite_plugins: Vec<String>,
@@ -264,6 +271,7 @@ impl AppState {
                 id: InputId::system(),
                 name: "System Audio".to_owned(),
                 kind: InputKind::System,
+                device: None,
                 chain: Vec::new(),
                 bypassed: false,
                 send: InputSend::default(),
@@ -288,6 +296,7 @@ impl AppState {
             favorite_apps: Vec::new(),
             muted_apps: Vec::new(),
             disarmed_inputs: Vec::new(),
+            disarmed_mics: Vec::new(),
             favorite_plugins: Vec::new(),
             keep_headphones_hq: false,
             device_presets: BTreeMap::new(),

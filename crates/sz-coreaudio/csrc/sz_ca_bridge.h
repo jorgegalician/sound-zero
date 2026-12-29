@@ -9,6 +9,7 @@
 #ifndef SOUND_ZERO_CA_BRIDGE_H
 #define SOUND_ZERO_CA_BRIDGE_H
 
+#include "sz_ca_resample.h"
 #include "sz_shared_layout.h"
 
 #include <CoreAudio/CoreAudio.h>
@@ -25,6 +26,7 @@ enum {
     SZ_MAX_IN_CHANNELS = 32,
     SZ_MAX_HW_INPUTS = 4,
     SZ_MAX_BLOCK_FRAMES = 4096,
+    SZ_SEND_CHUNK = 512, /* resampled at most sixfold (8 to 48 kHz), so it fits a block */
 };
 
 enum {
@@ -104,6 +106,8 @@ typedef struct sz_chan_map {
     uint32_t stride;
 } sz_chan_map_t;
 
+typedef struct sz_ca_mic sz_ca_mic_t; /* `sz_ca_mic.h` */
+
 /* Internal app ABI only. The IOProc publishes completed records to one control reader. */
 enum { SZ_INCIDENT_CAPACITY = 128 };
 typedef struct sz_ca_incident {
@@ -157,7 +161,9 @@ typedef struct sz_ca_session {
     uint32_t in_map_count;
     uint16_t hw_in_lefts[SZ_MAX_HW_INPUTS];
     uint32_t hw_in_count;
-    bool feeds_input_device; /* this device has at least one of the hardware inputs */
+    _Atomic(bool) feeds_input_device; /* there is a hardware input to pass on (D56) */
+    _Atomic(sz_ca_mic_t *) mics[SZ_MAX_HW_INPUTS]; /* inputs that come from another device (D58) */
+    _Atomic(bool) reading_mics;
     sz_rt_process_fn_t rt_callback;
     void *rt_ctx;
 
@@ -183,6 +189,12 @@ typedef struct sz_ca_session {
     float hw_r[SZ_MAX_HW_INPUTS][SZ_MAX_BLOCK_FRAMES];
     float out_planar[SZ_MAX_OUT_CHANNELS][SZ_MAX_BLOCK_FRAMES];
     float send_planar[SZ_INPUT_CHANNELS][SZ_MAX_BLOCK_FRAMES];
+    /* The way to the input device's own rate, when it differs from this device's (D58). */
+    double send_ratio; /* input device samples per sample here */
+    int64_t send_next;
+    sz_rs_kernel_t send_kernel;
+    float send_line[SZ_INPUT_CHANNELS][SZ_RS_TAPS + SZ_SEND_CHUNK];
+    float send_out[SZ_INPUT_CHANNELS][SZ_MAX_BLOCK_FRAMES];
 
     /* Atomic telemetry & lock-free hardware event flags */
     _Atomic(uint64_t) active_callbacks;
@@ -333,6 +345,20 @@ uint32_t sz_ca_session_incidents(sz_ca_session_t *s, sz_ca_incident_t *out, uint
                                  bool consume, uint64_t *drops);
 void sz_ca_install_stop_signals(void);
 bool sz_ca_stop_requested(void);
+
+/* Microphones on another device than the playing one (`sz_ca_mic.c`, Main thread). */
+typedef struct sz_ca_mic_status {
+    double rate;
+    uint64_t callbacks, misses;
+    uint32_t latency_us;
+} sz_ca_mic_status_t;
+int32_t sz_ca_mic_start(const char *device_uid, uint16_t left, sz_ca_mic_t **out_mic);
+void sz_ca_mic_stop(sz_ca_mic_t *mic);
+void sz_ca_mic_status(const sz_ca_mic_t *mic, sz_ca_mic_status_t *out);
+void sz_ca_session_set_mic(sz_ca_session_t *session, uint32_t index, sz_ca_mic_t *mic);
+void sz_ca_session_set_input_active(sz_ca_session_t *session, bool active);
+/* True while any app records from the Sound Zero input device. */
+bool sz_ca_input_device_in_use(void);
 
 /* Per-app levels and gains (`sz_ca_clients.c`, Main thread). */
 typedef struct sz_ca_client {

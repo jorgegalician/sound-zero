@@ -354,6 +354,7 @@ fn a_disarmed_input_fades_out_and_stays_silent_across_a_rebuild()
     for event in [
         Event::AddHardwareInput {
             id: mic.clone(),
+            device: None,
             channels: sz_protocol::ChannelPair::PAIR_1_2,
             name: "Mic".to_owned(),
         },

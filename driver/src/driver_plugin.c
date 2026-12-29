@@ -29,7 +29,7 @@ dispatch_semaphore_t g_watch_wake = NULL;
 static _Atomic(uint32_t) g_ref_count = 1;
 static double g_pending_rate = 0.0;
 /* One clock per device, each owned by that device's IO thread (sz_get_zero_ts). */
-static sz_clock_state_t g_clock_state = {.seed = 1}, g_input_clock = {.seed = 1};
+static sz_clock_state_t g_clock_state = {.seed = 1}, g_input_clock = {.seed = 1, .scaled = true};
 static _Atomic(uint64_t) g_clock_reanchor = 0, g_input_reanchor = 0; /* HAL threads -> IO thread */
 
 static HRESULT sz_query_interface(void *driver, REFIID uuid, LPVOID *out) {
@@ -92,7 +92,7 @@ static OSStatus sz_perform_config_change(AudioServerPlugInDriverRef d, AudioObje
                                          UInt64 action, void *ctx) {
     (void)d; (void)ctx;
     if (dev == SZ_OBJ_INPUT_DEVICE) {
-        atomic_store(&g_input_rate, atomic_load(&g_rate));
+        atomic_store(&g_input_rate, sz_wanted_input_rate());
         atomic_store(&g_input_reanchor, mach_absolute_time());
         atomic_store(&g_input_rate_pending, false);
         return kAudioHardwareNoError;

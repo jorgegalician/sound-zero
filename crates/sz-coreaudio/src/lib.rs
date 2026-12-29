@@ -8,6 +8,7 @@ pub mod controller;
 pub mod device;
 pub mod graph_compiler;
 pub mod handoff;
+mod mic;
 pub mod plugin_pool;
 
 pub use crate::device::{AudioDeviceInfo, device_info_generation, list_devices};
@@ -252,16 +253,17 @@ impl AudioSession {
     pub fn start(
         device_uid: &str,
         buffer_frames: BufferFrames,
-        hw_inputs: &[ChannelPair],
+        hw_inputs: &[Option<ChannelPair>],
         initial_graph: CompiledGraph,
         protect_clients: bool,
     ) -> Result<Self, CoreAudioError> {
         let c_uid = CString::new(device_uid).map_err(|_| CoreAudioError::InvalidDeviceUid)?;
         let mut graph_buf = Box::new(TripleBuffer::new(initial_graph));
-        let mut hw_lefts = [0_u16; MAX_HW_INPUTS];
+        // `u16::MAX` is a channel no device has: silent until a microphone is attached (D58).
+        let mut hw_lefts = [u16::MAX; MAX_HW_INPUTS];
         let hw_n = hw_inputs.len().min(MAX_HW_INPUTS);
         for (dst, pair) in hw_lefts.iter_mut().zip(hw_inputs.iter()).take(hw_n) {
-            *dst = pair.left();
+            *dst = pair.map_or(u16::MAX, ChannelPair::left);
         }
 
         let mut raw: *mut RawSession = core::ptr::null_mut();

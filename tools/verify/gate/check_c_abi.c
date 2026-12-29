@@ -37,6 +37,7 @@ int main(void) {
     FIELD(sz_app_state_t, input_write_end);
     FIELD(sz_app_state_t, input_valid_start);
     FIELD(sz_app_state_t, input_active);
+    FIELD(sz_app_state_t, input_sample_rate);
     FIELD(sz_app_state_t, volume_settable);
     FIELD(sz_app_state_t, reported_latency_frames);
     FIELD(sz_app_state_t, hardware_sample_rate_bits);

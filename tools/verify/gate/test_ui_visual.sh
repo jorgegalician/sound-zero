@@ -85,6 +85,7 @@ REQUIRED = [
     "rack",
     "matrix",
     "input",
+    "microphones",
     "main",
     "speakers",
     "picker",

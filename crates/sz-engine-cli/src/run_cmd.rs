@@ -177,6 +177,7 @@ fn build_desired_state(
             Event::AddHardwareInput {
                 id: hw_id.clone(),
                 name: "Hardware Input".to_owned(),
+                device: None,
                 channels: hw_pair,
             },
         )
